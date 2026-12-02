@@ -16,7 +16,12 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          node-version: "24"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
 
       - name: Set up Java
         uses: actions/setup-java@v6
@@ -33,19 +38,26 @@ jobs:
             ~/.android/debug.keystore
           key: android-build-${{ runner.os }}-${{ github.repository }}
 
-      - name: Install dependencies without lockfile
+      - name: Install dependencies
         env:
           NODE_ENV: development
-        run: npm install --no-package-lock --include=dev --include=optional --no-audit --no-fund
+        run: |
+          if [ -f bun.lock ] || [ -f bun.lockb ]; then
+            bun install --frozen-lockfile || bun install
+          elif [ -f package-lock.json ]; then
+            npm ci --include=dev --include=optional --legacy-peer-deps --no-audit --no-fund
+          else
+            npm install --no-package-lock --include=dev --include=optional --legacy-peer-deps --no-audit --no-fund
+          fi
 
       - name: Type-check TypeScript
         run: |
           if [ ! -x node_modules/.bin/tsc ]; then
             echo "tsc binary missing; installing TypeScript..."
-            npm install --no-save --no-package-lock --include=optional typescript@^7.0.2
+            bun add --no-save typescript@^7.0.2
           fi
           ./node_modules/.bin/tsc --version
-          npm run lint
+          bun run lint
 
       - name: Build web project
         env:
@@ -59,7 +71,7 @@ jobs:
           VITE_API_ROUTE_ENGINE_AUTO_UPDATE: ${{ vars.VITE_API_ROUTE_ENGINE_AUTO_UPDATE || '/api/v2/engine/auto-update' }}
           VITE_GCP_CLOUD_URL: ${{ vars.VITE_GCP_CLOUD_URL }}
           VITE_GCP_CLOUD_REGION: ${{ vars.VITE_GCP_CLOUD_REGION || 'europe-west2' }}
-        run: npm run build
+        run: bun run build
 
       - name: Verify web bundle before Android sync
         run: |
@@ -67,19 +79,22 @@ jobs:
           test -f dist/stockfish/stockfish-19-lite-single.wasm
 
       - name: Install Capacitor CLI and Core
-        run: npm install --no-package-lock --no-save @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
+        run: |
+          bun add --no-save @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
+          test -x node_modules/.bin/cap
+          ./node_modules/.bin/cap --version
 
       - name: Initialize Capacitor and add Android platform
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ ! -f capacitor.config.ts ] && [ ! -f capacitor.config.json ]; then
-            npx cap init "AI Chess" "com.hemza.aichess" --web-dir dist
+            ./node_modules/.bin/cap init "AI Chess" "com.hemza.aichess" --web-dir dist
           fi
           if [ ! -d android ]; then
-            npx cap add android
+            ./node_modules/.bin/cap add android
           fi
-          npx cap sync android
+          ./node_modules/.bin/cap sync android
           node scripts/configure-android.mjs
 
       - name: Build Debug APK with Gradle
@@ -106,6 +121,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
         with:
+          name: app-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           archive: false
           if-no-files-found: error
