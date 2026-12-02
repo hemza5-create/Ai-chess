@@ -1,0 +1,25 @@
+# Security Specification (`security_spec.md`)
+
+## 1. Data & Execution Invariants
+1. **Identity Integrity**: Every player document (`/rankings/{uid}`) and matchmaking queue ticket (`/matchmakingQueue/{queueId}`) can only be created by the verified authenticated Firebase user matching the document ID (`request.auth.uid`), with `email_verified == true`.
+2. **Atomic Consensual Matchmaking**: Claiming an opponent's `/matchmakingQueue/{queueId}` ticket to set `status = 'matched'` requires `getAfter(...)` verification on `/matches/{matchedMatchId}` proving both `queueId` and `request.auth.uid` are participants with matching `timeControlId`. Creating an active `playing` match directly requires atomic transition of the opponent's queue ticket from `searching` to `matched` in the same batch; waiting rooms require standard starting FEN and a single occupied creator seat.
+3. **Turn, Square & Clock Integrity**: Only `whiteUid` or `blackUid` of a `/matches/{matchId}` document can submit moves on their own turn (`validateMove` verified server-side via `chess.js`), with valid algebraic squares (`^[a-h][1-8]$`), valid 6-field FEN, strict `+1` move increment, unchanged opponent clock, active-player increment capped at `+15000ms`, and `movesSan` tail synced to `lastMoveSan`.
+4. **Fair Termination & Terminal State Locking**: Resignation/abandonment must award victory exclusively to the opposing player without clock tampering; draw acceptance requires an active `drawOfferBy` from the opposite side; timeout claims require `0ms` on the active turn's clock plus server timestamp verification (`request.time - existing().updatedAt + 5s >= remainingMs`). Once `status == 'finished'`, all client mutations are blocked.
+5. **Replay-Proof Elo & Outcome Verification**: Updating `/rankings/{uid}` stats requires an atomic write to `/rankings/{uid}/appliedMatches/{matchId}` (`!exists` before, `existsAfter` inside batch), match finish state, participant membership, single-game Elo bounds (`±48`), exact `bestElo = max(existing.bestElo, nextElo)`, and exact win/loss/draw and `streak` delta matching `match.winner`.
+6. **Zero PII & Zero Secret Exposure**: Public Firestore collections (`rankings`, `matchmakingQueue`, `matches`) prohibit email/phone/address fields via `keys().hasOnly(...)`. API secrets (`GEMINI_API_KEY`, `TURNSTILE_SECRET_KEY`, `SERVER_API_KEY`) remain strictly server-side (`process.env`), never in `VITE_*` variables or production sourcemaps, and logs scrub sensitive keys and RTMP stream keys.
+7. **RTMP Relay & Server Protection**: FFmpeg spawns strictly with `shell: false`, `rtmp://`/`rtmps://` only, DNS resolution blocking loopback/private/link-local targets, Ed25519 scoped WebSocket auth, `helmet` security headers, strict exact-origin CORS, endpoint rate limiting, and Turnstile/reCAPTCHA account protection.
+8. **First-Startup Runtime Hygiene**: Server startup verifies and safely provisions required local directories (`.stockfish-runtime`) and initial state stores (`.online-chess-rankings.json`) inside confined workspace paths using non-destructive exclusive creation (`flag: 'wx'`) with strict permissions (`0o600` for state files) and zero generated plaintext secrets.
+
+## 2. Adversarial Security Test Scenarios
+1. **Unauthenticated Write**: Create `/rankings/u1` without `request.auth` -> `PERMISSION_DENIED`.
+2. **Unverified Email Spoof**: Write `/rankings/u1` with `email_verified: false` -> `PERMISSION_DENIED`.
+3. **Identity Spoofing on Queue**: User `u2` creates `/matchmakingQueue/u2` with `uid: "u1"` -> `PERMISSION_DENIED`.
+4. **Ghost Field / Shadow Update**: Update `/rankings/u1` including extra field `isAdmin: true` -> `PERMISSION_DENIED`.
+5. **Self-Inflated Elo / Streak on Registration or Update**: Create `/rankings/u1` with `elo: 2900`, or update `bestElo`/`streak` inconsistent with result -> `PERMISSION_DENIED`.
+6. **Match Replay Elo Fraud**: Attempt to apply the same `lastMatchId` twice without blocked `appliedMatches` marker -> `PERMISSION_DENIED`.
+7. **Fake Win on Lost Match**: Attempt `wins + 1` when `matches/{lastMatchId}.winner` awarded the opponent -> `PERMISSION_DENIED`.
+8. **Queue Hijacking / Unilateral Playing Match**: Claim queue ticket with foreign `matchedMatchId` or create active `playing` match without atomic queue transition -> `PERMISSION_DENIED`.
+9. **Self-Winner Resignation / Forged Draw / Premature Timeout**: Resign awarding win to self, accept own/missing draw offer, or claim timeout while clock still has remaining server time -> `PERMISSION_DENIED`.
+10. **Out-of-Turn / Clock Inflation**: Submit opponent clock change or `whiteTimeMs > existing + 15000` -> `PERMISSION_DENIED`.
+11. **Private Room Snooping & Room Code Hijack**: Non-participant attempts `get` on an active `isPrivate == true` match, or creates `roomCodes/{code}` pointing to someone else's match -> `PERMISSION_DENIED`.
+12. **RTMP SSRF / Command Injection & API Tampering**: Attempt `http://127.0.0.1` or shell metacharacters in RTMP, unauthenticated WS upgrade, illegal chess move (`422`), or untrusted CORS `Origin` (`403`).

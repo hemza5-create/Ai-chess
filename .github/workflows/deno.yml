@@ -1,0 +1,111 @@
+name: Build Capacitor Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Cache Gradle & Android debug keystore
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.android/debug.keystore
+          key: android-build-${{ runner.os }}-${{ github.repository }}
+
+      - name: Install dependencies without lockfile
+        env:
+          NODE_ENV: development
+        run: npm install --no-package-lock --include=dev --include=optional --no-audit --no-fund
+
+      - name: Type-check TypeScript
+        run: |
+          if [ ! -x node_modules/.bin/tsc ]; then
+            echo "tsc binary missing; installing TypeScript..."
+            npm install --no-save --no-package-lock --include=optional typescript@^7.0.2
+          fi
+          ./node_modules/.bin/tsc --version
+          npm run lint
+
+      - name: Build web project
+        env:
+          VITE_EXTERNAL_SERVER_URL: ${{ vars.VITE_EXTERNAL_SERVER_URL }}
+          VITE_EXTERNAL_SERVER_ID: ${{ vars.VITE_EXTERNAL_SERVER_ID || 'cvsu-uci-core-v2' }}
+          VITE_API_ROUTE_BOARD_SCAN: ${{ vars.VITE_API_ROUTE_BOARD_SCAN || '/api/v2/vision/scan-board' }}
+          VITE_API_ROUTE_EXPLAIN: ${{ vars.VITE_API_ROUTE_EXPLAIN || '/api/v2/coach/explain' }}
+          VITE_API_ROUTE_OWNERSHIP: ${{ vars.VITE_API_ROUTE_OWNERSHIP || '/api/v2/vault/ownership' }}
+          VITE_API_ROUTE_ENGINE_HEALTH: ${{ vars.VITE_API_ROUTE_ENGINE_HEALTH || '/api/v2/engine/health' }}
+          VITE_API_ROUTE_ENGINE_VERSION: ${{ vars.VITE_API_ROUTE_ENGINE_VERSION || '/api/v2/engine/version' }}
+          VITE_API_ROUTE_ENGINE_AUTO_UPDATE: ${{ vars.VITE_API_ROUTE_ENGINE_AUTO_UPDATE || '/api/v2/engine/auto-update' }}
+          VITE_GCP_CLOUD_URL: ${{ vars.VITE_GCP_CLOUD_URL }}
+          VITE_GCP_CLOUD_REGION: ${{ vars.VITE_GCP_CLOUD_REGION || 'europe-west2' }}
+        run: npm run build
+
+      - name: Verify web bundle before Android sync
+        run: |
+          test -f dist/index.html
+          test -f dist/stockfish/stockfish-19-lite-single.wasm
+
+      - name: Install Capacitor CLI and Core
+        run: npm install --no-package-lock --no-save @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
+
+      - name: Initialize Capacitor and add Android platform
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f capacitor.config.ts ] && [ ! -f capacitor.config.json ]; then
+            npx cap init "AI Chess" "com.hemza.aichess" --web-dir dist
+          fi
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          node scripts/configure-android.mjs
+
+      - name: Build Debug APK with Gradle
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew clean assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK integrity, alignment, and signature
+        run: |
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK_PATH"
+          unzip -tq "$APK_PATH"
+          unzip -l "$APK_PATH" | grep -q "AndroidManifest.xml"
+          unzip -l "$APK_PATH" | grep -q "classes.dex"
+          unzip -l "$APK_PATH" | grep -q "resources.arsc"
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$BUILD_TOOLS_DIR" ]; then
+            "$BUILD_TOOLS_DIR/zipalign" -c -v 4 "$APK_PATH" >/dev/null
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$APK_PATH"
+          fi
+          ls -lh "$APK_PATH"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          archive: false
+          if-no-files-found: error
