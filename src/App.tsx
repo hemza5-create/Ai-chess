@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { Chess } from 'chess.js';
-import { Trash2, Loader2, WifiOff, Eye, GraduationCap, Puzzle, ShieldCheck, Lock, Unlock, Swords, LogOut } from 'lucide-react';
+import { Trash2, Loader2, WifiOff, Eye, GraduationCap, Puzzle, ShieldCheck, Lock, Unlock, Swords, LogOut, LogIn } from 'lucide-react';
 import { LiveVisionStage } from './components/LiveVisionStage.tsx';
 import { DigitalBoard } from './components/DigitalBoard.tsx';
 import { CapturePreviewPanel } from './components/CapturePreviewPanel.tsx';
@@ -258,6 +258,7 @@ export default function App() {
 
   // Hidden AI_CHESS portal & shared in-memory Key Vault admin session
   const [showDeveloperPortal, setShowDeveloperPortal] = useState<boolean>(false);
+  const [showHeaderAuthModal, setShowHeaderAuthModal] = useState<boolean>(false);
   const [vaultAdminToken, setVaultAdminToken] = useState<string>('');
   const isVaultAdminUnlocked = Boolean(vaultAdminToken);
   const brandTapTimesRef = useRef<number[]>([]);
@@ -1414,59 +1415,6 @@ export default function App() {
     visionApiUrl,
   ]);
 
-  if (!authReady || !firebaseUser) {
-    return (
-      <div className="relative min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
-        <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden" aria-hidden="true">
-          <img
-            src="/assets/aistudio/FB_IMG_1795486450572_eb120a57.jpg"
-            alt=""
-            className="w-full h-full object-cover object-center opacity-95"
-          />
-          <div className="absolute inset-0 bg-gradient-to-b from-[#0B0E14]/45 via-[#0B0E14]/30 to-[#0B0E14]/55" />
-        </div>
-
-        <header
-          aria-hidden="true"
-          className="fixed top-0 inset-x-0 z-40 h-12 sm:h-14 bg-black border-b border-neutral-800 shadow-[0_8px_24px_-8px_rgba(0,0,0,0.85)]"
-        />
-
-        <main className="relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 pt-18 sm:pt-22 pb-8 flex flex-col items-center justify-center gap-5">
-          <div className="w-full rounded-2xl border border-slate-400/35 bg-[#0D1119]/55 backdrop-blur-md shadow-xl p-3.5 sm:p-4 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-sm sm:text-lg font-bold tracking-tight text-white">
-              <img
-                src="/assets/aistudio/apple-touch-icon_f4ce301f.png"
-                alt={t.brandLogoAlt}
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover ring-1 ring-amber-400/45 shrink-0"
-              />
-              <span>{t.brandName}</span>
-            </div>
-            <LanguageSwitcher />
-          </div>
-
-          {!authReady ? (
-            <div className="w-full max-w-md rounded-2xl border border-slate-700/80 bg-[#111827]/95 backdrop-blur-md p-8 shadow-2xl flex flex-col items-center justify-center gap-3 text-center">
-              <Loader2 className="w-7 h-7 text-cyan-400 animate-spin" />
-              <p className="text-sm font-semibold text-slate-200">
-                {language === 'ar'
-                  ? 'جاري التحقق من جلسة Firebase...'
-                  : 'Verifying Firebase authentication session...'}
-              </p>
-            </div>
-          ) : (
-            <AuthModal
-              language={language}
-              externalServerUrl={externalServerUrl}
-              externalServerId={externalServerId}
-              mandatory
-              onClose={() => undefined}
-            />
-          )}
-        </main>
-      </div>
-    );
-  }
-
   return (
     <div className="relative min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
       {/* Full-Height Vertical Background Artwork */}
@@ -1587,18 +1535,40 @@ export default function App() {
                 </span>
               )}
 
-              <button
-                type="button"
-                disabled={authBusy || (activeWorkspaceTab === 'online' && isLiveMatchLocked)}
-                onClick={() => void signOutUser()}
-                title={firebaseUser.email || firebaseUser.displayName || 'Firebase Auth'}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-200 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5 text-rose-300 shrink-0" />
-                <span className="max-w-[120px] truncate">
-                  {firebaseUser.displayName || firebaseUser.email || 'Account'}
-                </span>
-              </button>
+              {firebaseUser ? (
+                <button
+                  type="button"
+                  disabled={authBusy || (activeWorkspaceTab === 'online' && isLiveMatchLocked)}
+                  onClick={() => void signOutUser()}
+                  title={firebaseUser.email || firebaseUser.displayName || 'Firebase Auth'}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-200 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                  <span className="max-w-[120px] truncate">
+                    {firebaseUser.displayName || firebaseUser.email || 'Account'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!authReady || authBusy}
+                  onClick={() => setShowHeaderAuthModal(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-200 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span>
+                    {language === 'ar'
+                      ? 'تسجيل الدخول'
+                      : language === 'fr'
+                      ? 'Connexion'
+                      : language === 'ru'
+                      ? 'Войти'
+                      : language === 'zh'
+                      ? '登录'
+                      : 'Sign In'}
+                  </span>
+                </button>
+              )}
             </div>
 
             {/* Quick Section Links & Telemetry Readout */}
@@ -2073,6 +2043,15 @@ export default function App() {
         onSaveExternalServerId={handleSaveExternalServerId}
         onReconnectServer={() => void probeAndAutoConnectServer()}
       />
+
+      {showHeaderAuthModal && (
+        <AuthModal
+          language={language}
+          externalServerUrl={externalServerUrl}
+          externalServerId={externalServerId}
+          onClose={() => setShowHeaderAuthModal(false)}
+        />
+      )}
     </div>
   );
 }

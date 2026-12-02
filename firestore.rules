@@ -304,11 +304,11 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Collection 1: /rankings/{uid} (Authenticated Leaderboard - No PII)
+    // Collection 1: /rankings/{uid} (Public Leaderboard - No PII)
     // -------------------------------------------------------------------------
     match /rankings/{uid} {
-      allow get: if isSignedIn() && isValidId(uid);
-      allow list: if isSignedIn() && resource.data.elo >= 400;
+      allow get: if isValidId(uid);
+      allow list: if resource.data.elo >= 400;
 
       allow create: if isActorId(uid)
         && isValidRanking(incoming())
@@ -449,17 +449,20 @@ service cloud.firestore {
     // Collection 3: /matches/{matchId} & Master Gate /chat/{messageId}
     // -------------------------------------------------------------------------
     match /matches/{matchId} {
-      allow get: if isSignedIn() && isValidId(matchId) && (
-        resource == null ||
-        resource.data.isPrivate == false ||
-        (resource.data.isPrivate == true && resource.data.status == 'waiting') ||
-        isMatchSideActor(resource.data.whiteUid) ||
-        isMatchSideActor(resource.data.blackUid)
+      allow get: if isValidId(matchId) && (
+        (resource != null && resource.data.isPrivate == false) ||
+        (isSignedIn() && (
+          resource == null ||
+          (resource.data.isPrivate == true && resource.data.status == 'waiting') ||
+          isMatchSideActor(resource.data.whiteUid) ||
+          isMatchSideActor(resource.data.blackUid)
+        ))
       );
-      allow list: if isSignedIn() && (
-        resource.data.isPrivate == false ||
-        resource.data.whiteUid == request.auth.uid ||
-        resource.data.blackUid == request.auth.uid
+      allow list: if resource.data.isPrivate == false || (
+        isSignedIn() && (
+          resource.data.whiteUid == request.auth.uid ||
+          resource.data.blackUid == request.auth.uid
+        )
       );
 
       allow create: if isValidId(matchId)

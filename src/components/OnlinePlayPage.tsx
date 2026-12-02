@@ -1339,9 +1339,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     }
   }, [isCloudMode, user?.displayName, displayName]);
 
-  // Real-time Firebase Cloud subscriptions (strictly attached only when authReady && user is signed in)
+  // Real-time Firebase Cloud subscriptions (public lobby & leaderboard accessible to guests; profile & queue require signed-in account)
   useEffect(() => {
-    if (!isCloudMode || !user || !activePlayerId) {
+    if (!isCloudMode) {
       setCloudSelfProfile(null);
       setCloudRankings([]);
       setCloudQueueTickets([]);
@@ -1358,22 +1358,31 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     setErrorBanner(null);
 
     let cancelled = false;
-    void ensureCloudRankingProfile(
-      activePlayerIdentity,
-      profileDraftRef.current.name,
-      profileDraftRef.current.country,
-      profileDraftRef.current.platform
-    )
-      .then((profile) => {
-        if (!cancelled) {
-          setCloudSelfProfile(profile);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setErrorBanner(formatCloudError(err));
-        }
-      });
+    if (user && activePlayerId) {
+      void ensureCloudRankingProfile(
+        activePlayerIdentity,
+        profileDraftRef.current.name,
+        profileDraftRef.current.country,
+        profileDraftRef.current.platform
+      )
+        .then((profile) => {
+          if (!cancelled) {
+            setCloudSelfProfile(profile);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setErrorBanner(formatCloudError(err));
+          }
+        });
+    } else {
+      setCloudSelfProfile(null);
+      setCloudQueueTickets([]);
+      setActiveCloudMatchId(null);
+      setActiveCloudMatchDoc(null);
+      setCloudChat([]);
+      setCloudSearchStartedAt(null);
+    }
 
     const handleListenerError = (err: Error) => {
       setConnStatus('reconnecting');
@@ -1382,18 +1391,23 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
     const unsubLeaderboard = subscribeCloudLeaderboard((profiles) => {
       setCloudRankings(profiles);
-      const mine = profiles.find((p) => p.playerId === activePlayerId);
-      if (mine) {
-        setCloudSelfProfile(mine);
+      if (activePlayerId) {
+        const mine = profiles.find((p) => p.playerId === activePlayerId);
+        if (mine) {
+          setCloudSelfProfile(mine);
+        }
       }
     }, handleListenerError);
-    const unsubQueue = subscribeCloudQueue(
-      (tickets) => {
-        setCloudQueueTickets(tickets);
-      },
-      handleListenerError,
-      activePlayerId
-    );
+    const unsubQueue =
+      user && activePlayerId
+        ? subscribeCloudQueue(
+            (tickets) => {
+              setCloudQueueTickets(tickets);
+            },
+            handleListenerError,
+            activePlayerId
+          )
+        : () => undefined;
     const unsubMatches = subscribeCloudPublicMatches((openRooms) => {
       setCloudRooms(openRooms);
     }, handleListenerError);
