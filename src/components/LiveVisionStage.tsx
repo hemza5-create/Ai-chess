@@ -14,12 +14,19 @@ import {
   Loader2,
 } from 'lucide-react';
 import type {
+  BoardOrientation,
   CaptureSource,
   Point2D,
   RoiQuad,
+  SquareCoordinateBox,
+  StockfishAnalysisResult,
   VisionViewMode,
   FrameTelemetry,
 } from '../types/chess.ts';
+import {
+  getPerspectiveGridLines,
+  getSquareViewportCenter,
+} from '../vision/opencvPipeline.ts';
 import { SAMPLE_GAMES } from '../vision/virtualBoardRenderer.ts';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 
@@ -28,6 +35,11 @@ interface LiveVisionStageProps {
   isStreaming: boolean;
   viewMode: VisionViewMode;
   roi: RoiQuad;
+  orientation: BoardOrientation;
+  fen: string;
+  analysis: StockfishAnalysisResult | null;
+  isAnalyzing: boolean;
+  squareCoordinates: SquareCoordinateBox[];
   telemetry: FrameTelemetry | null;
   lastDetectedInfo: string | null;
   errorMsg: string | null;
@@ -60,6 +72,11 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
   isStreaming,
   viewMode,
   roi,
+  orientation,
+  fen,
+  analysis,
+  isAnalyzing,
+  squareCoordinates,
   telemetry,
   lastDetectedInfo,
   errorMsg,
@@ -116,19 +133,32 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
   };
 
   const roiPolygonPoints = roi.map((p) => `${p.x * 100},${p.y * 100}`).join(' ');
-  const [tl, tr, br, bl] = roi;
-  const gridLines = [1, 2, 3, 4, 5, 6, 7].map((i) => {
-    const t = i / 8;
-    const vx1 = (tl.x + (tr.x - tl.x) * t) * 100;
-    const vy1 = (tl.y + (tr.y - tl.y) * t) * 100;
-    const vx2 = (bl.x + (br.x - bl.x) * t) * 100;
-    const vy2 = (bl.y + (br.y - bl.y) * t) * 100;
-    const hx1 = (tl.x + (bl.x - tl.x) * t) * 100;
-    const hy1 = (tl.y + (bl.y - tl.y) * t) * 100;
-    const hx2 = (tr.x + (br.x - tr.x) * t) * 100;
-    const hy2 = (tr.y + (br.y - tr.y) * t) * 100;
-    return { i, vx1, vy1, vx2, vy2, hx1, hy1, hx2, hy2 };
-  });
+  const gridLines = getPerspectiveGridLines(roi);
+
+  const bestMoveArrow =
+    analysis?.bestMove && analysis.bestMove.length >= 4
+      ? (() => {
+          const fromPt = getSquareViewportCenter(analysis.bestMove.slice(0, 2), roi, orientation);
+          const toPt = getSquareViewportCenter(analysis.bestMove.slice(2, 4), roi, orientation);
+          if (!fromPt || !toPt) return null;
+          return {
+            x1: fromPt.x * 100,
+            y1: fromPt.y * 100,
+            x2: toPt.x * 100,
+            y2: toPt.y * 100,
+          };
+        })()
+      : null;
+
+  const cornerSquares =
+    squareCoordinates.length === 64
+      ? [
+          squareCoordinates[0],
+          squareCoordinates[7],
+          squareCoordinates[56],
+          squareCoordinates[63],
+        ]
+      : [];
 
   return (
     <section className="flex flex-col border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl overflow-hidden shadow-lg">
@@ -377,20 +407,35 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
             }`}
           />
 
-          {/* 4-Corner ROI Calibration Overlay + 8x8 Alignment Grid (Visible in Original View) */}
+          {/* 4-Corner ROI Calibration Overlay + Projective 8x8 Alignment Grid + Stockfish AR Suggestion */}
           {viewMode === 'original' && (
             <svg
               viewBox="0 0 100 100"
               preserveAspectRatio="none"
               className="absolute inset-0 w-full h-full pointer-events-none"
             >
+              <defs>
+                <marker
+                  id="vision-bestmove-head"
+                  viewBox="0 0 10 10"
+                  refX="7"
+                  refY="5"
+                  markerWidth="4.5"
+                  markerHeight="4.5"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#10B981" />
+                </marker>
+              </defs>
+
               {source !== 'virtual' &&
                 gridLines.map((ln) => (
-                  <g key={ln.i} stroke="rgba(6, 182, 212, 0.35)" strokeWidth="0.25">
+                  <g key={ln.i} stroke="rgba(34, 211, 238, 0.42)" strokeWidth="0.26">
                     <line x1={ln.vx1} y1={ln.vy1} x2={ln.vx2} y2={ln.vy2} />
                     <line x1={ln.hx1} y1={ln.hy1} x2={ln.hx2} y2={ln.hy2} />
                   </g>
                 ))}
+
               <polygon
                 points={roiPolygonPoints}
                 fill="rgba(6, 182, 212, 0.05)"
@@ -398,6 +443,51 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
                 strokeWidth="0.5"
                 strokeDasharray="1.5 1"
               />
+
+              {cornerSquares.map((sq) => (
+                <text
+                  key={sq.square}
+                  x={sq.viewportCenter.x * 100}
+                  y={sq.viewportCenter.y * 100 + 0.9}
+                  textAnchor="middle"
+                  fill="rgba(34, 211, 238, 0.85)"
+                  fontSize="2.7"
+                  fontWeight="700"
+                  fontFamily="IBM Plex Mono, monospace"
+                >
+                  {sq.square}
+                </text>
+              ))}
+
+              {bestMoveArrow && (
+                <g opacity={0.72}>
+                  <circle
+                    cx={bestMoveArrow.x1}
+                    cy={bestMoveArrow.y1}
+                    r="1.45"
+                    fill="rgba(16, 185, 129, 0.65)"
+                  />
+                  <line
+                    x1={bestMoveArrow.x1}
+                    y1={bestMoveArrow.y1}
+                    x2={bestMoveArrow.x2}
+                    y2={bestMoveArrow.y2}
+                    stroke="rgba(6, 78, 59, 0.45)"
+                    strokeWidth="2.1"
+                    strokeLinecap="round"
+                  />
+                  <line
+                    x1={bestMoveArrow.x1}
+                    y1={bestMoveArrow.y1}
+                    x2={bestMoveArrow.x2}
+                    y2={bestMoveArrow.y2}
+                    stroke="#34D399"
+                    strokeWidth="1.25"
+                    strokeLinecap="round"
+                    markerEnd="url(#vision-bestmove-head)"
+                  />
+                </g>
+              )}
             </svg>
           )}
 
@@ -425,6 +515,33 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
             </span>
             <span className="text-cyan-200 truncate">
               {lastDetectedInfo ?? (isStreaming ? t.activeDetection : t.pausedLabel)}
+            </span>
+          </div>
+        </div>
+
+        {/* Live Vision -> Square Coords -> FEN -> Stockfish Recommendation Strip */}
+        <div className="mt-2.5 sm:mt-3 rounded-lg border border-emerald-400/35 bg-[#070B12]/55 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-semibold text-slate-200 shrink-0">
+              {t.stockfishRecommendation}
+            </span>
+            {isAnalyzing && !analysis ? (
+              <span className="font-mono text-cyan-200">{t.analyzingStockfish}</span>
+            ) : analysis?.bestMoveSan ? (
+              <span className="font-mono font-bold text-emerald-300 truncate" dir="ltr">
+                {analysis.bestMoveSan} ({analysis.bestMove}) · {analysis.evaluationLabel}
+              </span>
+            ) : (
+              <span className="font-mono text-slate-300">—</span>
+            )}
+          </div>
+          <div className="flex items-center gap-2 text-[10px] sm:text-xs font-mono text-cyan-200/90 min-w-0" dir="ltr">
+            <span className="shrink-0">
+              {squareCoordinates.length === 64 ? '64 sq' : '0 sq'}
+            </span>
+            <span aria-hidden="true" className="text-slate-500">·</span>
+            <span className="truncate max-w-[170px] sm:max-w-[230px] text-slate-200" title={fen}>
+              {fen.split(' ').slice(0, 2).join(' ')}
             </span>
           </div>
         </div>

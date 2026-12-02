@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { Chess } from 'chess.js';
-import { Trash2, Loader2, WifiOff, Eye, GraduationCap, Puzzle, ShieldCheck, Lock, Unlock, Swords } from 'lucide-react';
+import { Trash2, Loader2, WifiOff, Eye, GraduationCap, Puzzle, ShieldCheck, Lock, Unlock, Swords, LogOut } from 'lucide-react';
 import { LiveVisionStage } from './components/LiveVisionStage.tsx';
 import { DigitalBoard } from './components/DigitalBoard.tsx';
 import { CapturePreviewPanel } from './components/CapturePreviewPanel.tsx';
@@ -21,11 +21,13 @@ import { SecurityKeyVaultTab } from './components/SecurityKeyVaultTab.tsx';
 import { OnlinePlayPage, type OnlineWorkspaceTabTarget } from './components/OnlinePlayPage.tsx';
 import { MobileAuthBridge } from './components/MobileAuthBridge.tsx';
 import { DeveloperPortalModal } from './components/DeveloperPortalModal.tsx';
+import { AuthModal } from './components/AuthModal.tsx';
 import { FloatingBroadcastControl } from './components/FloatingBroadcastControl.tsx';
 import { LanguageSwitcher } from './components/LanguageSwitcher.tsx';
+import { useFirebase } from './firebase/FirebaseContext.tsx';
 import { saveStoredLanguage, useLanguage } from './i18n/LanguageContext.tsx';
 import type { TranslationDictionary } from './i18n/translations.ts';
-import { OpenCvChessPipeline, computeFitRoi } from './vision/opencvPipeline.ts';
+import { OpenCvChessPipeline, computeFitRoi, extractSquareCoordinates } from './vision/opencvPipeline.ts';
 import {
   analyzeBoardMatrixPerspective,
   rowsToBoardMatrix,
@@ -61,6 +63,7 @@ import type {
   FrameTelemetry,
   MoveRecord,
   RoiQuad,
+  SquareCoordinateBox,
   SquareMetric,
   StockfishAnalysisResult,
   VisionConfig,
@@ -104,6 +107,7 @@ async function parseJsonResponse<T>(
 
 export default function App() {
   const { language, meta, t } = useLanguage();
+  const { user: firebaseUser, authReady, authBusy, signOut: signOutUser } = useFirebase();
 
   const mobileAuthParams =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -192,6 +196,9 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<FrameTelemetry | null>(null);
   const [telemetryHistory, setTelemetryHistory] = useState<FrameTelemetry[]>([]);
   const [squareMetrics, setSquareMetrics] = useState<SquareMetric[][] | null>(null);
+  const [squareCoordinates, setSquareCoordinates] = useState<SquareCoordinateBox[]>(() =>
+    extractSquareCoordinates(DEFAULT_VIRTUAL_ROI, 512, 'white')
+  );
   const [maxDelta, setMaxDelta] = useState<number>(0);
   const [lastDetectedInfo, setLastDetectedInfo] = useState<string | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -200,10 +207,13 @@ export default function App() {
   const isScanningFenRef = useRef<boolean>(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [autoScanPieces, setAutoScanPieces] = useState<boolean>(false);
+  const autoScanPiecesRef = useRef<boolean>(false);
   const [opponentMoveOnly, setOpponentMoveOnly] = useState<boolean>(false);
   const [capturedPreview, setCapturedPreview] = useState<CapturedBoardPreview | null>(null);
   const [isClearingCache, setIsClearingCache] = useState<boolean>(false);
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
+  const cameraSettleScanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleScanBoardFenRef = useRef<(isAuto?: boolean) => Promise<void>>(async () => {});
 
   // Stockfish UCI State (Elo-driven automatic Search Depth — Always Runs Locally)
   const [playerElo, setPlayerElo] = useState<number>(1600);
@@ -693,6 +703,13 @@ export default function App() {
     }
   }, [config.targetFps, stopMediaTracks, t]);
 
+  // Keep 64-square coordinate map synchronized with ROI, resolution, and orientation
+  useEffect(() => {
+    setSquareCoordinates(
+      extractSquareCoordinates(roi, config.resolution, config.orientation)
+    );
+  }, [roi, config.resolution, config.orientation]);
+
   // Switch capture source
   const handleSelectSource = useCallback(
     async (nextSource: CaptureSource) => {
@@ -707,25 +724,33 @@ export default function App() {
         setRoi(DEFAULT_VIRTUAL_ROI);
         setIsStreaming(true);
       } else if (nextSource === 'camera') {
-        setOpponentMoveOnly(true);
+        // Track both sides automatically on physical camera boards unless user restricts to opponent-only
+        setOpponentMoveOnly(false);
         setRoi([
-          { x: 0.22, y: 0.22 },
-          { x: 0.78, y: 0.22 },
-          { x: 0.78, y: 0.78 },
-          { x: 0.22, y: 0.78 },
+          { x: 0.18, y: 0.18 },
+          { x: 0.82, y: 0.18 },
+          { x: 0.82, y: 0.82 },
+          { x: 0.18, y: 0.82 },
         ]);
+        if (isOnline && resolveVisionSnapshotUrl(visionApiUrl, externalServerUrl)) {
+          setAutoScanPieces(true);
+        }
         await startCameraStream();
       } else {
         stopMediaTracks();
         setIsStreaming(false);
       }
     },
-    [startCameraStream, stopMediaTracks]
+    [externalServerUrl, isOnline, startCameraStream, stopMediaTracks, visionApiUrl]
   );
 
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      if (cameraSettleScanTimerRef.current !== null) {
+        globalThis.clearTimeout(cameraSettleScanTimerRef.current);
+        cameraSettleScanTimerRef.current = null;
+      }
       stopMediaTracks();
       stopAudioPlayback();
     };
@@ -816,6 +841,7 @@ export default function App() {
         setTelemetry(result.telemetry);
         setTelemetryHistory((prev) => [...prev.slice(-39), result.telemetry]);
         setSquareMetrics(result.squareMetrics);
+        setSquareCoordinates(result.squareCoordinates);
         setMaxDelta(result.maxDelta);
       }
 
@@ -823,6 +849,18 @@ export default function App() {
         const { uci, san, confidence } = result.candidateMove;
         setLastDetectedInfo(t.detectedMoveStatus(san, uci, confidence));
         commitSynchronizedMove(uci, 'vision');
+      } else if (
+        source === 'camera' &&
+        autoScanPiecesRef.current &&
+        result.changedSquaresCount >= 2 &&
+        result.motionSettled &&
+        !isScanningFenRef.current &&
+        cameraSettleScanTimerRef.current === null
+      ) {
+        cameraSettleScanTimerRef.current = globalThis.setTimeout(() => {
+          cameraSettleScanTimerRef.current = null;
+          void handleScanBoardFenRef.current(true);
+        }, 900);
       }
     };
 
@@ -1055,7 +1093,7 @@ export default function App() {
         let resolvedTurn: 'w' | 'b' =
           data.turn === 'b' ? 'b' : data.turn === 'w' ? 'w' : config.orientation === 'black' ? 'b' : 'w';
         let flippedForBlack = config.orientation === 'black';
-        let detectedOpponentMove: { san: string; uci: string } | null = null;
+        let detectedOpponentMove: { from?: string; to?: string; san: string; uci: string } | null = null;
 
         let candidateMatrix: BoardMatrix8x8 | null = null;
         if (Array.isArray(data.screenMatrix) && data.screenMatrix.length === 8) {
@@ -1077,6 +1115,8 @@ export default function App() {
           flippedForBlack = matrixResult.flippedForBlack;
           if (matrixResult.detectedOpponentMove) {
             detectedOpponentMove = {
+              from: matrixResult.detectedOpponentMove.from,
+              to: matrixResult.detectedOpponentMove.to,
               san: matrixResult.detectedOpponentMove.san,
               uci: matrixResult.detectedOpponentMove.uci,
             };
@@ -1114,6 +1154,17 @@ export default function App() {
         const applied = applyCustomFen(canonicalFen, true);
         if (!applied) {
           throw new Error(t.illegalBoardPosition);
+        }
+
+        if (detectedOpponentMove?.from && detectedOpponentMove?.to) {
+          setLastMove({
+            from: detectedOpponentMove.from,
+            to: detectedOpponentMove.to,
+            san: detectedOpponentMove.san,
+            uci: detectedOpponentMove.uci,
+            source: 'vision',
+            detectedAt: Date.now(),
+          });
         }
 
         if (moveSoundEnabled) {
@@ -1173,6 +1224,11 @@ export default function App() {
     ]
   );
 
+  useEffect(() => {
+    autoScanPiecesRef.current = autoScanPieces;
+    handleScanBoardFenRef.current = handleScanBoardFen;
+  }, [autoScanPieces, handleScanBoardFen]);
+
   // Automatic external API snapshot scanning & piece placement loop
   useEffect(() => {
     if (!autoScanPieces || !isOnline || !resolvedVisionEndpoint) return;
@@ -1182,11 +1238,20 @@ export default function App() {
     }
     if (!isStreaming) return;
 
-    void handleScanBoardFen(true);
+    const initialTimer = globalThis.setTimeout(() => {
+      void handleScanBoardFen(true);
+    }, 650);
     const intervalId = globalThis.setInterval(() => {
       void handleScanBoardFen(true);
-    }, 4500);
-    return () => globalThis.clearInterval(intervalId);
+    }, 5500);
+    return () => {
+      globalThis.clearTimeout(initialTimer);
+      globalThis.clearInterval(intervalId);
+      if (cameraSettleScanTimerRef.current !== null) {
+        globalThis.clearTimeout(cameraSettleScanTimerRef.current);
+        cameraSettleScanTimerRef.current = null;
+      }
+    };
   }, [autoScanPieces, isOnline, isStreaming, resolvedVisionEndpoint, source, handleScanBoardFen]);
 
   // Re-process static uploaded image only when image, ROI, config, or viewMode changes
@@ -1208,6 +1273,7 @@ export default function App() {
     );
     setTelemetry(res.telemetry);
     setSquareMetrics(res.squareMetrics);
+    setSquareCoordinates(res.squareCoordinates);
     setMaxDelta(res.maxDelta);
   }, [source, uploadedImageTick, roi, config, viewMode]);
 
@@ -1348,6 +1414,59 @@ export default function App() {
     visionApiUrl,
   ]);
 
+  if (!authReady || !firebaseUser) {
+    return (
+      <div className="relative min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
+        <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden" aria-hidden="true">
+          <img
+            src="/assets/aistudio/FB_IMG_1795486450572_eb120a57.jpg"
+            alt=""
+            className="w-full h-full object-cover object-center opacity-95"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#0B0E14]/45 via-[#0B0E14]/30 to-[#0B0E14]/55" />
+        </div>
+
+        <header
+          aria-hidden="true"
+          className="fixed top-0 inset-x-0 z-40 h-12 sm:h-14 bg-black border-b border-neutral-800 shadow-[0_8px_24px_-8px_rgba(0,0,0,0.85)]"
+        />
+
+        <main className="relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 pt-18 sm:pt-22 pb-8 flex flex-col items-center justify-center gap-5">
+          <div className="w-full rounded-2xl border border-slate-400/35 bg-[#0D1119]/55 backdrop-blur-md shadow-xl p-3.5 sm:p-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-sm sm:text-lg font-bold tracking-tight text-white">
+              <img
+                src="/assets/aistudio/apple-touch-icon_f4ce301f.png"
+                alt={t.brandLogoAlt}
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover ring-1 ring-amber-400/45 shrink-0"
+              />
+              <span>{t.brandName}</span>
+            </div>
+            <LanguageSwitcher />
+          </div>
+
+          {!authReady ? (
+            <div className="w-full max-w-md rounded-2xl border border-slate-700/80 bg-[#111827]/95 backdrop-blur-md p-8 shadow-2xl flex flex-col items-center justify-center gap-3 text-center">
+              <Loader2 className="w-7 h-7 text-cyan-400 animate-spin" />
+              <p className="text-sm font-semibold text-slate-200">
+                {language === 'ar'
+                  ? 'جاري التحقق من جلسة Firebase...'
+                  : 'Verifying Firebase authentication session...'}
+              </p>
+            </div>
+          ) : (
+            <AuthModal
+              language={language}
+              externalServerUrl={externalServerUrl}
+              externalServerId={externalServerId}
+              mandatory
+              onClose={() => undefined}
+            />
+          )}
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="relative min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
       {/* Full-Height Vertical Background Artwork */}
@@ -1467,6 +1586,19 @@ export default function App() {
                   {cacheNotice}
                 </span>
               )}
+
+              <button
+                type="button"
+                disabled={authBusy || (activeWorkspaceTab === 'online' && isLiveMatchLocked)}
+                onClick={() => void signOutUser()}
+                title={firebaseUser.email || firebaseUser.displayName || 'Firebase Auth'}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-200 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                <span className="max-w-[120px] truncate">
+                  {firebaseUser.displayName || firebaseUser.email || 'Account'}
+                </span>
+              </button>
             </div>
 
             {/* Quick Section Links & Telemetry Readout */}
@@ -1708,6 +1840,11 @@ export default function App() {
               isStreaming={isStreaming}
               viewMode={viewMode}
               roi={roi}
+              orientation={config.orientation}
+              fen={fen}
+              analysis={analysis}
+              isAnalyzing={isAnalyzing}
+              squareCoordinates={squareCoordinates}
               telemetry={telemetry}
               lastDetectedInfo={lastDetectedInfo}
               errorMsg={streamError}

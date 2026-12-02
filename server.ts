@@ -259,7 +259,18 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
-  const onlineChessHub = new OnlineChessHub(getExpectedServerId);
+  const verifyFirebaseIdToken = async (idToken: string): Promise<{ uid: string } | null> => {
+    const cleaned = idToken.trim();
+    if (!cleaned || cleaned.length > 8192) return null;
+    try {
+      const decoded = await getFirebaseAdminAuth().verifyIdToken(cleaned);
+      return decoded?.uid ? { uid: decoded.uid } : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const onlineChessHub = new OnlineChessHub(getExpectedServerId, verifyFirebaseIdToken);
   const rtmpRelayHub = new RtmpRelayHub(getExpectedServerId);
   const extraTrustedOrigins = new Set<string>();
   const addTrustedOrigin = (rawUrl: string | undefined) => {
@@ -295,7 +306,11 @@ async function startServer() {
     ) {
       return false;
     }
-    if (origin === 'https://localhost' || origin === 'capacitor://localhost') {
+    if (
+      origin === 'https://localhost' ||
+      origin === 'http://localhost' ||
+      origin === 'capacitor://localhost'
+    ) {
       return true;
     }
     if (extraTrustedOrigins.has(parsedOrigin.origin)) {
@@ -315,6 +330,7 @@ async function startServer() {
     helmet({
       frameguard: false,
       crossOriginEmbedderPolicy: false,
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
       crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
       referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
       contentSecurityPolicy: {
@@ -337,6 +353,9 @@ async function startServer() {
             "'self'",
             'data:',
             'blob:',
+            'https://graph.facebook.com',
+            'https://*.fbcdn.net',
+            'https://*.fbsbx.com',
             'https://lh3.googleusercontent.com',
             'https://*.googleusercontent.com',
             'https://www.gstatic.com',
@@ -345,7 +364,9 @@ async function startServer() {
           'frame-src': [
             "'self'",
             `https://${FIREBASE_PROJECT_ID}.firebaseapp.com`,
-            'https://accounts.google.com',
+            `https://${FIREBASE_PROJECT_ID}.web.app`,
+            'https://www.facebook.com',
+            'https://web.facebook.com',
             'https://challenges.cloudflare.com',
             'https://www.google.com',
             'https://www.recaptcha.net',
@@ -1181,7 +1202,7 @@ async function startServer() {
     });
   });
 
-  app.get(SERVER_ROUTES.onlineBootstrap, requireTrustedServerChannel, (_req: Request, res: Response) => {
+  app.get(SERVER_ROUTES.onlineBootstrap, requireVerifiedCaller, (_req: Request, res: Response) => {
     res.json({
       rooms: onlineChessHub.getPublicLobbyRooms(),
       leaderboard: onlineChessHub.getLeaderboardSnapshot(),
@@ -1190,25 +1211,57 @@ async function startServer() {
     });
   });
 
-  app.post(SERVER_ROUTES.onlineProfile, requireTrustedServerChannel, (req: Request, res: Response) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
-      playerId?: unknown;
-      name?: unknown;
-      country?: unknown;
-      platform?: unknown;
-    };
-    const profile = onlineChessHub.registerProfileHttp(
-      typeof body.playerId === 'string' ? body.playerId : '',
-      typeof body.name === 'string' ? body.name : 'Player',
-      typeof body.country === 'string' ? body.country : 'INTL',
-      typeof body.platform === 'string' ? body.platform : undefined
-    );
-    res.json({
-      ok: true,
-      profile,
-      leaderboard: onlineChessHub.getLeaderboardSnapshot(),
-    });
-  });
+  app.post(
+    SERVER_ROUTES.onlineProfile,
+    requireVerifiedCaller,
+    async (req: Request, res: Response) => {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        playerId?: unknown;
+        name?: unknown;
+        country?: unknown;
+        platform?: unknown;
+      };
+      const fbIdToken = extractHeaderValue(req, 'x-firebase-id-token');
+      let authenticatedUid = '';
+      if (hasValidServerApiKey(req) && !fbIdToken) {
+        authenticatedUid = typeof body.playerId === 'string' ? body.playerId.trim() : '';
+      } else {
+        if (!fbIdToken) {
+          res.status(401).json({ error: 'تسجيل الدخول عبر Firebase مطلوب لتحديث ملف اللاعب.' });
+          return;
+        }
+        const verified = await verifyFirebaseIdToken(fbIdToken);
+        if (!verified) {
+          res.status(401).json({ error: 'رمز جلسة Firebase غير صالح أو منتهي الصلاحية.' });
+          return;
+        }
+        authenticatedUid = verified.uid;
+        if (
+          typeof body.playerId === 'string' &&
+          body.playerId.trim() &&
+          body.playerId.trim() !== authenticatedUid
+        ) {
+          res.status(403).json({ error: 'غير مصرح بتحديث ملف لاعب آخر.' });
+          return;
+        }
+      }
+      if (!authenticatedUid) {
+        res.status(400).json({ error: 'معرّف اللاعب الموثق مطلوب.' });
+        return;
+      }
+      const profile = onlineChessHub.registerProfileHttp(
+        authenticatedUid,
+        typeof body.name === 'string' ? body.name : 'Player',
+        typeof body.country === 'string' ? body.country : 'INTL',
+        typeof body.platform === 'string' ? body.platform : undefined
+      );
+      res.json({
+        ok: true,
+        profile,
+        leaderboard: onlineChessHub.getLeaderboardSnapshot(),
+      });
+    }
+  );
 
   app.get(SERVER_ROUTES.cloudNodes, requireTrustedServerChannel, (_req: Request, res: Response) => {
     const runtime = detectServerCloudRuntime();
@@ -1290,26 +1343,49 @@ async function startServer() {
         }
 
         const currentTurn = chess.turn();
+        const whiteUid = typeof body.whiteUid === 'string' ? body.whiteUid.trim() : '';
+        const blackUid = typeof body.blackUid === 'string' ? body.blackUid.trim() : '';
+        const isValidParticipantUid = (uid: string) => /^[a-zA-Z0-9_-]{2,128}$/.test(uid);
+        if (
+          !isValidParticipantUid(whiteUid) ||
+          !isValidParticipantUid(blackUid) ||
+          whiteUid === blackUid
+        ) {
+          res.status(400).json({ error: 'بيانات لاعبي الغرفة (whiteUid/blackUid) مطلوبة وغير صالحة.' });
+          return;
+        }
+
         const fbIdToken = extractHeaderValue(req, 'x-firebase-id-token');
-        if (fbIdToken) {
-          try {
-            const decoded = await getFirebaseAdminAuth().verifyIdToken(fbIdToken);
-            if (!decoded.email_verified) {
-              res.status(403).json({ error: 'حساب المستخدم غير موثّق بالبريد الإلكتروني.' });
-              return;
-            }
-            const whiteUid = typeof body.whiteUid === 'string' ? body.whiteUid.trim() : '';
-            const blackUid = typeof body.blackUid === 'string' ? body.blackUid.trim() : '';
-            if (currentTurn === 'w' && whiteUid && decoded.uid !== whiteUid) {
-              res.status(403).json({ error: 'غير مصرح بتحريك قطع الأبيض في هذا الدور.' });
-              return;
-            }
-            if (currentTurn === 'b' && blackUid && decoded.uid !== blackUid) {
-              res.status(403).json({ error: 'غير مصرح بتحريك قطع الأسود في هذا الدور.' });
-              return;
-            }
-          } catch {
+        if (!hasValidServerApiKey(req)) {
+          if (!fbIdToken) {
+            res.status(401).json({ error: 'تسجيل الدخول عبر Firebase مطلوب للتحقق من النقلة.' });
+            return;
+          }
+          const decoded = await verifyFirebaseIdToken(fbIdToken);
+          if (!decoded) {
             res.status(401).json({ error: 'رمز جلسة Firebase غير صالح أو منتهي الصلاحية.' });
+            return;
+          }
+          if (currentTurn === 'w' && decoded.uid !== whiteUid) {
+            res.status(403).json({ error: 'غير مصرح بتحريك قطع الأبيض في هذا الدور.' });
+            return;
+          }
+          if (currentTurn === 'b' && decoded.uid !== blackUid) {
+            res.status(403).json({ error: 'غير مصرح بتحريك قطع الأسود في هذا الدور.' });
+            return;
+          }
+        } else if (fbIdToken) {
+          const decoded = await verifyFirebaseIdToken(fbIdToken);
+          if (!decoded) {
+            res.status(401).json({ error: 'رمز جلسة Firebase غير صالح أو منتهي الصلاحية.' });
+            return;
+          }
+          if (currentTurn === 'w' && decoded.uid !== whiteUid) {
+            res.status(403).json({ error: 'غير مصرح بتحريك قطع الأبيض في هذا الدور.' });
+            return;
+          }
+          if (currentTurn === 'b' && decoded.uid !== blackUid) {
+            res.status(403).json({ error: 'غير مصرح بتحريك قطع الأسود في هذا الدور.' });
             return;
           }
         }
@@ -1573,7 +1649,11 @@ async function startServer() {
     }
   };
 
-  app.post(SERVER_ROUTES.mobileAuthStart, requireTrustedServerChannel, (_req: Request, res: Response) => {
+  app.post(
+    SERVER_ROUTES.mobileAuthStart,
+    authRateLimiter,
+    requireTrustedServerChannel,
+    (_req: Request, res: Response) => {
     pruneExpiredMobileAuthSessions();
     if (mobileAuthSessions.size >= 500) {
       const oldestKey = mobileAuthSessions.keys().next().value;
@@ -1592,7 +1672,11 @@ async function startServer() {
     res.json({ sessionId, writeSecret, expiresInSeconds: 300 });
   });
 
-  app.post(SERVER_ROUTES.mobileAuthComplete, requireTrustedServerChannel, (req: Request, res: Response) => {
+  app.post(
+    SERVER_ROUTES.mobileAuthComplete,
+    authRateLimiter,
+    requireTrustedServerChannel,
+    (req: Request, res: Response) => {
     pruneExpiredMobileAuthSessions();
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
       sessionId?: unknown;

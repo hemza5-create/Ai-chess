@@ -240,14 +240,41 @@ export function mapMatchDocToRoomState(
   };
 }
 
+function requireSignedInUid(expectedUid?: string): string {
+  const currentUid = auth.currentUser?.uid ?? '';
+  if (!currentUid) {
+    throw new Error('unauthenticated: Sign in required to create or join live match rooms.');
+  }
+  if (expectedUid && expectedUid !== currentUid) {
+    throw new Error('permission-denied: Authenticated user mismatch.');
+  }
+  return currentUid;
+}
+
+async function fetchAuthoritativeElo(uid: string): Promise<number> {
+  try {
+    const snap = await getDoc(doc(db, 'rankings', uid));
+    if (snap.exists()) {
+      const rawElo = Number((snap.data() as Record<string, unknown>).elo);
+      if (Number.isFinite(rawElo) && rawElo >= 400 && rawElo <= 3500) {
+        return Math.round(rawElo);
+      }
+    }
+  } catch {
+    // Fallback to default starting Elo if ranking profile is not created yet
+  }
+  return 1200;
+}
+
 export async function ensureCloudRankingProfile(
   playerIdentity: { uid: string; displayName?: string | null },
   displayNameRaw: string,
   countryRaw: string,
   platformRaw: ClientPlatform
 ): Promise<OnlinePlayerProfile> {
-  const path = `rankings/${playerIdentity.uid}`;
-  const ref = doc(db, 'rankings', playerIdentity.uid);
+  const uid = requireSignedInUid(playerIdentity.uid);
+  const path = `rankings/${uid}`;
+  const ref = doc(db, 'rankings', uid);
   const displayName = sanitizeDisplayName(displayNameRaw || playerIdentity.displayName || 'Player');
   const country = sanitizeCountry(countryRaw);
   const platform = sanitizePlatform(platformRaw);
@@ -256,7 +283,7 @@ export async function ensureCloudRankingProfile(
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       await setDoc(ref, {
-        uid: playerIdentity.uid,
+        uid,
         displayName,
         country,
         platform,
@@ -398,7 +425,11 @@ export function subscribeCloudQueue(
   selfUid?: string
 ): Unsubscribe {
   const path = 'matchmakingQueue';
-  const activeSelfUid = selfUid || auth.currentUser?.uid || '';
+  const activeSelfUid = auth.currentUser?.uid || '';
+  if (!activeSelfUid || (selfUid && selfUid !== activeSelfUid)) {
+    onData([]);
+    return () => undefined;
+  }
   let searchingTickets: CloudQueueTicket[] = [];
   let selfTicket: CloudQueueTicket | null = null;
 
@@ -533,6 +564,13 @@ export async function claimQueueCandidateAtomically(
   selfProfile: OnlinePlayerProfile,
   candidate: CloudQueueTicket
 ): Promise<string> {
+  const selfUid = requireSignedInUid(selfProfile.playerId);
+  const authoritativeElo = await fetchAuthoritativeElo(selfUid);
+  const verifiedSelfProfile: OnlinePlayerProfile = {
+    ...selfProfile,
+    playerId: selfUid,
+    elo: authoritativeElo,
+  };
   const matchId = generateId('match');
   const tc = ONLINE_TIME_CONTROLS[candidate.timeControlId] ?? ONLINE_TIME_CONTROLS['5+0'];
   const initialFen = new Chess().fen();
@@ -540,11 +578,11 @@ export async function claimQueueCandidateAtomically(
 
   const white = selfIsWhite
     ? {
-        uid: selfProfile.playerId,
-        name: sanitizeDisplayName(selfProfile.name),
-        country: sanitizeCountry(selfProfile.country),
-        platform: sanitizePlatform(selfProfile.platform),
-        elo: selfProfile.elo,
+        uid: verifiedSelfProfile.playerId,
+        name: sanitizeDisplayName(verifiedSelfProfile.name),
+        country: sanitizeCountry(verifiedSelfProfile.country),
+        platform: sanitizePlatform(verifiedSelfProfile.platform),
+        elo: verifiedSelfProfile.elo,
       }
     : {
         uid: candidate.uid,
@@ -563,11 +601,11 @@ export async function claimQueueCandidateAtomically(
         elo: candidate.elo,
       }
     : {
-        uid: selfProfile.playerId,
-        name: sanitizeDisplayName(selfProfile.name),
-        country: sanitizeCountry(selfProfile.country),
-        platform: sanitizePlatform(selfProfile.platform),
-        elo: selfProfile.elo,
+        uid: verifiedSelfProfile.playerId,
+        name: sanitizeDisplayName(verifiedSelfProfile.name),
+        country: sanitizeCountry(verifiedSelfProfile.country),
+        platform: sanitizePlatform(verifiedSelfProfile.platform),
+        elo: verifiedSelfProfile.elo,
       };
 
   const batch = writeBatch(db);
@@ -715,10 +753,17 @@ export async function startCloudQueueSearch(
   targetPlatform: PlatformFilter,
   targetCountryRaw: string
 ): Promise<{ matchedMatchId: string | null }> {
+  const selfUid = requireSignedInUid(selfProfile.playerId);
+  const authoritativeElo = await fetchAuthoritativeElo(selfUid);
+  const verifiedSelfProfile: OnlinePlayerProfile = {
+    ...selfProfile,
+    playerId: selfUid,
+    elo: authoritativeElo,
+  };
   const targetCountry = sanitizeTargetCountry(targetCountryRaw);
-  const myCountry = sanitizeCountry(selfProfile.country);
-  const myPlatform = sanitizePlatform(selfProfile.platform);
-  const myName = sanitizeDisplayName(selfProfile.name);
+  const myCountry = sanitizeCountry(verifiedSelfProfile.country);
+  const myPlatform = sanitizePlatform(verifiedSelfProfile.platform);
+  const myName = sanitizeDisplayName(verifiedSelfProfile.name);
 
   // 1. Check active queue entries for compatible cross-platform players (freshest first)
   try {
@@ -744,10 +789,10 @@ export async function startCloudQueueSearch(
     });
 
     const cand = findBestCloudQueueCandidate(
-      selfProfile.playerId,
+      verifiedSelfProfile.playerId,
       myCountry,
       myPlatform,
-      selfProfile.elo,
+      verifiedSelfProfile.elo,
       timeControlId,
       targetPlatform,
       targetCountry,
@@ -755,7 +800,7 @@ export async function startCloudQueueSearch(
       0
     );
     if (cand) {
-      const matchId = await claimQueueCandidateAtomically(selfProfile, cand);
+      const matchId = await claimQueueCandidateAtomically(verifiedSelfProfile, cand);
       return { matchedMatchId: matchId };
     }
   } catch (error) {
@@ -770,7 +815,7 @@ export async function startCloudQueueSearch(
     const summaries = openSnap.docs
       .map((d) => mapMatchDocToSummary(d.data() as FirestoreMatchDoc));
     const waitingMatch = findBestWaitingCloudRoom(
-      selfProfile.playerId,
+      verifiedSelfProfile.playerId,
       timeControlId,
       targetPlatform,
       targetCountry,
@@ -782,7 +827,7 @@ export async function startCloudQueueSearch(
       if (targetSnap) {
         const joinedId = await joinCloudMatchDocument(
           targetSnap.data() as FirestoreMatchDoc,
-          selfProfile
+          verifiedSelfProfile
         );
         return { matchedMatchId: joinedId };
       }
@@ -792,7 +837,7 @@ export async function startCloudQueueSearch(
   }
 
   // 3. Register or reset self ticket in global waiting queue
-  const ticketRef = doc(db, 'matchmakingQueue', selfProfile.playerId);
+  const ticketRef = doc(db, 'matchmakingQueue', verifiedSelfProfile.playerId);
   try {
     const existingSnap = await getDoc(ticketRef);
     if (existingSnap.exists()) {
@@ -800,7 +845,7 @@ export async function startCloudQueueSearch(
         displayName: myName,
         country: myCountry,
         platform: myPlatform,
-        elo: selfProfile.elo,
+        elo: verifiedSelfProfile.elo,
         timeControlId,
         targetPlatform,
         targetCountry,
@@ -811,11 +856,11 @@ export async function startCloudQueueSearch(
       });
     } else {
       await setDoc(ticketRef, {
-        uid: selfProfile.playerId,
+        uid: verifiedSelfProfile.playerId,
         displayName: myName,
         country: myCountry,
         platform: myPlatform,
-        elo: selfProfile.elo,
+        elo: verifiedSelfProfile.elo,
         timeControlId,
         targetPlatform,
         targetCountry,
@@ -866,6 +911,8 @@ export async function createCloudRoom(
   preferredSide: 'random' | 'w' | 'b',
   isPrivate: boolean
 ): Promise<string> {
+  const selfUid = requireSignedInUid(selfProfile.playerId);
+  const authoritativeElo = await fetchAuthoritativeElo(selfUid);
   const matchId = generateId('match');
   const tc = ONLINE_TIME_CONTROLS[timeControlId] ?? ONLINE_TIME_CONTROLS['5+0'];
   const side: 'w' | 'b' =
@@ -887,17 +934,17 @@ export async function createCloudRoom(
     timeControlId,
     isPrivate,
     status: 'waiting',
-    createdByUid: selfProfile.playerId,
-    whiteUid: side === 'w' ? selfProfile.playerId : '',
+    createdByUid: selfUid,
+    whiteUid: side === 'w' ? selfUid : '',
     whiteName: side === 'w' ? myName : '',
     whiteCountry: side === 'w' ? myCountry : '',
     whitePlatform: side === 'w' ? myPlatform : 'web',
-    whiteElo: side === 'w' ? selfProfile.elo : 0,
-    blackUid: side === 'b' ? selfProfile.playerId : '',
+    whiteElo: side === 'w' ? authoritativeElo : 0,
+    blackUid: side === 'b' ? selfUid : '',
     blackName: side === 'b' ? myName : '',
     blackCountry: side === 'b' ? myCountry : '',
     blackPlatform: side === 'b' ? myPlatform : 'web',
-    blackElo: side === 'b' ? selfProfile.elo : 0,
+    blackElo: side === 'b' ? authoritativeElo : 0,
     fen: new Chess().fen(),
     turn: 'w',
     whiteTimeMs: tc.initialMs,
@@ -916,13 +963,13 @@ export async function createCloudRoom(
   batch.set(doc(db, 'roomCodes', code), {
     code,
     matchId,
-    createdByUid: selfProfile.playerId,
+    createdByUid: selfUid,
     createdAt: serverTimestamp(),
   });
 
   try {
     await batch.commit();
-    await deleteDoc(doc(db, 'matchmakingQueue', selfProfile.playerId)).catch(() => undefined);
+    await deleteDoc(doc(db, 'matchmakingQueue', selfUid)).catch(() => undefined);
     return matchId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `matches/${matchId}`);
@@ -933,43 +980,51 @@ async function joinCloudMatchDocument(
   m: FirestoreMatchDoc,
   selfProfile: OnlinePlayerProfile
 ): Promise<string> {
+  const selfUid = requireSignedInUid(selfProfile.playerId);
   const path = `matches/${m.matchId}`;
   const matchRef = doc(db, 'matches', m.matchId);
+  const rankingRef = doc(db, 'rankings', selfUid);
   const myName = sanitizeDisplayName(selfProfile.name);
   const myCountry = sanitizeCountry(selfProfile.country);
   const myPlatform = sanitizePlatform(selfProfile.platform);
 
   try {
     await runTransaction(db, async (tx) => {
-      const snap = await tx.get(matchRef);
+      const [snap, rankSnap] = await Promise.all([tx.get(matchRef), tx.get(rankingRef)]);
       if (!snap.exists()) return;
       const current = snap.data() as FirestoreMatchDoc;
-      if (current.whiteUid === selfProfile.playerId || current.blackUid === selfProfile.playerId) {
+      if (current.whiteUid === selfUid || current.blackUid === selfUid) {
         return;
       }
+      const rawElo = rankSnap.exists()
+        ? Number((rankSnap.data() as Record<string, unknown>).elo)
+        : 1200;
+      const authoritativeElo =
+        Number.isFinite(rawElo) && rawElo >= 400 && rawElo <= 3500 ? Math.round(rawElo) : 1200;
+
       if (current.status === 'waiting' && current.whiteUid === '') {
         tx.update(matchRef, {
-          whiteUid: selfProfile.playerId,
+          whiteUid: selfUid,
           whiteName: myName,
           whiteCountry: myCountry,
           whitePlatform: myPlatform,
-          whiteElo: selfProfile.elo,
+          whiteElo: authoritativeElo,
           status: 'playing',
           updatedAt: serverTimestamp(),
         });
       } else if (current.status === 'waiting' && current.blackUid === '') {
         tx.update(matchRef, {
-          blackUid: selfProfile.playerId,
+          blackUid: selfUid,
           blackName: myName,
           blackCountry: myCountry,
           blackPlatform: myPlatform,
-          blackElo: selfProfile.elo,
+          blackElo: authoritativeElo,
           status: 'playing',
           updatedAt: serverTimestamp(),
         });
       }
     });
-    await deleteDoc(doc(db, 'matchmakingQueue', selfProfile.playerId)).catch(() => undefined);
+    await deleteDoc(doc(db, 'matchmakingQueue', selfUid)).catch(() => undefined);
     return m.matchId;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -981,6 +1036,7 @@ export async function joinCloudRoomByIdOrCode(
   selfProfile: OnlinePlayerProfile,
   asSpectator = false
 ): Promise<string | null> {
+  const selfUid = requireSignedInUid(selfProfile.playerId);
   const cleaned = roomIdOrCode.trim();
   if (!cleaned) return null;
 
@@ -989,7 +1045,14 @@ export async function joinCloudRoomByIdOrCode(
       const snap = await getDoc(doc(db, 'matches', cleaned));
       if (!snap.exists()) return null;
       const m = snap.data() as FirestoreMatchDoc;
-      return asSpectator ? m.matchId : await joinCloudMatchDocument(m, selfProfile);
+      const isParticipant = m.whiteUid === selfUid || m.blackUid === selfUid;
+      if (m.isPrivate && !isParticipant) {
+        return null;
+      }
+      if (asSpectator) {
+        return m.isPrivate && !isParticipant ? null : m.matchId;
+      }
+      return await joinCloudMatchDocument(m, selfProfile);
     }
 
     const upperCode = cleaned.toUpperCase();
@@ -1001,7 +1064,11 @@ export async function joinCloudRoomByIdOrCode(
           const matchSnap = await getDoc(doc(db, 'matches', indexedMatchId));
           if (matchSnap.exists()) {
             const m = matchSnap.data() as FirestoreMatchDoc;
-            return asSpectator ? m.matchId : await joinCloudMatchDocument(m, selfProfile);
+            const isParticipant = m.whiteUid === selfUid || m.blackUid === selfUid;
+            if (asSpectator) {
+              return m.isPrivate && !isParticipant ? null : m.matchId;
+            }
+            return await joinCloudMatchDocument(m, selfProfile);
           }
         }
       }
@@ -1084,11 +1151,12 @@ export async function submitCloudMove(
   const validateUrl = buildApiUrl(API_ROUTES.chessValidateMove);
   if (validateUrl) {
     try {
-      const headers = await getAuthorizedClientHeaders();
       const fbToken = await getFirebaseIdToken();
-      if (fbToken) {
-        headers['X-Firebase-Id-Token'] = fbToken;
+      if (!fbToken) {
+        return false;
       }
+      const headers = await getAuthorizedClientHeaders();
+      headers['X-Firebase-Id-Token'] = fbToken;
       const valRes = await fetch(validateUrl, {
         method: 'POST',
         headers: {
@@ -1258,13 +1326,14 @@ export async function sendCloudMatchChat(
   selfProfile: OnlinePlayerProfile,
   textRaw: string
 ): Promise<void> {
+  const selfUid = requireSignedInUid(selfProfile.playerId);
   const text = textRaw.replace(/[\r\n\t]/g, ' ').trim().slice(0, 180);
   if (!text) return;
   const msgId = generateId('msg');
   const path = `matches/${matchId}/chat/${msgId}`;
   try {
     await setDoc(doc(db, 'matches', matchId, 'chat', msgId), {
-      uid: selfProfile.playerId,
+      uid: selfUid,
       name: sanitizeDisplayName(selfProfile.name),
       country: sanitizeCountry(selfProfile.country),
       text,

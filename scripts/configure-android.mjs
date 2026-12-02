@@ -10,8 +10,76 @@ if (!fs.existsSync(manifestPath)) {
   process.exit(0);
 }
 
-// 1. Ensure CAMERA & media permissions exist in AndroidManifest.xml
+// 0. Load Capacitor appId & Firebase configuration upfront so package path, AndroidManifest.xml data paths & meta-data stay synced
+const capacitorConfigPath = path.join(rootDir, 'capacitor.config.json');
+let capacitorConfig = {};
+if (fs.existsSync(capacitorConfigPath)) {
+  try {
+    capacitorConfig = JSON.parse(fs.readFileSync(capacitorConfigPath, 'utf8'));
+  } catch (err) {
+    console.warn('[configure-android] Could not parse capacitor.config.json:', err.message);
+  }
+}
+const configuredPackageId =
+  typeof capacitorConfig.appId === 'string' && capacitorConfig.appId.trim()
+    ? capacitorConfig.appId.trim()
+    : 'com.hemza.aichess';
+
+const appletFirebaseConfigPath = path.join(rootDir, 'firebase-applet-config.json');
+let appletFirebaseConfig = {};
+if (fs.existsSync(appletFirebaseConfigPath)) {
+  try {
+    appletFirebaseConfig = JSON.parse(fs.readFileSync(appletFirebaseConfigPath, 'utf8'));
+  } catch (err) {
+    console.warn('[configure-android] Could not parse firebase-applet-config.json:', err.message);
+  }
+}
+
+const configuredProjectId =
+  typeof appletFirebaseConfig.projectId === 'string' && appletFirebaseConfig.projectId.trim()
+    ? appletFirebaseConfig.projectId.trim()
+    : 'sage-catbird-jg33w';
+const configuredAuthDomain =
+  typeof appletFirebaseConfig.authDomain === 'string' && appletFirebaseConfig.authDomain.trim()
+    ? appletFirebaseConfig.authDomain.trim()
+    : `${configuredProjectId}.firebaseapp.com`;
+const configuredDatabaseId =
+  typeof appletFirebaseConfig.firestoreDatabaseId === 'string'
+    ? appletFirebaseConfig.firestoreDatabaseId.trim()
+    : '';
+const configuredAppId =
+  typeof appletFirebaseConfig.appId === 'string' ? appletFirebaseConfig.appId.trim() : '';
+const configuredApiKey =
+  typeof appletFirebaseConfig.apiKey === 'string' ? appletFirebaseConfig.apiKey.trim() : '';
+const configuredSenderId =
+  typeof appletFirebaseConfig.messagingSenderId === 'string'
+    ? appletFirebaseConfig.messagingSenderId.trim()
+    : '';
+const configuredStorageBucket =
+  typeof appletFirebaseConfig.storageBucket === 'string'
+    ? appletFirebaseConfig.storageBucket.trim()
+    : '';
+const configuredWebClientId =
+  typeof appletFirebaseConfig.oAuthClientId === 'string'
+    ? appletFirebaseConfig.oAuthClientId.trim()
+    : '';
+
+// 1. Ensure package attribute (if present) & CAMERA/media permissions match in AndroidManifest.xml
 let manifest = fs.readFileSync(manifestPath, 'utf8');
+if (/<manifest\b[^>]*\bpackage="([^"]+)"/.test(manifest)) {
+  manifest = manifest.replace(
+    /(<manifest\b[^>]*\bpackage=")([^"]+)(")/,
+    (_, prefix, existingPkg, suffix) => {
+      if (existingPkg !== configuredPackageId) {
+        console.log(
+          `[configure-android] Updated AndroidManifest.xml package from "${existingPkg}" to "${configuredPackageId}"`
+        );
+      }
+      return `${prefix}${configuredPackageId}${suffix}`;
+    }
+  );
+  fs.writeFileSync(manifestPath, manifest, 'utf8');
+}
 
 const manifestAdditions = [
   '<uses-permission android:name="android.permission.INTERNET" />',
@@ -43,18 +111,42 @@ if (missingLines.length > 0) {
   console.log('[configure-android] Added permissions & features to AndroidManifest.xml');
 }
 
-// 1b. Add Android 11+ <queries> for HTTPS browsers (needed by Google Play / ACTION_VIEW)
-if (!manifest.includes('<queries>')) {
-  const queriesBlock = `    <queries>
+// 1b. Ensure Android 11+ <queries> covers HTTPS browsers, Firebase Auth handler path, Facebook OAuth, and app callback scheme
+const queriesBlock = `    <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="https" />
         </intent>
-    </queries>\n\n    <application`;
-  manifest = manifest.replace(/<application\b/, queriesBlock);
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" android:host="${configuredAuthDomain}" android:pathPrefix="/__/auth" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" android:host="${configuredProjectId}.web.app" android:pathPrefix="/__/auth" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="fbconnect" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="${configuredPackageId}" android:host="auth-complete" />
+        </intent>
+    </queries>`;
+
+if (/<queries>[\s\S]*?<\/queries>/.test(manifest)) {
+  manifest = manifest.replace(/<queries>[\s\S]*?<\/queries>/, queriesBlock.trim());
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('[configure-android] Added HTTPS browser <queries> to AndroidManifest.xml');
+} else {
+  manifest = manifest.replace(/<application\b/, `${queriesBlock}\n\n    <application`);
+  fs.writeFileSync(manifestPath, manifest, 'utf8');
+  console.log('[configure-android] Added Firebase & HTTPS browser <queries> to AndroidManifest.xml');
 }
 
 // 1c. Ensure deep-link return intent-filter for com.hemza.aichess://auth-complete, android:exported="true", and singleTask launchMode
@@ -74,13 +166,14 @@ if (!/<activity[^>]*android:name="[^"]*MainActivity"[^>]*android:exported=/.test
   fs.writeFileSync(manifestPath, manifest, 'utf8');
 }
 
-if (!manifest.includes('android:scheme="com.hemza.aichess"')) {
+const mainActivityBlockMatch = manifest.match(/<activity[^>]*android:name="[^"]*MainActivity"[\s\S]*?<\/activity>/);
+if (!mainActivityBlockMatch || !mainActivityBlockMatch[0].includes(`android:scheme="${configuredPackageId}"`)) {
   const authIntentFilter = `
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="com.hemza.aichess" android:host="auth-complete" />
+                <data android:scheme="${configuredPackageId}" android:host="auth-complete" />
             </intent-filter>`;
   const selfClosingMainActivity = /(<activity[^>]*android:name="[^"]*MainActivity"[^>]*)\/>/;
   if (selfClosingMainActivity.test(manifest)) {
@@ -92,7 +185,7 @@ if (!manifest.includes('android:scheme="com.hemza.aichess"')) {
     );
   }
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('[configure-android] Added com.hemza.aichess://auth-complete intent-filter to AndroidManifest.xml');
+  console.log(`[configure-android] Added ${configuredPackageId}://auth-complete intent-filter to AndroidManifest.xml`);
 }
 
 // 2. Patch MainActivity.java or MainActivity.kt to bridge WebView PermissionRequest + runtime CAMERA permission + external Google OAuth browser routing
@@ -151,7 +244,7 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
                 || urlStr.contains("m.facebook.com/")
                 || urlStr.contains("l.facebook.com/")
                 || urlStr.contains("lm.facebook.com/")
-                || urlStr.contains("__/auth/handler")) {
+                || urlStr.contains("__/auth/")) {
             try {
                 Intent browserIntent = new Intent(Intent.ACTION_VIEW, uri);
                 browserIntent.addCategory(Intent.CATEGORY_BROWSABLE);
@@ -294,7 +387,7 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
             || urlStr.contains("m.facebook.com/")
             || urlStr.contains("l.facebook.com/")
             || urlStr.contains("lm.facebook.com/")
-            || urlStr.contains("__/auth/handler")) {
+            || urlStr.contains("__/auth/")) {
             return try {
                 val browserIntent = Intent(Intent.ACTION_VIEW, uri)
                 browserIntent.addCategory(Intent.CATEGORY_BROWSABLE)
@@ -472,6 +565,12 @@ if (fs.existsSync(pkgPath) && targetGradlePath) {
     const versionCode = major * 10000 + minor * 100 + patch;
     let gradleSrc = fs.readFileSync(targetGradlePath, 'utf8');
     gradleSrc = gradleSrc
+      .replace(/\bnamespace\s*=?\s*["'][^"']+["']/, (m) =>
+        m.includes('=') ? `namespace = "${configuredPackageId}"` : `namespace "${configuredPackageId}"`
+      )
+      .replace(/\bapplicationId\s*=?\s*["'][^"']+["']/, (m) =>
+        m.includes('=') ? `applicationId = "${configuredPackageId}"` : `applicationId "${configuredPackageId}"`
+      )
       .replace(/\bversionCode\s*=?\s*\d+/, (m) =>
         m.includes('=') ? `versionCode = ${versionCode}` : `versionCode ${versionCode}`
       )
@@ -486,7 +585,7 @@ if (fs.existsSync(pkgPath) && targetGradlePath) {
     }
     fs.writeFileSync(targetGradlePath, gradleSrc, 'utf8');
     console.log(
-      `[configure-android] Synced ${path.basename(targetGradlePath)} to versionName="${rawVersion}" (versionCode=${versionCode})`
+      `[configure-android] Synced ${path.basename(targetGradlePath)} (appId="${configuredPackageId}", versionName="${rawVersion}", versionCode=${versionCode})`
     );
   }
 }
@@ -511,28 +610,19 @@ if (fs.existsSync(bundledAistudioDir)) {
   }
 }
 
-// 5. Sync google-services.json (if provided at root or via GOOGLE_SERVICES_JSON env) & Android Firebase string resources
+// 5. Sync google-services.json (if provided at root or via GOOGLE_SERVICES_JSON env), strings.xml & AndroidManifest.xml <meta-data>
 const androidAppDir = path.join(rootDir, 'android', 'app');
 const targetGoogleServicesPath = path.join(androidAppDir, 'google-services.json');
 const rootGoogleServicesPath = path.join(rootDir, 'google-services.json');
-const appletFirebaseConfigPath = path.join(rootDir, 'firebase-applet-config.json');
 
-let resolvedWebClientId = '';
-let resolvedProjectId = '';
-let resolvedSenderId = '';
-let resolvedStorageBucket = '';
-
-if (fs.existsSync(appletFirebaseConfigPath)) {
-  try {
-    const appletCfg = JSON.parse(fs.readFileSync(appletFirebaseConfigPath, 'utf8'));
-    resolvedProjectId = typeof appletCfg.projectId === 'string' ? appletCfg.projectId.trim() : '';
-    resolvedWebClientId = typeof appletCfg.oAuthClientId === 'string' ? appletCfg.oAuthClientId.trim() : '';
-    resolvedSenderId = typeof appletCfg.messagingSenderId === 'string' ? appletCfg.messagingSenderId.trim() : '';
-    resolvedStorageBucket = typeof appletCfg.storageBucket === 'string' ? appletCfg.storageBucket.trim() : '';
-  } catch (err) {
-    console.warn('[configure-android] Could not parse firebase-applet-config.json:', err.message);
-  }
-}
+let resolvedWebClientId = configuredWebClientId;
+let resolvedProjectId = configuredProjectId;
+let resolvedAuthDomain = configuredAuthDomain;
+let resolvedDatabaseId = configuredDatabaseId;
+let resolvedAppId = configuredAppId;
+let resolvedApiKey = configuredApiKey;
+let resolvedSenderId = configuredSenderId;
+let resolvedStorageBucket = configuredStorageBucket;
 
 const envGoogleServices = (process.env.GOOGLE_SERVICES_JSON || '').trim();
 if (envGoogleServices) {
@@ -550,6 +640,7 @@ if (envGoogleServices) {
   console.log('[configure-android] Copied root google-services.json to android/app/google-services.json');
 }
 
+let hasValidGoogleServicesJson = false;
 if (fs.existsSync(targetGoogleServicesPath)) {
   try {
     const gs = JSON.parse(fs.readFileSync(targetGoogleServicesPath, 'utf8'));
@@ -559,23 +650,42 @@ if (fs.existsSync(targetGoogleServicesPath)) {
         `[configure-android] Warning: google-services.json project_id (${gsProjectId}) differs from firebase-applet-config.json (${resolvedProjectId})`
       );
     }
-    if (gsProjectId) resolvedProjectId = gsProjectId;
+    if (gsProjectId) {
+      resolvedProjectId = gsProjectId;
+      if (!resolvedAuthDomain) {
+        resolvedAuthDomain = `${gsProjectId}.firebaseapp.com`;
+      }
+    }
     if (gs?.project_info?.project_number) resolvedSenderId = String(gs.project_info.project_number);
     if (gs?.project_info?.storage_bucket) resolvedStorageBucket = String(gs.project_info.storage_bucket);
 
-    const matchingClient =
-      gs?.client?.find((c) => c?.client_info?.android_client_info?.package_name === 'com.hemza.aichess') ||
-      gs?.client?.[0];
+    const exactPackageClient = gs?.client?.find(
+      (c) => c?.client_info?.android_client_info?.package_name === configuredPackageId
+    );
+    if (!exactPackageClient) {
+      console.warn(
+        `[configure-android] Warning: google-services.json has no Android client matching package "${configuredPackageId}".`
+      );
+    }
+    const matchingClient = exactPackageClient || gs?.client?.[0];
+    if (matchingClient?.client_info?.mobilesdk_app_id) {
+      resolvedAppId = String(matchingClient.client_info.mobilesdk_app_id).trim();
+    }
+    if (matchingClient?.api_key?.[0]?.current_key) {
+      resolvedApiKey = String(matchingClient.api_key[0].current_key).trim();
+    }
     const webOauth = matchingClient?.oauth_client?.find((o) => o?.client_type === 3 && typeof o?.client_id === 'string');
     if (webOauth?.client_id) {
       resolvedWebClientId = webOauth.client_id.trim();
     }
+    hasValidGoogleServicesJson = Boolean(gs?.project_info && Array.isArray(gs?.client) && gs.client.length > 0);
   } catch (err) {
     console.warn('[configure-android] Failed reading android/app/google-services.json:', err.message);
   }
 }
 
 const stringsXmlPath = path.join(resDir, 'values', 'strings.xml');
+let stringsXmlReady = false;
 if (fs.existsSync(stringsXmlPath)) {
   let stringsXml = fs.readFileSync(stringsXmlPath, 'utf8');
   const upsertStringResource = (xml, name, value) => {
@@ -592,12 +702,97 @@ if (fs.existsSync(stringsXmlPath)) {
     }
     return xml.replace('</resources>', `    ${tag}\n</resources>`);
   };
+  const removeStringResource = (xml, name) =>
+    xml.replace(new RegExp(`\\s*<string\\s+name="${name}"[^>]*>[\\s\\S]*?<\\/string>`, 'g'), '');
 
-  stringsXml = upsertStringResource(stringsXml, 'default_web_client_id', resolvedWebClientId);
   stringsXml = upsertStringResource(stringsXml, 'firebase_project_id', resolvedProjectId);
-  stringsXml = upsertStringResource(stringsXml, 'gcm_defaultSenderId', resolvedSenderId);
-  stringsXml = upsertStringResource(stringsXml, 'google_storage_bucket', resolvedStorageBucket);
+  stringsXml = upsertStringResource(stringsXml, 'firebase_database_id', resolvedDatabaseId);
+  stringsXml = upsertStringResource(stringsXml, 'firebase_auth_domain', resolvedAuthDomain);
+
+  // Avoid duplicate resource merge errors when com.google.gms.google-services generates these from google-services.json
+  if (hasValidGoogleServicesJson) {
+    for (const pluginManagedKey of [
+      'default_web_client_id',
+      'google_app_id',
+      'google_api_key',
+      'gcm_defaultSenderId',
+      'google_storage_bucket',
+    ]) {
+      stringsXml = removeStringResource(stringsXml, pluginManagedKey);
+    }
+  } else {
+    stringsXml = upsertStringResource(stringsXml, 'default_web_client_id', resolvedWebClientId);
+    stringsXml = upsertStringResource(stringsXml, 'google_app_id', resolvedAppId);
+    stringsXml = upsertStringResource(stringsXml, 'google_api_key', resolvedApiKey);
+    stringsXml = upsertStringResource(stringsXml, 'gcm_defaultSenderId', resolvedSenderId);
+    stringsXml = upsertStringResource(stringsXml, 'google_storage_bucket', resolvedStorageBucket);
+  }
   fs.writeFileSync(stringsXmlPath, stringsXml, 'utf8');
-  console.log('[configure-android] Synced Firebase OAuth & project string resources to strings.xml');
+  stringsXmlReady = true;
+  console.log('[configure-android] Synced Firebase string resources to strings.xml');
 }
+
+// 5b. Inject/sync Firebase <meta-data> tags inside <application> in AndroidManifest.xml
+manifest = fs.readFileSync(manifestPath, 'utf8');
+const upsertManifestMetaData = (xml, metaName, metaValue) => {
+  if (!metaValue) return xml;
+  const escapedVal = String(metaValue)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const escapedName = metaName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const existingMetaRegex = new RegExp(
+    `<meta-data\\b[^>]*android:name="${escapedName}"[^>]*?\\/>`,
+    'g'
+  );
+  const tag = `<meta-data android:name="${metaName}" android:value="${escapedVal}" />`;
+  if (existingMetaRegex.test(xml)) {
+    return xml.replace(existingMetaRegex, tag);
+  }
+  return xml.replace('</application>', `        ${tag}\n    </application>`);
+};
+
+if (stringsXmlReady) {
+  manifest = upsertManifestMetaData(manifest, `${configuredPackageId}.firebase_project_id`, '@string/firebase_project_id');
+  if (resolvedDatabaseId) {
+    manifest = upsertManifestMetaData(manifest, `${configuredPackageId}.firebase_database_id`, '@string/firebase_database_id');
+  }
+  if (resolvedAuthDomain) {
+    manifest = upsertManifestMetaData(manifest, `${configuredPackageId}.firebase_auth_domain`, '@string/firebase_auth_domain');
+  }
+} else {
+  manifest = upsertManifestMetaData(manifest, `${configuredPackageId}.firebase_project_id`, resolvedProjectId);
+  if (resolvedDatabaseId) {
+    manifest = upsertManifestMetaData(manifest, `${configuredPackageId}.firebase_database_id`, resolvedDatabaseId);
+  }
+  if (resolvedAuthDomain) {
+    manifest = upsertManifestMetaData(manifest, `${configuredPackageId}.firebase_auth_domain`, resolvedAuthDomain);
+  }
+}
+
+if (resolvedAppId) {
+  manifest = upsertManifestMetaData(
+    manifest,
+    `${configuredPackageId}.firebase_app_id`,
+    stringsXmlReady || hasValidGoogleServicesJson ? '@string/google_app_id' : resolvedAppId
+  );
+}
+if (resolvedStorageBucket) {
+  manifest = upsertManifestMetaData(
+    manifest,
+    `${configuredPackageId}.firebase_storage_bucket`,
+    stringsXmlReady || hasValidGoogleServicesJson ? '@string/google_storage_bucket' : resolvedStorageBucket
+  );
+}
+if (resolvedSenderId) {
+  manifest = upsertManifestMetaData(
+    manifest,
+    `${configuredPackageId}.gcm_default_sender_id`,
+    stringsXmlReady || hasValidGoogleServicesJson ? '@string/gcm_defaultSenderId' : resolvedSenderId
+  );
+}
+manifest = upsertManifestMetaData(manifest, 'firebase_analytics_collection_deactivated', 'true');
+fs.writeFileSync(manifestPath, manifest, 'utf8');
+console.log('[configure-android] Synced Firebase <meta-data> tags in AndroidManifest.xml');
 

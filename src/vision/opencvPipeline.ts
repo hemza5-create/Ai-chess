@@ -1,7 +1,9 @@
 import { Chess } from 'chess.js';
 import type {
   BoardOrientation,
+  Point2D,
   RoiQuad,
+  SquareCoordinateBox,
   SquareMetric,
   VisionConfig,
   VisionProcessResult,
@@ -10,6 +12,13 @@ import type {
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'];
+
+const UNIT_QUAD: [Point2D, Point2D, Point2D, Point2D] = [
+  { x: 0, y: 0 },
+  { x: 1, y: 0 },
+  { x: 1, y: 1 },
+  { x: 0, y: 1 },
+];
 
 export function getSquareName(
   row: number,
@@ -30,6 +39,184 @@ export function squareToGridCoords(
   const col = orientation === 'white' ? fileIdx : 7 - fileIdx;
   const row = orientation === 'white' ? rankIdx : 7 - rankIdx;
   return { row, col };
+}
+
+/**
+ * Solves a 3x3 planar projective homography matrix H (9 elements, h8 = 1)
+ * mapping 4 source points -> 4 destination points via Gaussian elimination with partial pivoting.
+ */
+export function solveHomography(
+  srcQuad: readonly [Point2D, Point2D, Point2D, Point2D],
+  dstQuad: readonly [Point2D, Point2D, Point2D, Point2D]
+): Float64Array | null {
+  const A: number[][] = [];
+  for (let i = 0; i < 4; i++) {
+    const { x, y } = srcQuad[i];
+    const { x: u, y: v } = dstQuad[i];
+    A.push([x, y, 1, 0, 0, 0, -x * u, -y * u, u]);
+    A.push([0, 0, 0, x, y, 1, -x * v, -y * v, v]);
+  }
+
+  for (let col = 0; col < 8; col++) {
+    let pivotRow = col;
+    let maxVal = Math.abs(A[col][col]);
+    for (let r = col + 1; r < 8; r++) {
+      const val = Math.abs(A[r][col]);
+      if (val > maxVal) {
+        maxVal = val;
+        pivotRow = r;
+      }
+    }
+    if (maxVal < 1e-10) {
+      return null;
+    }
+    if (pivotRow !== col) {
+      const tmp = A[col];
+      A[col] = A[pivotRow];
+      A[pivotRow] = tmp;
+    }
+    const pivot = A[col][col];
+    for (let c = col; c < 9; c++) {
+      A[col][c] /= pivot;
+    }
+    for (let r = 0; r < 8; r++) {
+      if (r === col) continue;
+      const factor = A[r][col];
+      if (factor === 0) continue;
+      for (let c = col; c < 9; c++) {
+        A[r][c] -= factor * A[col][c];
+      }
+    }
+  }
+
+  const h = new Float64Array(9);
+  for (let i = 0; i < 8; i++) {
+    h[i] = A[i][8];
+  }
+  h[8] = 1;
+  return h;
+}
+
+export function projectHomographyPoint(
+  H: Float64Array | null,
+  u: number,
+  v: number,
+  fallbackQuad?: RoiQuad
+): Point2D {
+  if (H) {
+    const denom = H[6] * u + H[7] * v + H[8];
+    if (Math.abs(denom) > 1e-9) {
+      return {
+        x: (H[0] * u + H[1] * v + H[2]) / denom,
+        y: (H[3] * u + H[4] * v + H[5]) / denom,
+      };
+    }
+  }
+  if (fallbackQuad) {
+    const [tl, tr, br, bl] = fallbackQuad;
+    const topX = tl.x + (tr.x - tl.x) * u;
+    const topY = tl.y + (tr.y - tl.y) * u;
+    const botX = bl.x + (br.x - bl.x) * u;
+    const botY = bl.y + (br.y - bl.y) * u;
+    return {
+      x: topX + (botX - topX) * v,
+      y: topY + (botY - topY) * v,
+    };
+  }
+  return { x: u, y: v };
+}
+
+/**
+ * Extracts all 64 algebraic square coordinates (warped pixel bounds + perspective-projected
+ * viewport quad and center) from the calibrated 4-corner ROI.
+ */
+export function extractSquareCoordinates(
+  viewportRoi: RoiQuad,
+  resolution: number,
+  orientation: BoardOrientation
+): SquareCoordinateBox[] {
+  const H = solveHomography(UNIT_QUAD, viewportRoi);
+  const squareSize = resolution / 8;
+  const boxes: SquareCoordinateBox[] = [];
+
+  for (let row = 0; row < 8; row++) {
+    const v0 = row / 8;
+    const v1 = (row + 1) / 8;
+    const vMid = (row + 0.5) / 8;
+
+    for (let col = 0; col < 8; col++) {
+      const u0 = col / 8;
+      const u1 = (col + 1) / 8;
+      const uMid = (col + 0.5) / 8;
+
+      const square = getSquareName(row, col, orientation);
+      const qTL = projectHomographyPoint(H, u0, v0, viewportRoi);
+      const qTR = projectHomographyPoint(H, u1, v0, viewportRoi);
+      const qBR = projectHomographyPoint(H, u1, v1, viewportRoi);
+      const qBL = projectHomographyPoint(H, u0, v1, viewportRoi);
+      const center = projectHomographyPoint(H, uMid, vMid, viewportRoi);
+
+      boxes.push({
+        square,
+        row,
+        col,
+        warpedBounds: {
+          x: Number((col * squareSize).toFixed(2)),
+          y: Number((row * squareSize).toFixed(2)),
+          width: Number(squareSize.toFixed(2)),
+          height: Number(squareSize.toFixed(2)),
+        },
+        viewportCenter: center,
+        viewportQuad: [qTL, qTR, qBR, qBL],
+      });
+    }
+  }
+
+  return boxes;
+}
+
+export function getSquareViewportCenter(
+  square: string,
+  viewportRoi: RoiQuad,
+  orientation: BoardOrientation
+): Point2D | null {
+  if (!square || square.length < 2) return null;
+  const { row, col } = squareToGridCoords(square, orientation);
+  if (row < 0 || row > 7 || col < 0 || col > 7) return null;
+  const H = solveHomography(UNIT_QUAD, viewportRoi);
+  return projectHomographyPoint(H, (col + 0.5) / 8, (row + 0.5) / 8, viewportRoi);
+}
+
+export function getPerspectiveGridLines(viewportRoi: RoiQuad): {
+  i: number;
+  vx1: number;
+  vy1: number;
+  vx2: number;
+  vy2: number;
+  hx1: number;
+  hy1: number;
+  hx2: number;
+  hy2: number;
+}[] {
+  const H = solveHomography(UNIT_QUAD, viewportRoi);
+  return [1, 2, 3, 4, 5, 6, 7].map((i) => {
+    const t = i / 8;
+    const vTop = projectHomographyPoint(H, t, 0, viewportRoi);
+    const vBot = projectHomographyPoint(H, t, 1, viewportRoi);
+    const hLeft = projectHomographyPoint(H, 0, t, viewportRoi);
+    const hRight = projectHomographyPoint(H, 1, t, viewportRoi);
+    return {
+      i,
+      vx1: vTop.x * 100,
+      vy1: vTop.y * 100,
+      vx2: vBot.x * 100,
+      vy2: vBot.y * 100,
+      hx1: hLeft.x * 100,
+      hy1: hLeft.y * 100,
+      hx2: hRight.x * 100,
+      hy2: hRight.y * 100,
+    };
+  });
 }
 
 export function mapViewportRoiToSource(
@@ -111,6 +298,7 @@ export class OpenCvChessPipeline {
   private blurredBuf = new Uint8Array(0);
   private edgesBuf = new Uint8Array(0);
   private outImgData: ImageData | null = null;
+  private warpDstImgData: ImageData | null = null;
 
   // Stability filter: requires consecutive matches before committing a CV move
   private pendingMoveUci: string | null = null;
@@ -136,6 +324,7 @@ export class OpenCvChessPipeline {
     this.edgesBuf = new Uint8Array(pixelCount);
     this.prevBlurred = null;
     this.outImgData = null;
+    this.warpDstImgData = null;
     this.bufferResolution = res;
   }
 
@@ -164,7 +353,8 @@ export class OpenCvChessPipeline {
     source: HTMLVideoElement | HTMLCanvasElement | HTMLImageElement,
     sourceWidth: number,
     sourceHeight: number,
-    viewportRoi: RoiQuad
+    viewportRoi: RoiQuad,
+    reuseWarpBuffer = false
   ): void {
     const srcRoi = mapViewportRoiToSource(viewportRoi, sourceWidth, sourceHeight, 1);
 
@@ -181,41 +371,88 @@ export class OpenCvChessPipeline {
       const sh = Math.max(8, (srcRoi[3].y - srcRoi[0].y) * sourceHeight);
       targetCtx.drawImage(source, sx, sy, sw, sh, 0, 0, res, res);
     } else if (this.warpCtx) {
-      const sampleW = Math.min(sourceWidth, 640);
-      const sampleH = Math.min(sourceHeight, 640);
+      const sampleW = Math.min(sourceWidth, 720);
+      const sampleH = Math.min(sourceHeight, 720);
       if (this.warpCanvas.width !== sampleW || this.warpCanvas.height !== sampleH) {
         this.warpCanvas.width = sampleW;
         this.warpCanvas.height = sampleH;
       }
       this.warpCtx.drawImage(source, 0, 0, sampleW, sampleH);
       const srcData = this.warpCtx.getImageData(0, 0, sampleW, sampleH).data;
-      const dstImg = targetCtx.createImageData(res, res);
+      let dstImg: ImageData;
+      if (reuseWarpBuffer) {
+        if (!this.warpDstImgData || this.warpDstImgData.width !== res) {
+          this.warpDstImgData = targetCtx.createImageData(res, res);
+        }
+        dstImg = this.warpDstImgData;
+      } else {
+        dstImg = targetCtx.createImageData(res, res);
+      }
       const dstData = dstImg.data;
 
-      const [tl, tr, br, bl] = srcRoi;
-      for (let y = 0; y < res; y++) {
-        const v = y / (res - 1);
-        const leftX = tl.x + (bl.x - tl.x) * v;
-        const leftY = tl.y + (bl.y - tl.y) * v;
-        const rightX = tr.x + (br.x - tr.x) * v;
-        const rightY = tr.y + (br.y - tr.y) * v;
+      // Exact 3x3 inverse projective homography from warped pixels [0..res-1]^2 -> srcRoi
+      const maxPix = Math.max(1, res - 1);
+      const dstCorners: [Point2D, Point2D, Point2D, Point2D] = [
+        { x: 0, y: 0 },
+        { x: maxPix, y: 0 },
+        { x: maxPix, y: maxPix },
+        { x: 0, y: maxPix },
+      ];
+      const H_inv = solveHomography(dstCorners, srcRoi);
+      const maxSrcX = sampleW - 1;
+      const maxSrcY = sampleH - 1;
 
-        for (let x = 0; x < res; x++) {
-          const u = x / (res - 1);
-          const sx = Math.min(
-            sampleW - 1,
-            Math.max(0, Math.round((leftX + (rightX - leftX) * u) * (sampleW - 1)))
-          );
-          const sy = Math.min(
-            sampleH - 1,
-            Math.max(0, Math.round((leftY + (rightY - leftY) * u) * (sampleH - 1)))
-          );
-          const sIdx = (sy * sampleW + sx) * 4;
-          const dIdx = (y * res + x) * 4;
-          dstData[dIdx] = srcData[sIdx];
-          dstData[dIdx + 1] = srcData[sIdx + 1];
-          dstData[dIdx + 2] = srcData[sIdx + 2];
-          dstData[dIdx + 3] = 255;
+      if (H_inv) {
+        const h0 = H_inv[0];
+        const h1 = H_inv[1];
+        const h2 = H_inv[2];
+        const h3 = H_inv[3];
+        const h4 = H_inv[4];
+        const h5 = H_inv[5];
+        const h6 = H_inv[6];
+        const h7 = H_inv[7];
+
+        for (let y = 0; y < res; y++) {
+          const yH1 = h1 * y + h2;
+          const yH4 = h4 * y + h5;
+          const yH7 = h7 * y + 1;
+          const rowDst = y * res;
+
+          for (let x = 0; x < res; x++) {
+            const denom = h6 * x + yH7;
+            const invD = denom !== 0 ? 1 / denom : 1;
+            const uNorm = (h0 * x + yH1) * invD;
+            const vNorm = (h3 * x + yH4) * invD;
+            const sx = Math.min(maxSrcX, Math.max(0, Math.round(uNorm * maxSrcX)));
+            const sy = Math.min(maxSrcY, Math.max(0, Math.round(vNorm * maxSrcY)));
+            const sIdx = (sy * sampleW + sx) * 4;
+            const dIdx = (rowDst + x) * 4;
+            dstData[dIdx] = srcData[sIdx];
+            dstData[dIdx + 1] = srcData[sIdx + 1];
+            dstData[dIdx + 2] = srcData[sIdx + 2];
+            dstData[dIdx + 3] = 255;
+          }
+        }
+      } else {
+        const [tl, tr, br, bl] = srcRoi;
+        for (let y = 0; y < res; y++) {
+          const v = y / maxPix;
+          const leftX = tl.x + (bl.x - tl.x) * v;
+          const leftY = tl.y + (bl.y - tl.y) * v;
+          const rightX = tr.x + (br.x - tr.x) * v;
+          const rightY = tr.y + (br.y - tr.y) * v;
+
+          for (let x = 0; x < res; x++) {
+            const u = x / maxPix;
+            const sx = Math.min(maxSrcX, Math.max(0, Math.round((leftX + (rightX - leftX) * u) * maxSrcX)));
+            const sy = Math.min(maxSrcY, Math.max(0, Math.round((leftY + (rightY - leftY) * u) * maxSrcY)));
+            const sIdx = (sy * sampleW + sx) * 4;
+            const dIdx = (y * res + x) * 4;
+            dstData[dIdx] = srcData[sIdx];
+            dstData[dIdx + 1] = srcData[sIdx + 1];
+            dstData[dIdx + 2] = srcData[sIdx + 2];
+            dstData[dIdx + 3] = 255;
+          }
         }
       }
       targetCtx.putImageData(dstImg, 0, 0);
@@ -285,7 +522,7 @@ export class OpenCvChessPipeline {
       this.workCanvas.height = res;
     }
 
-    this.drawRoiToCanvas(this.workCtx, res, source, sourceWidth, sourceHeight, roi);
+    this.drawRoiToCanvas(this.workCtx, res, source, sourceWidth, sourceHeight, roi, true);
 
     const frameImg = this.workCtx.getImageData(0, 0, res, res);
     const rgba = frameImg.data;
@@ -381,6 +618,7 @@ export class OpenCvChessPipeline {
 
     const squareSize = res / 8;
     const margin = Math.max(2, Math.floor(squareSize * 0.16)); // Sample inner 68% of each square to ignore grid border noise
+    const squareCoordinates = extractSquareCoordinates(roi, res, config.orientation);
     const squareMetrics: SquareMetric[][] = [];
     let maxDelta = 0;
 
@@ -415,11 +653,13 @@ export class OpenCvChessPipeline {
         const delta = sumDelta / safeCount;
         if (delta > maxDelta) maxDelta = delta;
 
+        const coords = squareCoordinates[r * 8 + c];
         rowMetrics.push({
-          square: getSquareName(r, c, config.orientation),
+          square: coords?.square ?? getSquareName(r, c, config.orientation),
           meanLuma,
           edgeDensity,
           delta,
+          coords,
         });
       }
       squareMetrics.push(rowMetrics);
@@ -612,6 +852,9 @@ export class OpenCvChessPipeline {
         budgetUsagePct: Number(budgetUsagePct.toFixed(1)),
       },
       squareMetrics,
+      squareCoordinates,
+      motionSettled: isMotionSettled,
+      changedSquaresCount: changedCount,
       candidateMove: confirmedMove,
       maxDelta: Number(maxDelta.toFixed(1)),
     };
@@ -624,6 +867,15 @@ export class OpenCvChessPipeline {
     currentFen: string,
     opponentMoveOnly = false
   ): VisionProcessResult['candidateMove'] {
+    const rawDeltas: number[] = [];
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        rawDeltas.push(squareMetrics[r][c].delta);
+      }
+    }
+    const sorted = [...rawDeltas].sort((a, b) => a - b);
+    const ambientFloor = sorted[Math.floor(sorted.length * 0.5)] * 0.85;
+
     const deltaMap = new Map<string, number>();
     let changedCount = 0;
     let totalBackgroundDelta = 0;
@@ -631,9 +883,10 @@ export class OpenCvChessPipeline {
     for (let r = 0; r < 8; r++) {
       for (let c = 0; c < 8; c++) {
         const m = squareMetrics[r][c];
-        deltaMap.set(m.square, m.delta);
-        if (m.delta >= threshold) changedCount++;
-        totalBackgroundDelta += m.delta;
+        const effectiveDelta = Math.max(0, m.delta - ambientFloor);
+        deltaMap.set(m.square, effectiveDelta);
+        if (effectiveDelta >= threshold) changedCount++;
+        totalBackgroundDelta += effectiveDelta;
       }
     }
 

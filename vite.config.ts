@@ -169,10 +169,14 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,wasm}'],
           globIgnores: ['**/stockfish/stockfish-19-asm.js', '**/dev-dist/**', '**/*.map'],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
           runtimeCaching: [
             {
               urlPattern: /^\/api\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/__\/.*/i,
               handler: 'NetworkOnly',
             },
             {

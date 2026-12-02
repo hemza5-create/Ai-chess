@@ -8,6 +8,7 @@ interface AuthModalProps {
   externalServerUrl?: string;
   externalServerId?: string;
   defaultDisplayName?: string;
+  mandatory?: boolean;
   onClose: () => void;
 }
 
@@ -16,6 +17,7 @@ const AUTH_COPY: Record<
   {
     title: string;
     subtitle: string;
+    subtitleMandatory: string;
     facebookBtn: string;
     orEmail: string;
     tabSignIn: string;
@@ -42,7 +44,8 @@ const AUTH_COPY: Record<
 > = {
   ar: {
     title: 'تسجيل الدخول إلى حسابك',
-    subtitle: 'اللعب متاح للجميع مجاناً وفوراً — ويمكنك اختيارياً حفظ تصنيفك عبر البريد الإلكتروني أو فيسبوك.',
+    subtitle: 'تسجيل الدخول عبر البريد الإلكتروني أو فيسبوك مطلوب لتأمين إنشاء غرف اللعب المباشرة وحفظ تصنيفك.',
+    subtitleMandatory: 'المصادقة الإلزامية مفعّلة: يرجى تسجيل الدخول عبر البريد الإلكتروني أو فيسبوك للمتابعة إلى التطبيق.',
     facebookBtn: 'المتابعة عبر فيسبوك',
     orEmail: 'أو عبر البريد الإلكتروني',
     tabSignIn: 'تسجيل الدخول',
@@ -68,7 +71,8 @@ const AUTH_COPY: Record<
   },
   en: {
     title: 'Sign In to Your Account',
-    subtitle: 'Playing is free and immediate for everyone — optionally sign in with Email or Facebook to sync your profile.',
+    subtitle: 'Sign in with Email or Facebook to authenticate live match room creation, joining, and Elo rating sync.',
+    subtitleMandatory: 'Mandatory user authentication is active: sign in with Email or Facebook to access the application.',
     facebookBtn: 'Continue with Facebook',
     orEmail: 'or with Email',
     tabSignIn: 'Sign In',
@@ -94,7 +98,8 @@ const AUTH_COPY: Record<
   },
   fr: {
     title: 'Connexion à votre compte',
-    subtitle: 'Jouer est immédiat et sans inscription — connectez-vous en option par E-mail ou Facebook.',
+    subtitle: 'Connectez-vous par E-mail ou Facebook pour sécuriser la création, l’accès aux salons en direct et le classement Elo.',
+    subtitleMandatory: 'L’authentification obligatoire est activée : connectez-vous par E-mail ou Facebook pour accéder à l’application.',
     facebookBtn: 'Continuer avec Facebook',
     orEmail: 'ou par E-mail',
     tabSignIn: 'Connexion',
@@ -120,7 +125,8 @@ const AUTH_COPY: Record<
   },
   ru: {
     title: 'Вход в аккаунт',
-    subtitle: 'Игра доступна сразу и без регистрации — при желании войдите через Email или Facebook.',
+    subtitle: 'Войдите через Email или Facebook для безопасного создания живых комнат, входа в матчи и сохранения рейтинга Elo.',
+    subtitleMandatory: 'Включена обязательная аутентификация: войдите через Email или Facebook для доступа к приложению.',
     facebookBtn: 'Продолжить через Facebook',
     orEmail: 'или по Email',
     tabSignIn: 'Войти',
@@ -146,7 +152,8 @@ const AUTH_COPY: Record<
   },
   zh: {
     title: '登录账号',
-    subtitle: '所有玩家均可免登录立即开局 — 也可选择使用邮箱或 Facebook 登录以保存档案。',
+    subtitle: '使用邮箱或 Facebook 登录后即可安全创建、加入实时对局房间并同步您的 Elo 积分。',
+    subtitleMandatory: '已启用强制用户认证：请通过电子邮箱或 Facebook 登录后进入应用。',
     facebookBtn: '通过 Facebook 继续',
     orEmail: '或使用电子邮箱',
     tabSignIn: '登录',
@@ -177,6 +184,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   externalServerUrl,
   externalServerId,
   defaultDisplayName = '',
+  mandatory = false,
   onClose,
 }) => {
   const copy = AUTH_COPY[language] ?? AUTH_COPY.en;
@@ -201,10 +209,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [resetNotice, setResetNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    if (user) {
+    if (user && !mandatory) {
       onClose();
     }
-  }, [onClose, user]);
+  }, [mandatory, onClose, user]);
 
   const resolvedError = (() => {
     if (localError) return localError;
@@ -273,17 +281,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div
-        dir={isAr ? 'rtl' : 'ltr'}
-        className="max-w-md w-full rounded-2xl border border-slate-700/80 bg-[#111827] p-5 sm:p-6 shadow-2xl space-y-4"
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h3 className="text-base sm:text-lg font-bold text-white">{copy.title}</h3>
-            <p className="text-xs text-slate-400 mt-1 leading-relaxed">{copy.subtitle}</p>
-          </div>
+  const card = (
+    <div
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="max-w-md w-full rounded-2xl border border-slate-700/80 bg-[#111827]/95 backdrop-blur-md p-5 sm:p-6 shadow-2xl space-y-4"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="text-base sm:text-lg font-bold text-white">{copy.title}</h3>
+          <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+            {mandatory ? copy.subtitleMandatory : copy.subtitle}
+          </p>
+        </div>
+        {!mandatory && (
           <button
             type="button"
             onClick={() => {
@@ -295,7 +305,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           >
             <X className="w-4 h-4" />
           </button>
-        </div>
+        )}
+      </div>
 
         {/* Facebook Sign-In */}
         <button
@@ -435,10 +446,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             ) : (
               <UserPlus className="w-4 h-4" />
             )}
-            <span>{mode === 'signin' ? copy.signInSubmit : copy.registerSubmit}</span>
-          </button>
-        </form>
-      </div>
+          <span>{mode === 'signin' ? copy.signInSubmit : copy.registerSubmit}</span>
+        </button>
+      </form>
+    </div>
+  );
+
+  if (mandatory) {
+    return card;
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+      {card}
     </div>
   );
 };

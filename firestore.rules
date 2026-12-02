@@ -47,22 +47,12 @@ service cloud.firestore {
       return id is string && id.size() >= 2 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isGuestPlayerId(id) {
-      return id is string && id.matches('^plr_[a-zA-Z0-9_\\-]{4,60}$');
-    }
-
     function isActorId(id) {
-      return isValidId(id) && (
-        (isSignedIn() && id == request.auth.uid) ||
-        (!isSignedIn() && isGuestPlayerId(id))
-      );
+      return isSignedIn() && isValidId(id) && id == request.auth.uid;
     }
 
     function isMatchSideActor(sideUid) {
-      return isValidId(sideUid) && (
-        (isSignedIn() && sideUid == request.auth.uid) ||
-        (!isSignedIn() && isGuestPlayerId(sideUid))
-      );
+      return isSignedIn() && isValidId(sideUid) && sideUid == request.auth.uid;
     }
 
     function isValidPlatform(val) {
@@ -75,6 +65,19 @@ service cloud.firestore {
 
     function isValidTimeControl(val) {
       return val is string && val in ['3+2', '5+0', '10+0', '15+10'];
+    }
+
+    function initialTimeMsForControl(tc) {
+      return tc == '3+2' ? 180000
+        : tc == '5+0' ? 300000
+        : tc == '10+0' ? 600000
+        : 900000;
+    }
+
+    function expectedPlayerElo(uid) {
+      return exists(/databases/$(database)/documents/rankings/$(uid))
+        ? get(/databases/$(database)/documents/rankings/$(uid)).data.elo
+        : 1200;
     }
 
     function isValidCountryCode(val) {
@@ -301,11 +304,11 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Collection 1: /rankings/{uid} (Public Leaderboard - No PII)
+    // Collection 1: /rankings/{uid} (Authenticated Leaderboard - No PII)
     // -------------------------------------------------------------------------
     match /rankings/{uid} {
-      allow get: if isValidId(uid);
-      allow list: if resource.data.elo >= 400;
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if isSignedIn() && resource.data.elo >= 400;
 
       allow create: if isActorId(uid)
         && isValidRanking(incoming())
@@ -380,25 +383,30 @@ service cloud.firestore {
     // Collection 2: /matchmakingQueue/{queueId} (Global Cross-Platform Queue)
     // -------------------------------------------------------------------------
     match /matchmakingQueue/{queueId} {
-      allow get: if isValidId(queueId) && (
+      allow get: if isSignedIn() && isValidId(queueId) && (
         isActorId(queueId) ||
         (resource != null && (
           resource.data.status == 'searching' ||
           isActorId(resource.data.matchedByUid)
         ))
       );
-      allow list: if resource.data.status == 'searching' || isActorId(resource.data.uid);
+      allow list: if isSignedIn() && (
+        resource.data.status == 'searching' ||
+        isActorId(resource.data.uid)
+      );
 
       allow create: if isActorId(queueId)
         && isValidQueueEntry(incoming())
         && incoming().uid == queueId
+        && incoming().elo == expectedPlayerElo(queueId)
         && incoming().status == 'searching'
         && incoming().matchedMatchId == ''
         && incoming().matchedByUid == ''
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isValidId(queueId)
+      allow update: if isSignedIn()
+        && isValidId(queueId)
         && isValidQueueEntry(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
@@ -407,6 +415,7 @@ service cloud.firestore {
           isAdmin()
           || (
             isActorId(queueId)
+            && incoming().elo == expectedPlayerElo(queueId)
             && incoming().status == 'searching'
             && incoming().matchedMatchId == ''
             && incoming().matchedByUid == ''
@@ -440,18 +449,17 @@ service cloud.firestore {
     // Collection 3: /matches/{matchId} & Master Gate /chat/{messageId}
     // -------------------------------------------------------------------------
     match /matches/{matchId} {
-      allow get: if isValidId(matchId) && (
+      allow get: if isSignedIn() && isValidId(matchId) && (
         resource == null ||
         resource.data.isPrivate == false ||
-        resource.data.status == 'waiting' ||
+        (resource.data.isPrivate == true && resource.data.status == 'waiting') ||
         isMatchSideActor(resource.data.whiteUid) ||
         isMatchSideActor(resource.data.blackUid)
       );
-      allow list: if resource.data.isPrivate == false || (
-        isSignedIn() && (
-          resource.data.whiteUid == request.auth.uid ||
-          resource.data.blackUid == request.auth.uid
-        )
+      allow list: if isSignedIn() && (
+        resource.data.isPrivate == false ||
+        resource.data.whiteUid == request.auth.uid ||
+        resource.data.blackUid == request.auth.uid
       );
 
       allow create: if isValidId(matchId)
@@ -460,8 +468,8 @@ service cloud.firestore {
         && isActorId(incoming().createdByUid)
         && isStandardStartingFen(incoming().fen)
         && incoming().turn == 'w'
-        && incoming().whiteTimeMs == incoming().blackTimeMs
-        && incoming().whiteTimeMs >= 180000
+        && incoming().whiteTimeMs == initialTimeMsForControl(incoming().timeControlId)
+        && incoming().blackTimeMs == incoming().whiteTimeMs
         && incoming().moveCount == 0
         && incoming().movesSan.size() == 0
         && incoming().lastMoveFrom == ''
@@ -475,17 +483,42 @@ service cloud.firestore {
         && (
           (
             incoming().status == 'waiting'
+            && existsAfter(/databases/$(database)/documents/roomCodes/$(incoming().code))
+            && getAfter(/databases/$(database)/documents/roomCodes/$(incoming().code)).data.matchId == matchId
+            && getAfter(/databases/$(database)/documents/roomCodes/$(incoming().code)).data.createdByUid == incoming().createdByUid
             && (
-              (incoming().whiteUid == incoming().createdByUid && incoming().blackUid == '' && incoming().blackElo == 0) ||
-              (incoming().blackUid == incoming().createdByUid && incoming().whiteUid == '' && incoming().whiteElo == 0)
+              (
+                incoming().whiteUid == incoming().createdByUid
+                && incoming().whiteName.size() >= 1
+                && incoming().whiteElo == expectedPlayerElo(incoming().createdByUid)
+                && incoming().blackUid == ''
+                && incoming().blackElo == 0
+              ) || (
+                incoming().blackUid == incoming().createdByUid
+                && incoming().blackName.size() >= 1
+                && incoming().blackElo == expectedPlayerElo(incoming().createdByUid)
+                && incoming().whiteUid == ''
+                && incoming().whiteElo == 0
+              )
             )
           )
           || (
             incoming().status == 'playing'
+            && incoming().isPrivate == false
             && isValidId(incoming().whiteUid)
             && isValidId(incoming().blackUid)
             && incoming().whiteUid != incoming().blackUid
-            && (incoming().whiteUid == incoming().createdByUid || incoming().blackUid == incoming().createdByUid)
+            && incoming().whiteElo >= 400
+            && incoming().blackElo >= 400
+            && (
+              (
+                incoming().whiteUid == incoming().createdByUid
+                && incoming().whiteElo == expectedPlayerElo(incoming().createdByUid)
+              ) || (
+                incoming().blackUid == incoming().createdByUid
+                && incoming().blackElo == expectedPlayerElo(incoming().createdByUid)
+              )
+            )
             && isValidAtomicQueuePartnerClaim(
               matchId,
               incoming().whiteUid == incoming().createdByUid ? incoming().blackUid : incoming().whiteUid,
@@ -494,7 +527,8 @@ service cloud.firestore {
           )
         );
 
-      allow update: if isValidId(matchId)
+      allow update: if isSignedIn()
+        && isValidId(matchId)
         && isValidMatch(incoming())
         && existing().status != 'finished'
         && incoming().matchId == existing().matchId
@@ -508,9 +542,15 @@ service cloud.firestore {
             && incoming().status == 'playing'
             && incoming().whiteUid != incoming().blackUid
             && (
+              existing().isPrivate == false ||
+              exists(/databases/$(database)/documents/roomCodes/$(existing().code))
+            )
+            && (
               (
                 existing().whiteUid == ''
                 && isActorId(incoming().whiteUid)
+                && incoming().whiteName.size() >= 1
+                && incoming().whiteElo == expectedPlayerElo(incoming().whiteUid)
                 && incoming().blackUid == existing().blackUid
                 && incoming().diff(existing()).affectedKeys().hasOnly([
                   'whiteUid', 'whiteName', 'whiteCountry', 'whitePlatform', 'whiteElo', 'status', 'updatedAt'
@@ -519,6 +559,8 @@ service cloud.firestore {
               || (
                 existing().blackUid == ''
                 && isActorId(incoming().blackUid)
+                && incoming().blackName.size() >= 1
+                && incoming().blackElo == expectedPlayerElo(incoming().blackUid)
                 && incoming().whiteUid == existing().whiteUid
                 && incoming().diff(existing()).affectedKeys().hasOnly([
                   'blackUid', 'blackName', 'blackCountry', 'blackPlatform', 'blackElo', 'status', 'updatedAt'
@@ -656,7 +698,7 @@ service cloud.firestore {
     }
 
     match /roomCodes/{code} {
-      allow get: if code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+      allow get: if isSignedIn() && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
       allow list: if false;
 
       allow create: if isValidRoomCodeIndex(incoming(), code)

@@ -35,16 +35,34 @@ export interface FrameTelemetry {
   budgetUsagePct: number;
 }
 
+export interface SquareCoordinateBox {
+  square: string; // e.g. "e4"
+  row: number; // 0..7 top-to-bottom in warped ROI
+  col: number; // 0..7 left-to-right in warped ROI
+  warpedBounds: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+  viewportCenter: Point2D; // Normalized 0..1 in stage viewport
+  viewportQuad: [Point2D, Point2D, Point2D, Point2D]; // TL, TR, BR, BL in stage viewport
+}
+
 export interface SquareMetric {
   square: string; // e.g. "e4"
   meanLuma: number;
   edgeDensity: number;
   delta: number;
+  coords?: SquareCoordinateBox;
 }
 
 export interface VisionProcessResult {
   telemetry: FrameTelemetry;
   squareMetrics: SquareMetric[][]; // [8][8] top-to-bottom, left-to-right in current orientation
+  squareCoordinates: SquareCoordinateBox[]; // Flat 64-square extracted coordinate boxes
+  motionSettled: boolean;
+  changedSquaresCount: number;
   candidateMove: {
     uci: string;
     san: string;

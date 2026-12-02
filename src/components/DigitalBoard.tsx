@@ -469,8 +469,9 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
                     <polygon
                       points={ponderArrow.points}
                       fill="#06B6D4"
-                      fillOpacity="0.45"
-                      stroke="#083344"
+                      fillOpacity="0.35"
+                      stroke="#67E8F9"
+                      strokeOpacity="0.65"
                       strokeWidth="0.35"
                     />
                   )}
@@ -489,17 +490,18 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
                         cy={bestArrow.to.y}
                         r="4.8"
                         fill="none"
-                        stroke="#10B981"
-                        strokeOpacity="0.45"
+                        stroke="#34D399"
+                        strokeOpacity="0.5"
                         strokeWidth="0.7"
                       />
-                      {/* Primary Stockfish Best Move Polygon Arrow */}
+                      {/* Primary Translucent Stockfish Best Move Polygon Arrow */}
                       <polygon
                         points={bestArrow.points}
                         fill="#10B981"
-                        fillOpacity="0.88"
-                        stroke="#022C22"
-                        strokeWidth="0.45"
+                        fillOpacity="0.56"
+                        stroke="#6EE7B7"
+                        strokeOpacity="0.88"
+                        strokeWidth="0.5"
                         strokeLinejoin="round"
                       />
                     </motion.g>

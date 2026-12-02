@@ -117,7 +117,6 @@ interface OnlinePlayPageProps {
   onConfirmLeaveToTab?: (targetTab: OnlineWorkspaceTabTarget) => void;
 }
 
-const PLAYER_ID_KEY = 'cvsu_online_player_id_v1';
 const PLAYER_NAME_KEY = 'cvsu_online_player_name_v1';
 const PLAYER_COUNTRY_KEY = 'cvsu_online_player_country_v1';
 
@@ -400,7 +399,7 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     cloudModeActiveDesc: '',
     cloudModePromptDesc: '',
     cloudQuotaError: 'تم الوصول للحد اليومي مؤقتاً. يرجى المحاولة لاحقاً.',
-    cloudAuthRequiredNotice: 'تعذر مزامنة البيانات حالياً. يرجى المحاولة مرة أخرى.',
+    cloudAuthRequiredNotice: 'يرجى تسجيل الدخول (بالبريد الإلكتروني أو فيسبوك) لإنشاء غرف المباريات المباشرة أو الانضمام إليها.',
     cloudRoomNotFound: 'لم يتم العثور على الغرفة أو أنها لم تعد متاحة.',
     cloudSyncBtn: 'تحديث',
     cloudSyncedLabel: 'تم التحديث',
@@ -563,7 +562,7 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     cloudModeActiveDesc: '',
     cloudModePromptDesc: '',
     cloudQuotaError: 'Server request limit temporarily exceeded. Please try again later.',
-    cloudAuthRequiredNotice: 'Could not sync match data right now. Please try again.',
+    cloudAuthRequiredNotice: 'Please sign in (Email or Facebook) to create or join live match rooms.',
     cloudRoomNotFound: 'Room not found or no longer available.',
     cloudSyncBtn: 'Refresh',
     cloudSyncedLabel: 'Updated',
@@ -726,7 +725,7 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     cloudModeActiveDesc: '',
     cloudModePromptDesc: '',
     cloudQuotaError: 'Quota temporairement dépassé. Réessayez plus tard.',
-    cloudAuthRequiredNotice: 'Impossible de synchroniser les données pour le moment. Réessayez.',
+    cloudAuthRequiredNotice: 'Veuillez vous connecter (E-mail ou Facebook) pour créer ou rejoindre des salons en direct.',
     cloudRoomNotFound: 'Salon introuvable ou indisponible.',
     cloudSyncBtn: 'Actualiser',
     cloudSyncedLabel: 'Actualisé',
@@ -889,7 +888,7 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     cloudModeActiveDesc: '',
     cloudModePromptDesc: '',
     cloudQuotaError: 'Временно превышен лимит запросов.',
-    cloudAuthRequiredNotice: 'Не удалось синхронизировать данные. Повторите попытку.',
+    cloudAuthRequiredNotice: 'Войдите (Email или Facebook), чтобы создавать живые комнаты или присоединяться к ним.',
     cloudRoomNotFound: 'Комната не найдена.',
     cloudSyncBtn: 'Обновить',
     cloudSyncedLabel: 'Обновлено',
@@ -1052,7 +1051,7 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     cloudModeActiveDesc: '',
     cloudModePromptDesc: '',
     cloudQuotaError: '服务器配额暂时超出，请稍后再试。',
-    cloudAuthRequiredNotice: '暂时无法同步对局数据，请重试。',
+    cloudAuthRequiredNotice: '请先登录（邮箱或 Facebook）以创建或加入实时对局房间。',
     cloudRoomNotFound: '未找到该房间或已关闭。',
     cloudSyncBtn: '刷新',
     cloudSyncedLabel: '已更新',
@@ -1100,23 +1099,6 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     },
   },
 };
-
-function getOrCreatePlayerId(): string {
-  try {
-    const existing = globalThis.localStorage?.getItem(PLAYER_ID_KEY);
-    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
-      return existing;
-    }
-    const bytes = new Uint8Array(8);
-    globalThis.crypto?.getRandomValues(bytes);
-    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    const id = `plr_${hex || Date.now().toString(36)}`;
-    globalThis.localStorage?.setItem(PLAYER_ID_KEY, id);
-    return id;
-  } catch {
-    return `plr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  }
-}
 
 function getInitialStoredName(fallbackPrefix: string): string {
   try {
@@ -1186,8 +1168,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   const isCloudMode = authReady;
   const isNetworkOnline = useOnlineStatus();
 
-  const [playerId] = useState<string>(() => getOrCreatePlayerId());
-  const activePlayerId = user ? user.uid : playerId;
+  const activePlayerId = user?.uid ?? '';
   const [clientPlatform] = useState<ClientPlatform>(() => detectClientPlatform());
   const [displayName, setDisplayName] = useState<string>(() =>
     getInitialStoredName(language === 'ar' ? 'لاعب شطرنج' : 'GrandPlayer')
@@ -1358,9 +1339,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     }
   }, [isCloudMode, user?.displayName, displayName]);
 
-  // Real-time Firebase Cloud subscriptions (immediately active for guests and signed-in accounts)
+  // Real-time Firebase Cloud subscriptions (strictly attached only when authReady && user is signed in)
   useEffect(() => {
-    if (!isCloudMode) {
+    if (!isCloudMode || !user || !activePlayerId) {
       setCloudSelfProfile(null);
       setCloudRankings([]);
       setCloudQueueTickets([]);
@@ -1423,11 +1404,11 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       unsubQueue();
       unsubMatches();
     };
-  }, [activePlayerId, activePlayerIdentity, cloudReachable, firebaseReachable, formatCloudError, isCloudMode, isNetworkOnline]);
+  }, [activePlayerId, activePlayerIdentity, cloudReachable, firebaseReachable, formatCloudError, isCloudMode, isNetworkOnline, user]);
 
   // React to Cloud matchmakingQueue & open public rooms: detect opponent match, resolve tie-breakers, and auto-pair
   useEffect(() => {
-    if (!isCloudMode) return;
+    if (!isCloudMode || !user || !activePlayerId) return;
 
     const myTicket = cloudQueueTickets.find((t) => t.uid === activePlayerId);
     if (!myTicket) {
@@ -1763,7 +1744,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       if (r.white?.playerId) activeIds.add(r.white.playerId);
       if (r.black?.playerId) activeIds.add(r.black.playerId);
     });
-    activeIds.add(activePlayerId);
+    if (activePlayerId) {
+      activeIds.add(activePlayerId);
+    }
     return {
       rankings: cloudRankings,
       onlinePlayersCount: Math.max(activeIds.size, cloudRankings.length > 0 ? 1 : 0),
@@ -1791,7 +1774,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       };
     }
     const searchingTickets = cloudQueueTickets.filter((t) => t.status === 'searching');
-    const myTicket = searchingTickets.find((t) => t.uid === activePlayerId);
+    const myTicket = activePlayerId ? searchingTickets.find((t) => t.uid === activePlayerId) : undefined;
     const byPlatform: Record<ClientPlatform, number> = {
       web: 0,
       android: 0,
@@ -1814,7 +1797,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         byPlatform[r.black.platform] = (byPlatform[r.black.platform] ?? 0) + 1;
       }
     });
-    if (!countedUids.has(activePlayerId)) {
+    if (activePlayerId && !countedUids.has(activePlayerId)) {
+      byPlatform[clientPlatform] = (byPlatform[clientPlatform] ?? 0) + 1;
+    } else if (!activePlayerId) {
       byPlatform[clientPlatform] = (byPlatform[clientPlatform] ?? 0) + 1;
     }
 
@@ -1969,7 +1954,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         // ignore
       }
 
-      if (isCloudMode) {
+      if (isCloudMode && user && activePlayerId) {
         try {
           const updated = await ensureCloudRankingProfile(
             activePlayerIdentity,
@@ -2008,12 +1993,21 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     return true;
   };
 
+  const requireRoomAuthentication = (): boolean => {
+    if (user && activePlayerId) return true;
+    clearAuthError();
+    setErrorBanner(copy.cloudAuthRequiredNotice);
+    setShowAuthModal(true);
+    return false;
+  };
+
   const handleToggleAutoSearch = async () => {
     if (isLiveMatchLocked) {
       setPendingExitAction({ type: 'leave_room' });
       return;
     }
     setErrorBanner(null);
+    if (!requireRoomAuthentication()) return;
     if (!(await ensureNetworkReady())) return;
     await executeCloudAutoSearch();
   };
@@ -2025,6 +2019,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       return;
     }
     setErrorBanner(null);
+    if (!requireRoomAuthentication()) return;
     if (!(await ensureNetworkReady())) return;
     await executeCloudCreateRoom();
   };
@@ -2037,6 +2032,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     const cleaned = roomIdOrCode.trim();
     if (!cleaned) return;
     setErrorBanner(null);
+    if (!requireRoomAuthentication()) return;
     if (!(await ensureNetworkReady())) return;
     await executeCloudJoinRoom(cleaned, asSpectator);
   };

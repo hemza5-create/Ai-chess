@@ -29,6 +29,20 @@
       "streak": 0,
       "bestElo": 1200,
       "updatedAt": 1795855559274
+    },
+    "plr_5c4aca0074f696cd": {
+      "playerId": "plr_5c4aca0074f696cd",
+      "name": "Player",
+      "country": "INTL",
+      "platform": "web",
+      "elo": 1200,
+      "wins": 0,
+      "losses": 0,
+      "draws": 0,
+      "gamesPlayed": 0,
+      "streak": 0,
+      "bestElo": 1200,
+      "updatedAt": 1796237689431
     }
   }
 }

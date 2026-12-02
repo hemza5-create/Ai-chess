@@ -29,6 +29,7 @@ type OnlineWsClientMessage =
   | {
       type: 'hello';
       serverId?: string;
+      firebaseToken?: string;
       playerId: string;
       name: string;
       country: string;
@@ -237,9 +238,14 @@ export class OnlineChessHub {
   private sweepInterval: ReturnType<typeof globalThis.setInterval> | null = null;
   private heartbeatInterval: ReturnType<typeof globalThis.setInterval> | null = null;
   private getExpectedServerId: () => string;
+  private verifyFirebaseIdToken?: (idToken: string) => Promise<{ uid: string } | null>;
 
-  constructor(getExpectedServerId: () => string) {
+  constructor(
+    getExpectedServerId: () => string,
+    verifyFirebaseIdToken?: (idToken: string) => Promise<{ uid: string } | null>
+  ) {
     this.getExpectedServerId = getExpectedServerId;
+    this.verifyFirebaseIdToken = verifyFirebaseIdToken;
     this.store = this.loadStore();
   }
 
@@ -482,7 +488,13 @@ export class OnlineChessHub {
         if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') {
           return;
         }
-        this.handleClientMessage(ws, session, msg);
+        void this.handleClientMessage(ws, session, msg).catch(() => {
+          this.send(ws, {
+            type: 'error',
+            code: 'internal_error',
+            message: 'تعذر معالجة طلب الغرفة.',
+          });
+        });
       });
 
       ws.on('close', () => {
@@ -640,7 +652,11 @@ export class OnlineChessHub {
     return null;
   }
 
-  private handleClientMessage(ws: WebSocket, session: ClientSession, msg: OnlineWsClientMessage): void {
+  private async handleClientMessage(
+    ws: WebSocket,
+    session: ClientSession,
+    msg: OnlineWsClientMessage
+  ): Promise<void> {
     if (msg.type === 'hello') {
       const expectedId = this.getExpectedServerId();
       const providedId = typeof msg.serverId === 'string' ? msg.serverId.trim() : '';
@@ -654,9 +670,50 @@ export class OnlineChessHub {
         return;
       }
 
-      const playerId = PLAYER_ID_REGEX.test(msg.playerId)
-        ? msg.playerId
-        : `plr_${crypto.randomBytes(8).toString('hex')}`;
+      const firebaseToken =
+        typeof msg.firebaseToken === 'string' ? msg.firebaseToken.trim() : '';
+      let verifiedUid = '';
+      if (this.verifyFirebaseIdToken) {
+        if (!firebaseToken) {
+          this.send(ws, {
+            type: 'error',
+            code: 'unauthorized_firebase_auth',
+            message: 'Firebase sign-in required for room authentication.',
+          });
+          ws.close(4001, 'Unauthorized');
+          return;
+        }
+        const verified = await this.verifyFirebaseIdToken(firebaseToken);
+        if (!verified?.uid || !PLAYER_ID_REGEX.test(verified.uid)) {
+          this.send(ws, {
+            type: 'error',
+            code: 'unauthorized_firebase_auth',
+            message: 'Invalid or expired Firebase authentication token.',
+          });
+          ws.close(4001, 'Unauthorized');
+          return;
+        }
+        if (
+          typeof msg.playerId === 'string' &&
+          msg.playerId.trim() &&
+          msg.playerId.trim() !== verified.uid
+        ) {
+          this.send(ws, {
+            type: 'error',
+            code: 'player_identity_mismatch',
+            message: 'Authenticated user does not match requested player identity.',
+          });
+          ws.close(4003, 'Identity mismatch');
+          return;
+        }
+        verifiedUid = verified.uid;
+      } else {
+        verifiedUid = PLAYER_ID_REGEX.test(msg.playerId)
+          ? msg.playerId
+          : `plr_${crypto.randomBytes(8).toString('hex')}`;
+      }
+
+      const playerId = verifiedUid;
       const name = sanitizeDisplayName(msg.name);
       const country = sanitizeCountryCode(msg.country);
       const platform = sanitizePlatform(msg.platform);
@@ -680,7 +737,15 @@ export class OnlineChessHub {
 
       let activeRoom: InternalRoom | null = null;
       if (typeof msg.roomId === 'string' && this.rooms.has(msg.roomId)) {
-        activeRoom = this.rooms.get(msg.roomId) ?? null;
+        const requestedRoom = this.rooms.get(msg.roomId) ?? null;
+        if (
+          requestedRoom &&
+          (!requestedRoom.isPrivate ||
+            requestedRoom.white?.playerId === playerId ||
+            requestedRoom.black?.playerId === playerId)
+        ) {
+          activeRoom = requestedRoom;
+        }
       }
       if (!activeRoom) {
         activeRoom = this.findActiveRoomForPlayer(playerId);
@@ -911,6 +976,18 @@ export class OnlineChessHub {
           targetRoom.white?.playerId === playerId ||
           targetRoom.black?.playerId === playerId ||
           targetRoom.spectators.has(playerId);
+
+        if (targetRoom.isPrivate && !alreadyInTarget) {
+          const joinedViaInviteCode = lookup.toUpperCase() === targetRoom.code.toUpperCase();
+          if (!joinedViaInviteCode || msg.asSpectator || targetRoom.status !== 'waiting') {
+            this.send(ws, {
+              type: 'error',
+              code: 'room_access_denied',
+              message: 'غير مصرح بالدخول إلى هذه الغرفة الخاصة.',
+            });
+            return;
+          }
+        }
 
         if (!alreadyInTarget) {
           this.leaveCurrentRoom(playerId);

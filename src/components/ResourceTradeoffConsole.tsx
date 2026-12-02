@@ -392,7 +392,7 @@ export const ResourceTradeoffConsole: React.FC<ResourceTradeoffConsoleProps> = (
           </div>
         </div>
 
-        {/* Right: Live 8x8 Extracted Matrix Snapshot */}
+        {/* Right: Live 8x8 Extracted Matrix & Square Coordinates Snapshot */}
         <div className="lg:col-span-3 flex flex-col">
           <div className="flex items-center justify-between text-[11px] sm:text-sm mb-2">
             <span className="inline-flex items-center gap-1.5 text-slate-100 font-semibold">
@@ -410,10 +410,13 @@ export const ResourceTradeoffConsole: React.FC<ResourceTradeoffConsoleProps> = (
               ? squareMetrics.flat().map((sq) => {
                   const active = sq.delta >= config.motionThreshold;
                   const norm = Math.min(1, sq.delta / Math.max(12, config.motionThreshold * 1.5));
+                  const coordHint = sq.coords
+                    ? ` · px(${Math.round(sq.coords.warpedBounds.x)},${Math.round(sq.coords.warpedBounds.y)})`
+                    : '';
                   return (
                     <div
                       key={sq.square}
-                      title={`${sq.square}: Δ=${sq.delta.toFixed(1)}, Edge=${sq.edgeDensity.toFixed(0)}%`}
+                      title={`${sq.square}: Δ=${sq.delta.toFixed(1)}, Edge=${sq.edgeDensity.toFixed(0)}%${coordHint}`}
                       style={{
                         backgroundColor: active
                           ? `rgba(16, 185, 129, ${(0.3 + norm * 0.55).toFixed(2)})`
@@ -432,6 +435,15 @@ export const ResourceTradeoffConsole: React.FC<ResourceTradeoffConsoleProps> = (
                   />
                 ))}
           </div>
+
+          {squareMetrics?.[0]?.[0]?.coords && (
+            <div
+              dir="ltr"
+              className="mt-1.5 text-[10px] sm:text-[11px] font-mono text-cyan-200/90 text-center tabular-nums"
+            >
+              {squareMetrics[0][0].square} ({Math.round(squareMetrics[0][0].coords.viewportCenter.x * 100)}%,{Math.round(squareMetrics[0][0].coords.viewportCenter.y * 100)}%) → {squareMetrics[7][7].square} ({Math.round((squareMetrics[7][7].coords?.viewportCenter.x ?? 0) * 100)}%,{Math.round((squareMetrics[7][7].coords?.viewportCenter.y ?? 0) * 100)}%)
+            </div>
+          )}
         </div>
       </div>
     </section>

@@ -5,6 +5,7 @@ import {
   getConfiguredApiRoutes,
   getServerIdHeaders,
   getStoredExternalServerId,
+  getStoredExternalServerUrl,
   isCapacitorNativeRuntime,
   normalizeServerBaseUrl,
   safeParseJsonBody,
@@ -330,7 +331,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           );
         }
 
-        const normalizedBridgeBase = normalizeServerBaseUrl(bridgeServerUrl ?? '');
+        const normalizedBridgeBase = normalizeServerBaseUrl(
+          bridgeServerUrl || getStoredExternalServerUrl()
+        );
         const resolvedSid = (bridgeServerId ?? getStoredExternalServerId()).trim() || 'cvsu-uci-core-v2';
 
         if (isCapacitorNativeRuntime() && normalizedBridgeBase) {

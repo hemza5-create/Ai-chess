@@ -10,6 +10,7 @@ import {
 } from '../firebase/firebaseApp.ts';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import {
+  buildApiUrl,
   DEFAULT_EXTERNAL_SERVER_ID,
   getConfiguredApiRoutes,
   getServerIdHeaders,
@@ -47,7 +48,9 @@ export const MobileAuthBridge: React.FC<MobileAuthBridgeProps> = ({
       }
 
       const sid = normalizeServerId(serverIdParam ?? '') || DEFAULT_EXTERNAL_SERVER_ID;
-      const completeUrl = getConfiguredApiRoutes().mobileAuthComplete;
+      const completeUrl =
+        buildApiUrl(getConfiguredApiRoutes().mobileAuthComplete) ??
+        getConfiguredApiRoutes().mobileAuthComplete;
       const res = await fetch(completeUrl, {
         method: 'POST',
         headers: {
