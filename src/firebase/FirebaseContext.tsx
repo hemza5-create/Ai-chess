@@ -202,9 +202,14 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [authErrorInfo, setAuthErrorInfo] = useState<ParsedFirebaseAuthError | null>(null);
 
   const recheckCloudConnection = useCallback(async (): Promise<boolean> => {
-    const ok = await testFirestoreConnection();
-    setCloudReachable(ok);
-    return ok;
+    try {
+      const ok = await testFirestoreConnection();
+      setCloudReachable(ok);
+      return ok;
+    } catch {
+      setCloudReachable(false);
+      return false;
+    }
   }, []);
 
   useEffect(() => {
@@ -232,13 +237,21 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       document.addEventListener('visibilitychange', handleOnlineOrVisible);
     }
 
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (nextUser) {
-        void recheckCloudConnection();
+    const unsub = onAuthStateChanged(
+      auth,
+      (nextUser) => {
+        setUser(nextUser);
+        setAuthReady(true);
+        if (nextUser) {
+          void recheckCloudConnection();
+        }
+      },
+      (err) => {
+        const parsed = parseFirebaseAuthError(err);
+        console.warn('[FirebaseAuth] State observer warning:', parsed.message);
+        setAuthReady(true);
       }
-    });
+    );
     return () => {
       unsub();
       if (typeof window !== 'undefined') {
@@ -424,10 +437,29 @@ export class FirebaseErrorBoundary extends React.Component<
     this.state = { hasError: false, message: '' };
   }
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    let message = 'Unexpected cloud state error.';
+    if (error instanceof Error && error.message) {
+      message = error.message;
+    } else if (error && typeof error === 'object') {
+      const typed = error as { message?: unknown; code?: unknown };
+      if (typeof typed.message === 'string' && typed.message) {
+        message = typed.message;
+      } else if (typeof typed.code === 'string' && typed.code) {
+        message = typed.code;
+      } else {
+        try {
+          message = JSON.stringify(error);
+        } catch {
+          message = 'Unexpected error object.';
+        }
+      }
+    } else if (typeof error === 'string' && error) {
+      message = error;
+    }
     return {
       hasError: true,
-      message: error?.message || 'Unexpected cloud state error.',
+      message,
     };
   }
 

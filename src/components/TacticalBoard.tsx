@@ -17,7 +17,7 @@ interface TacticalBoardProps {
   showEvalBar?: boolean;
   showHintArrow?: boolean;
   disabled?: boolean;
-  boardSize?: 'default' | 'large';
+  boardSize?: 'default' | 'large' | 'fullscreen';
   onMoveAttempt: (from: string, to: string, promotion?: string) => boolean | void;
 }
 
@@ -189,11 +189,15 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
     [orientation]
   );
 
+  const isOversized = boardSize === 'large' || boardSize === 'fullscreen';
+
   return (
-    <div className="flex items-stretch justify-center gap-2 sm:gap-3" dir="ltr">
+    <div className="w-full flex items-stretch justify-center gap-2 sm:gap-3" dir="ltr">
       {showEvalBar && (
         <div
-          className="w-5 sm:w-7 rounded-md bg-slate-950/35 border border-slate-400/45 relative overflow-hidden flex flex-col justify-between shrink-0"
+          className={`${
+            isOversized ? 'w-6 sm:w-8' : 'w-5 sm:w-7'
+          } rounded-md bg-slate-950/35 border border-slate-400/45 relative overflow-hidden flex flex-col justify-between shrink-0`}
           aria-label={t.evalBarAria(evaluationLabel)}
         >
           <div
@@ -203,10 +207,10 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
               transform: `scaleY(${Math.max(4, Math.min(96, winProbabilityWhite)) / 100})`,
             }}
           />
-          <span className="relative z-10 text-[9px] sm:text-[10px] font-mono font-bold text-center pt-1 text-slate-100 mix-blend-difference">
+          <span className="relative z-10 text-[9px] sm:text-[11px] font-mono font-bold text-center pt-1 text-slate-100 mix-blend-difference">
             {evaluationLabel.startsWith('-') ? evaluationLabel : ''}
           </span>
-          <span className="relative z-10 text-[9px] sm:text-[10px] font-mono font-bold text-center pb-1 text-slate-100 mix-blend-difference">
+          <span className="relative z-10 text-[9px] sm:text-[11px] font-mono font-bold text-center pb-1 text-slate-100 mix-blend-difference">
             {!evaluationLabel.startsWith('-') ? evaluationLabel : ''}
           </span>
         </div>
@@ -214,18 +218,28 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
 
       <div
         className={`flex-1 select-none ${
-          boardSize === 'large'
-            ? 'w-full max-w-[540px] sm:max-w-[700px] lg:max-w-[800px] xl:max-w-[840px]'
+          boardSize === 'fullscreen'
+            ? 'w-full max-w-[min(86vw,68dvh)] sm:max-w-[min(88vw,74dvh)] lg:max-w-[min(60vw,82dvh)]'
+            : boardSize === 'large'
+            ? 'w-full max-w-[min(90vw,78vh)] lg:max-w-[min(100%,82vh)]'
             : 'max-w-[348px] sm:max-w-[504px]'
         }`}
       >
-        <div className="grid grid-cols-[16px_1fr_16px] sm:grid-cols-[20px_1fr_20px] grid-rows-[16px_1fr_16px] sm:grid-rows-[20px_1fr_20px] bg-[#0B101B]/90 border border-slate-700/80 rounded-xl p-0.5 sm:p-1 shadow-xl">
+        <div
+          className={`grid ${
+            isOversized
+              ? 'grid-cols-[18px_1fr_18px] sm:grid-cols-[24px_1fr_24px] grid-rows-[18px_1fr_18px] sm:grid-rows-[24px_1fr_24px]'
+              : 'grid-cols-[16px_1fr_16px] sm:grid-cols-[20px_1fr_20px] grid-rows-[16px_1fr_16px] sm:grid-rows-[20px_1fr_20px]'
+          } bg-[#0B101B]/90 border border-slate-700/80 rounded-xl p-0.5 sm:p-1 shadow-xl`}
+        >
           <div aria-hidden="true" />
           <div className="grid grid-cols-8 items-center">
             {orderedFiles.map((file) => (
               <span
                 key={`top-${file}`}
-                className="text-center text-[10px] sm:text-xs font-mono font-semibold text-slate-300 leading-none"
+                className={`text-center ${
+                  isOversized ? 'text-[11px] sm:text-xs' : 'text-[10px] sm:text-xs'
+                } font-mono font-semibold text-slate-300 leading-none`}
               >
                 {file}
               </span>
@@ -237,7 +251,9 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
             {orderedRanks.map((rank) => (
               <span
                 key={`left-${rank}`}
-                className="text-center text-[10px] sm:text-xs font-mono font-semibold text-slate-300 leading-none"
+                className={`text-center ${
+                  isOversized ? 'text-[11px] sm:text-xs' : 'text-[10px] sm:text-xs'
+                } font-mono font-semibold text-slate-300 leading-none`}
               >
                 {rank}
               </span>
@@ -359,7 +375,9 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
             {orderedRanks.map((rank) => (
               <span
                 key={`right-${rank}`}
-                className="text-center text-[10px] sm:text-xs font-mono font-semibold text-slate-300 leading-none"
+                className={`text-center ${
+                  isOversized ? 'text-[11px] sm:text-xs' : 'text-[10px] sm:text-xs'
+                } font-mono font-semibold text-slate-300 leading-none`}
               >
                 {rank}
               </span>
@@ -371,7 +389,9 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
             {orderedFiles.map((file) => (
               <span
                 key={`bottom-${file}`}
-                className="text-center text-[10px] sm:text-xs font-mono font-semibold text-slate-300 leading-none"
+                className={`text-center ${
+                  isOversized ? 'text-[11px] sm:text-xs' : 'text-[10px] sm:text-xs'
+                } font-mono font-semibold text-slate-300 leading-none`}
               >
                 {file}
               </span>

@@ -11,7 +11,9 @@ import {
   FlipVertical2,
   Lightbulb,
   Loader2,
+  Maximize2,
   MessageSquareText,
+  Minimize2,
   Navigation,
   Pause,
   Play,
@@ -35,6 +37,7 @@ import {
   type SupportedLanguage,
 } from '../i18n/translations.ts';
 import {
+  buildDetailedOpeningPositionExplanation,
   buildWrittenMoveExplanation,
   evaluateMoveGrade,
   type MoveQualityGrade,
@@ -71,6 +74,14 @@ interface ContinuationUiCopy {
   emptyHistoryNote: string;
   gameOverTitle: string;
   playAgainBtn: string;
+  nonStopShowBtn: string;
+  playbackSpeedLabel: string;
+  positionBreakdownTitle: string;
+  allPositionsGuideTitle: string;
+  playbackStatusRunning: string;
+  playbackStatusCompleted: string;
+  fullscreenBoardBtn: string;
+  exitFullscreenBoardBtn: string;
   gradeLabels: Record<MoveQualityGrade, string>;
 }
 
@@ -99,6 +110,14 @@ const CONTINUATION_COPY: Record<SupportedLanguage, ContinuationUiCopy> = {
     emptyHistoryNote: 'لم تُلعب نقلات إضافية بعد انتهاء الافتتاح حتى الآن.',
     gameOverTitle: 'انتهت المباراة المكتملة',
     playAgainBtn: 'إعادة إكمال نفس الافتتاح',
+    nonStopShowBtn: 'استعراض الافتتاحية دون توقف',
+    playbackSpeedLabel: 'السرعة',
+    positionBreakdownTitle: 'الشرح الكتابي المفصل للوضعية الحالية',
+    allPositionsGuideTitle: 'الدليل الكتابي الكامل لجميع وضعيات الافتتاحية',
+    playbackStatusRunning: 'جاري استعراض الافتتاحية حتى نهايتها دون توقف...',
+    playbackStatusCompleted: 'اكتمل استعراض الافتتاحية حتى نهايتها مع الشرح المفصل لكل وضعية.',
+    fullscreenBoardBtn: 'تكبير الرقعة لملء الشاشة',
+    exitFullscreenBoardBtn: 'تصغير من ملء الشاشة',
     gradeLabels: {
       best: 'نقلة ممتازة',
       good: 'نقلة جيدة',
@@ -131,6 +150,14 @@ const CONTINUATION_COPY: Record<SupportedLanguage, ContinuationUiCopy> = {
     emptyHistoryNote: 'No continuation moves played after the opening yet.',
     gameOverTitle: 'Completed Game Finished',
     playAgainBtn: 'Replay From This Opening',
+    nonStopShowBtn: 'Play Full Opening Non-Stop',
+    playbackSpeedLabel: 'Speed',
+    positionBreakdownTitle: 'Detailed Written Position Explanation',
+    allPositionsGuideTitle: 'Complete Written Guide for Every Opening Position',
+    playbackStatusRunning: 'Playing opening sequence continuously to the end...',
+    playbackStatusCompleted: 'Completed full opening showcase with written commentary for every position.',
+    fullscreenBoardBtn: 'Fullscreen Board',
+    exitFullscreenBoardBtn: 'Exit Fullscreen',
     gradeLabels: {
       best: 'Best Move',
       good: 'Good Move',
@@ -163,6 +190,14 @@ const CONTINUATION_COPY: Record<SupportedLanguage, ContinuationUiCopy> = {
     emptyHistoryNote: 'После дебюта ещё не сделано ни одного хода.',
     gameOverTitle: 'Партия завершена',
     playAgainBtn: 'Сыграть снова из этого дебюта',
+    nonStopShowBtn: 'Полный показ без остановок',
+    playbackSpeedLabel: 'Скорость',
+    positionBreakdownTitle: 'Подробный письменный разбор текущей позиции',
+    allPositionsGuideTitle: 'Полный письменный разбор всех позиций дебюта',
+    playbackStatusRunning: 'Идёт непрерывный показ дебюта до самого конца...',
+    playbackStatusCompleted: 'Полный показ дебюта завершён с подробным разбором каждой позиции.',
+    fullscreenBoardBtn: 'На весь экран',
+    exitFullscreenBoardBtn: 'Свернуть',
     gradeLabels: {
       best: 'Лучший ход',
       good: 'Хороший ход',
@@ -194,6 +229,14 @@ const CONTINUATION_COPY: Record<SupportedLanguage, ContinuationUiCopy> = {
     emptyHistoryNote: '开局主线之后尚未走子。',
     gameOverTitle: '对局已结束',
     playAgainBtn: '从当前开局重新续弈',
+    nonStopShowBtn: '无间断完整演示',
+    playbackSpeedLabel: '速度',
+    positionBreakdownTitle: '当前局面详细文字解析',
+    allPositionsGuideTitle: '开局所有局面逐招详细讲解',
+    playbackStatusRunning: '正在连续演示开局直至最终局面…',
+    playbackStatusCompleted: '已完成整套开局演示，并附带每步局面的详细文字讲解。',
+    fullscreenBoardBtn: '全屏放大棋盘',
+    exitFullscreenBoardBtn: '退出全屏',
     gradeLabels: {
       best: '最佳着法',
       good: '稳健着法',
@@ -226,6 +269,14 @@ const CONTINUATION_COPY: Record<SupportedLanguage, ContinuationUiCopy> = {
     emptyHistoryNote: 'Aucun coup supplémentaire joué après l’ouverture pour le moment.',
     gameOverTitle: 'Partie terminée',
     playAgainBtn: 'Rejouer depuis cette ouverture',
+    nonStopShowBtn: 'Lecture complète sans arrêt',
+    playbackSpeedLabel: 'Vitesse',
+    positionBreakdownTitle: 'Explication écrite détaillée de la position',
+    allPositionsGuideTitle: 'Guide écrit complet de toutes les positions',
+    playbackStatusRunning: 'Lecture continue de l’ouverture jusqu’à la fin…',
+    playbackStatusCompleted: 'Ouverture complète parcourue avec explication écrite de chaque position.',
+    fullscreenBoardBtn: 'Agrandir en plein écran',
+    exitFullscreenBoardBtn: 'Quitter le plein écran',
     gradeLabels: {
       best: 'Meilleur coup',
       good: 'Bon coup',
@@ -299,10 +350,14 @@ export const ChessOpeningsPanel: React.FC = () => {
   );
   const [showNextArrow, setShowNextArrow] = useState<boolean>(false);
   const [isAutoPlaying, setIsAutoPlaying] = useState<boolean>(false);
+  const [autoPlayCompleted, setAutoPlayCompleted] = useState<boolean>(false);
+  const [playbackSpeedMs, setPlaybackSpeedMs] = useState<number>(1750);
+  const [isFullscreenBoard, setIsFullscreenBoard] = useState<boolean>(false);
   const [interactiveWarning, setInteractiveWarning] = useState<{
     playedSan: string;
     expectedSan: string;
   } | null>(null);
+  const guideContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Match continuation state (complete the game from the opening with written commentary)
   const contChessRef = useRef<Chess>(new Chess());
@@ -337,6 +392,17 @@ export const ChessOpeningsPanel: React.FC = () => {
     };
   }, [clearCoachTimer]);
 
+  useEffect(() => {
+    if (!isFullscreenBoard) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreenBoard(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreenBoard]);
+
   const currentStep = timeline[Math.min(stepIndex, timeline.length - 1)] ?? timeline[0];
   const openingCopy = activeOpening.localized[language] ?? activeOpening.localized.ar;
 
@@ -353,6 +419,7 @@ export const ChessOpeningsPanel: React.FC = () => {
       setOrientation(opening.preferredSide === 'b' ? 'black' : 'white');
       setPlayerSide(opening.preferredSide);
       setIsAutoPlaying(false);
+      setAutoPlayCompleted(false);
       setInteractiveWarning(null);
       setContLog([]);
       setContGameOverKey(null);
@@ -362,16 +429,16 @@ export const ChessOpeningsPanel: React.FC = () => {
     [clearCoachTimer]
   );
 
-  // Lightweight local Stockfish eval for the active position (theory or continuation)
+  // Lightweight local Stockfish eval for the active position (runs during playback too at fast depth)
   useEffect(() => {
-    if (practiceMode === 'theory' && isAutoPlaying) return;
     if (practiceMode === 'continueGame' && isCoachThinking) return;
     const seq = ++evalSeqRef.current;
+    const targetDepth = practiceMode === 'theory' && isAutoPlaying ? 6 : 9;
     const timer = globalThis.setTimeout(async () => {
       try {
         const res = await localStockfishEngine.analyze(
           activeBoardFen,
-          9,
+          targetDepth,
           2,
           coachElo,
           false
@@ -382,24 +449,60 @@ export const ChessOpeningsPanel: React.FC = () => {
       } catch {
         // Ignore transient evaluation errors
       }
-    }, 100);
+    }, practiceMode === 'theory' && isAutoPlaying ? 40 : 100);
     return () => globalThis.clearTimeout(timer);
   }, [activeBoardFen, coachElo, isAutoPlaying, isCoachThinking, practiceMode]);
 
-  // Auto-play progression through the opening theory moves
+  // Continuous uninterrupted interval playback through all opening moves until the end
   useEffect(() => {
     if (practiceMode !== 'theory' || !isAutoPlaying) return;
-    if (stepIndex >= timeline.length - 1) {
+    if (timeline.length <= 1) {
       setIsAutoPlaying(false);
       return;
     }
-    const timer = globalThis.setTimeout(() => {
+
+    const timer = globalThis.setInterval(() => {
       setInteractiveWarning(null);
       setStepIndex((prev) => Math.min(timeline.length - 1, prev + 1));
-      playMoveTapSound(false);
-    }, 1350);
-    return () => globalThis.clearTimeout(timer);
-  }, [isAutoPlaying, practiceMode, stepIndex, timeline.length]);
+      try {
+        playMoveTapSound(false);
+      } catch {
+        // ignore audio context errors during auto-play
+      }
+    }, playbackSpeedMs);
+
+    return () => globalThis.clearInterval(timer);
+  }, [isAutoPlaying, playbackSpeedMs, practiceMode, timeline.length]);
+
+  useEffect(() => {
+    if (isAutoPlaying && timeline.length > 1 && stepIndex >= timeline.length - 1) {
+      setIsAutoPlaying(false);
+      setAutoPlayCompleted(true);
+    }
+  }, [isAutoPlaying, stepIndex, timeline.length]);
+
+  // Keep active position explanation card visible inside its scroll box
+  useEffect(() => {
+    const container = guideContainerRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector<HTMLElement>(`[data-ply="${stepIndex}"]`);
+    if (activeEl) {
+      const targetTop = Math.max(0, activeEl.offsetTop - container.offsetTop - 12);
+      container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    }
+  }, [stepIndex]);
+
+  const startNonStopOpeningShowcase = useCallback(() => {
+    unlockAudioContext();
+    contSessionRef.current += 1;
+    clearCoachTimer();
+    setIsCoachThinking(false);
+    setPracticeMode('theory');
+    setInteractiveWarning(null);
+    setAutoPlayCompleted(false);
+    setStepIndex((prev) => (prev >= timeline.length - 1 ? 0 : prev));
+    setIsAutoPlaying(true);
+  }, [clearCoachTimer, timeline.length]);
 
   const formatMoveLabel = useCallback((ply: number, san: string): string => {
     const moveNumber = Math.ceil(ply / 2);
@@ -759,13 +862,44 @@ export const ChessOpeningsPanel: React.FC = () => {
     return `${moveNumber}${isWhiteMove ? '.' : '...'} ${currentStep.san}`;
   }, [currentStep.san, stepIndex]);
 
-  const currentNote = stepIndex > 0 ? openingCopy.moveNotes[stepIndex - 1] ?? '' : '';
+  const detailedTimelineNotes = useMemo(
+    () =>
+      timeline.map((step) =>
+        buildDetailedOpeningPositionExplanation({
+          language,
+          openingName: openingCopy.name,
+          openingSummary: openingCopy.summary,
+          whitePlan: openingCopy.whitePlan,
+          blackPlan: openingCopy.blackPlan,
+          ply: step.ply,
+          totalPlies: activeOpening.moves.length,
+          fen: step.fen,
+          moveSan: step.san,
+          fromSquare: step.from,
+          toSquare: step.to,
+          theoryNote: step.ply > 0 ? openingCopy.moveNotes[step.ply - 1] ?? '' : '',
+          nextExpectedSan: step.nextExpected?.san ?? null,
+          evalLabel: step.ply === stepIndex ? evalResult?.evaluationLabel ?? null : null,
+        })
+      ),
+    [activeOpening.moves.length, evalResult?.evaluationLabel, language, openingCopy, stepIndex, timeline]
+  );
+
+  const activeDetailedNote =
+    detailedTimelineNotes[Math.min(stepIndex, detailedTimelineNotes.length - 1)] ??
+    detailedTimelineNotes[0];
+
   const latestContEntry = contLog[0] ?? null;
   const contTurn = contChessRef.current.turn();
 
   const resolvedContGameOverText = contGameOverKey
     ? getLocalizedGameOverReason(language, contGameOverKey)
     : null;
+
+  const playbackProgressPct =
+    activeOpening.moves.length > 0
+      ? Math.round((stepIndex / activeOpening.moves.length) * 100)
+      : 0;
 
   return (
     <div className="space-y-3.5 sm:space-y-5 pt-2 border-t border-slate-400/35">
@@ -783,6 +917,28 @@ export const ChessOpeningsPanel: React.FC = () => {
             <span className="text-[11px] sm:text-xs font-mono font-bold text-cyan-200 bg-cyan-500/20 border border-cyan-400/50 px-2.5 py-1 rounded-md">
               {t.openingsCountLabel(filteredOpenings.length)}
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (isAutoPlaying) {
+                  setIsAutoPlaying(false);
+                } else {
+                  startNonStopOpeningShowcase();
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md border transition-colors cursor-pointer ${
+                isAutoPlaying
+                  ? 'bg-amber-400 text-slate-950 border-amber-300'
+                  : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-cyan-300 shadow-sm'
+              }`}
+            >
+              {isAutoPlaying ? (
+                <Pause className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
+              )}
+              <span>{isAutoPlaying ? t.openingsPauseBtn : cCopy.nonStopShowBtn}</span>
+            </button>
             {practiceMode === 'theory' ? (
               <button
                 type="button"
@@ -797,7 +953,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                     chosenStep.to
                   );
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-sm transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-sm transition-colors cursor-pointer"
               >
                 <Swords className="w-3.5 h-3.5 shrink-0" />
                 <span>{cCopy.completeFromHereBtn}</span>
@@ -811,7 +967,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                   setIsCoachThinking(false);
                   setPracticeMode('theory');
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-400/50 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-400/50 transition-colors cursor-pointer"
               >
                 <BookOpen className="w-3.5 h-3.5 shrink-0" />
                 <span>{cCopy.backToTheoryBtn}</span>
@@ -921,10 +1077,10 @@ export const ChessOpeningsPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* Main 2-Column Learning & Game Completion Workspace */}
+      {/* Main 2-Column Learning & Game Completion Workspace (Enlarged Coach Board + Detailed Notes) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-5 items-start">
-        {/* Left: Second Interactive Board at the Bottom of Coach Section */}
-        <div className="lg:col-span-6 border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl p-2.5 sm:p-4 shadow-lg space-y-3">
+        {/* Left: Large Screen-Filling Chessboard */}
+        <div className="lg:col-span-7 xl:col-span-8 border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl p-2.5 sm:p-4 shadow-lg space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-400/35">
             <div className="flex items-center gap-2 min-w-0">
               <span
@@ -938,32 +1094,44 @@ export const ChessOpeningsPanel: React.FC = () => {
               </span>
             </div>
 
-            {practiceMode === 'theory' ? (
-              <span className="text-[11px] sm:text-xs font-mono font-semibold text-cyan-200">
-                {t.openingsStepCounter(stepIndex, activeOpening.moves.length)}
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-emerald-200 bg-emerald-500/20 border border-emerald-400/50 px-2 py-0.5 rounded-md">
-                {isCoachThinking ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                    <span>{cCopy.coachThinking}</span>
-                  </>
-                ) : (
-                  <>
-                    <Bot className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {cCopy.modeBadge} · {playerSide === 'w' ? cCopy.playingAsWhite : cCopy.playingAsBlack}
-                    </span>
-                  </>
-                )}
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {practiceMode === 'theory' ? (
+                <span className="text-[11px] sm:text-xs font-mono font-semibold text-cyan-200 tabular-nums">
+                  {t.openingsStepCounter(stepIndex, activeOpening.moves.length)}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-emerald-200 bg-emerald-500/20 border border-emerald-400/50 px-2 py-0.5 rounded-md">
+                  {isCoachThinking ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      <span>{cCopy.coachThinking}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bot className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {cCopy.modeBadge} · {playerSide === 'w' ? cCopy.playingAsWhite : cCopy.playingAsBlack}
+                      </span>
+                    </>
+                  )}
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setIsFullscreenBoard(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/55 transition-colors cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{cCopy.fullscreenBoardBtn}</span>
+              </button>
+            </div>
           </div>
 
           <TacticalBoard
             fen={activeBoardFen}
             orientation={orientation}
+            boardSize="large"
             lastMove={
               practiceMode === 'continueGame'
                 ? contLastMove
@@ -988,12 +1156,73 @@ export const ChessOpeningsPanel: React.FC = () => {
           />
 
           {practiceMode === 'theory' ? (
-            /* Theory Stepper Controls */
-            <div className="space-y-2 pt-1">
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 sm:gap-2">
+            /* Theory Stepper & Non-Stop Opening Playback Controls */
+            <div className="space-y-2.5 pt-1">
+              {/* Progress Bar + Speed Selector */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs">
+                <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                  <div className="h-1.5 flex-1 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-cyan-400 transition-all duration-300"
+                      style={{ width: `${playbackProgressPct}%` }}
+                    />
+                  </div>
+                  <span className="font-mono text-cyan-200 tabular-nums shrink-0" dir="ltr">
+                    {playbackProgressPct}%
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <span className="text-slate-300 font-semibold">{cCopy.playbackSpeedLabel}:</span>
+                  {(
+                    [
+                      [1050, '1.0s'],
+                      [1750, '1.8s'],
+                      [2600, '2.6s'],
+                    ] as const
+                  ).map(([ms, label]) => (
+                    <button
+                      key={ms}
+                      type="button"
+                      onClick={() => setPlaybackSpeedMs(ms)}
+                      className={`px-2 py-0.5 text-[11px] font-mono font-bold rounded border transition-colors cursor-pointer ${
+                        playbackSpeedMs === ms
+                          ? 'bg-cyan-400 text-slate-950 border-cyan-300'
+                          : 'bg-slate-900/50 text-slate-200 border-slate-600/60 hover:bg-slate-800'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {(isAutoPlaying || autoPlayCompleted) && (
+                <div
+                  className={`px-3 py-1.5 rounded-md border text-[11px] sm:text-xs font-semibold flex items-center gap-2 ${
+                    isAutoPlaying
+                      ? 'bg-cyan-500/15 border-cyan-400/55 text-cyan-100'
+                      : 'bg-emerald-500/15 border-emerald-400/55 text-emerald-100'
+                  }`}
+                >
+                  {isAutoPlaying ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  )}
+                  <span>
+                    {isAutoPlaying ? cCopy.playbackStatusRunning : cCopy.playbackStatusCompleted}
+                  </span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 sm:grid-cols-7 gap-1.5 sm:gap-2">
                 <button
                   type="button"
-                  onClick={handleResetTheory}
+                  onClick={() => {
+                    setAutoPlayCompleted(false);
+                    handleResetTheory();
+                  }}
                   disabled={stepIndex === 0}
                   className="inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/45 transition-colors disabled:opacity-45"
                 >
@@ -1024,11 +1253,11 @@ export const ChessOpeningsPanel: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    unlockAudioContext();
-                    if (!isAutoPlaying && stepIndex >= timeline.length - 1) {
-                      setStepIndex(0);
+                    if (isAutoPlaying) {
+                      setIsAutoPlaying(false);
+                    } else {
+                      startNonStopOpeningShowcase();
                     }
-                    setIsAutoPlaying((v) => !v);
                   }}
                   aria-pressed={isAutoPlaying}
                   className={`inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md border transition-colors ${
@@ -1066,6 +1295,15 @@ export const ChessOpeningsPanel: React.FC = () => {
                 >
                   <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
                   <span>{t.openingsFlipBtn}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsFullscreenBoard((v) => !v)}
+                  className="col-span-3 sm:col-span-1 inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/55 transition-colors cursor-pointer"
+                >
+                  <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isFullscreenBoard ? cCopy.exitFullscreenBoardBtn : t.widenFrameBtn}</span>
                 </button>
               </div>
             </div>
@@ -1157,93 +1395,165 @@ export const ChessOpeningsPanel: React.FC = () => {
           )}
         </div>
 
-        {/* Right: Written Move Explanation + Continuation Story + Strategic Plans */}
-        <div className="lg:col-span-6 space-y-3.5 sm:space-y-4">
+        {/* Right: Detailed Written Position Explanation + Full Opening Walkthrough + Strategic Plans */}
+        <div className="lg:col-span-5 xl:col-span-4 space-y-3.5 sm:space-y-4">
           {practiceMode === 'theory' ? (
-            /* THEORY MODE WRITTEN EXPLANATION */
-            <div className="border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl p-3 sm:p-4 shadow-lg space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-400/35">
-                <h3 className="text-xs sm:text-sm font-bold text-cyan-200">
-                  {t.openingsMoveExplanationTitle}
-                </h3>
-                <span className="text-[11px] sm:text-xs font-semibold text-slate-200">
-                  {t.turnPrefix}{' '}
-                  <strong className="text-white">
-                    {currentStep.turnAfter === 'w' ? t.whiteName : t.blackName}
-                  </strong>
-                </span>
-              </div>
-
-              {stepIndex === 0 ? (
-                <div className="p-3 rounded-lg bg-slate-900/35 border border-slate-400/40 text-xs sm:text-sm text-white leading-relaxed">
-                  {t.openingsStartHint}
+            /* THEORY MODE DETAILED WRITTEN EXPLANATION */
+            <>
+              <div className="border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl p-3 sm:p-4 shadow-lg space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-400/35">
+                  <h3 className="text-xs sm:text-sm font-bold text-cyan-200 flex items-center gap-1.5">
+                    <MessageSquareText className="w-4 h-4 text-cyan-300 shrink-0" />
+                    <span>{cCopy.positionBreakdownTitle}</span>
+                  </h3>
+                  <span className="text-[11px] sm:text-xs font-semibold text-slate-200">
+                    {t.turnPrefix}{' '}
+                    <strong className="text-white">
+                      {currentStep.turnAfter === 'w' ? t.whiteName : t.blackName}
+                    </strong>
+                    {evalResult?.evaluationLabel ? (
+                      <>
+                        {' '}
+                        ·{' '}
+                        <span className="font-mono text-cyan-200" dir="ltr">
+                          {evalResult.evaluationLabel}
+                        </span>
+                      </>
+                    ) : null}
+                  </span>
                 </div>
-              ) : (
-                <div className="p-3 sm:p-3.5 rounded-lg bg-emerald-500/15 border border-emerald-400/60 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="font-mono text-xs sm:text-sm font-bold px-2 py-0.5 rounded bg-emerald-950/75 text-emerald-200 border border-emerald-400/45"
-                      dir="ltr"
-                    >
-                      {activeMoveLabel}
+
+                {/* Detailed Written Analysis of Current Position */}
+                <div className="p-3 sm:p-3.5 rounded-lg bg-slate-900/50 border border-emerald-400/50 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs sm:text-sm font-bold text-emerald-200">
+                      {activeDetailedNote.headline}
+                    </span>
+                    {activeMoveLabel && (
+                      <span
+                        className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-emerald-950/75 text-emerald-200 border border-emerald-400/45"
+                        dir="ltr"
+                      >
+                        {activeMoveLabel}
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-xs sm:text-sm text-white leading-relaxed">
+                    {activeDetailedNote.theoryParagraph}
+                  </p>
+
+                  <div className="pt-2 border-t border-slate-700/65 space-y-1.5 text-xs text-slate-200 leading-relaxed">
+                    <p>{activeDetailedNote.positionAnalysisParagraph}</p>
+                    {activeDetailedNote.tacticalOutlookNote && (
+                      <p className="text-cyan-100 font-medium">
+                        {activeDetailedNote.tacticalOutlookNote}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {interactiveWarning && (
+                  <div className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-400/60 text-xs sm:text-sm text-amber-100 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                    <span>
+                      {t.openingsWrongInteractiveMove(
+                        interactiveWarning.playedSan,
+                        interactiveWarning.expectedSan
+                      )}
                     </span>
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">{currentNote}</p>
-                </div>
-              )}
+                )}
 
-              {interactiveWarning && (
-                <div className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-400/60 text-xs sm:text-sm text-amber-100 flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                  <span>
-                    {t.openingsWrongInteractiveMove(
-                      interactiveWarning.playedSan,
-                      interactiveWarning.expectedSan
-                    )}
-                  </span>
-                </div>
-              )}
-
-              {currentStep.nextExpected ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-900/35 border border-slate-400/40 text-xs sm:text-sm">
-                  <span className="text-cyan-200 font-semibold">
-                    {t.openingsExpectedNextLabel(currentStep.nextExpected.san)}
-                  </span>
-                  <div className="flex items-center gap-1.5">
+                {currentStep.nextExpected ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-900/35 border border-slate-400/40 text-xs sm:text-sm">
+                    <span className="text-cyan-200 font-semibold">
+                      {t.openingsExpectedNextLabel(currentStep.nextExpected.san)}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleNextTheory}
+                        className="px-2.5 py-1 text-[11px] font-bold rounded bg-cyan-400 hover:bg-cyan-300 text-slate-950 transition-colors cursor-pointer"
+                      >
+                        {t.openingsNextBtn}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-lg bg-emerald-500/15 border border-emerald-400/60 space-y-2.5">
+                    <div className="text-xs sm:text-sm text-emerald-100 flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                      <span>{t.openingsCompletedNote}</span>
+                    </div>
                     <button
                       type="button"
-                      onClick={handleNextTheory}
-                      className="px-2.5 py-1 text-[11px] font-bold rounded bg-cyan-400 hover:bg-cyan-300 text-slate-950 transition-colors"
+                      onClick={() =>
+                        startContinuationFromStep(
+                          currentStep.fen,
+                          currentStep.ply,
+                          activeOpening.preferredSide,
+                          currentStep.from,
+                          currentStep.to
+                        )
+                      }
+                      className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs sm:text-sm font-bold rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-sm transition-colors cursor-pointer"
                     >
-                      {t.openingsNextBtn}
+                      <Swords className="w-4 h-4 shrink-0" />
+                      <span>{cCopy.completeAfterTheoryBtn}</span>
                     </button>
                   </div>
+                )}
+              </div>
+
+              {/* Complete Position-by-Position Written Study Guide */}
+              <div className="border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl p-3 sm:p-4 shadow-lg space-y-2.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-400/35">
+                  <h3 className="text-xs sm:text-sm font-bold text-white">
+                    {cCopy.allPositionsGuideTitle}
+                  </h3>
+                  <span className="text-[11px] font-mono text-cyan-200 tabular-nums" dir="ltr">
+                    {stepIndex}/{activeOpening.moves.length}
+                  </span>
                 </div>
-              ) : (
-                <div className="p-3 rounded-lg bg-emerald-500/15 border border-emerald-400/60 space-y-2.5">
-                  <div className="text-xs sm:text-sm text-emerald-100 flex items-start gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
-                    <span>{t.openingsCompletedNote}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      startContinuationFromStep(
-                        currentStep.fen,
-                        currentStep.ply,
-                        activeOpening.preferredSide,
-                        currentStep.from,
-                        currentStep.to
-                      )
-                    }
-                    className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs sm:text-sm font-bold rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-sm transition-colors"
-                  >
-                    <Swords className="w-4 h-4 shrink-0" />
-                    <span>{cCopy.completeAfterTheoryBtn}</span>
-                  </button>
+                <div
+                  ref={guideContainerRef}
+                  className="max-h-72 overflow-y-auto space-y-2 pr-0.5"
+                >
+                  {detailedTimelineNotes.map((item, idx) => {
+                    const isCurrent = idx === stepIndex;
+                    return (
+                      <button
+                        key={`${activeOpening.id}-guide-${idx}`}
+                        type="button"
+                        data-ply={idx}
+                        onClick={() => {
+                          setIsAutoPlaying(false);
+                          setAutoPlayCompleted(false);
+                          setInteractiveWarning(null);
+                          setStepIndex(idx);
+                        }}
+                        className={`w-full text-start p-2.5 rounded-lg border transition-colors cursor-pointer space-y-1 ${
+                          isCurrent
+                            ? 'bg-cyan-500/20 border-cyan-400/80 text-white shadow-sm'
+                            : idx < stepIndex
+                            ? 'bg-emerald-950/30 border-emerald-500/35 text-slate-200 hover:bg-slate-800/70'
+                            : 'bg-slate-900/40 border-slate-600/45 text-slate-300 hover:bg-slate-800/70'
+                        }`}
+                      >
+                        <div className="text-xs font-bold text-cyan-200">{item.headline}</div>
+                        <p className="text-[11px] sm:text-xs leading-relaxed text-slate-100">
+                          {item.theoryParagraph}
+                        </p>
+                        <p className="text-[11px] leading-relaxed text-slate-300">
+                          {item.positionAnalysisParagraph}
+                        </p>
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
-            </div>
+              </div>
+            </>
           ) : (
             /* CONTINUATION GAME WRITTEN EXPLANATION & LOG */
             <>
@@ -1464,6 +1774,168 @@ export const ChessOpeningsPanel: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Full-Screen Coach & Opening Showcase Overlay */}
+      {isFullscreenBoard && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-[#060911]/97 backdrop-blur-md flex flex-col overflow-hidden"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-2.5 border-b border-slate-700/75 bg-[#0A101C]">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white min-w-0">
+              <BookOpen className="w-4 h-4 text-cyan-300 shrink-0" />
+              <span className="font-mono text-cyan-200 shrink-0" dir="ltr">
+                {activeOpening.eco}
+              </span>
+              <span className="truncate">{openingCopy.name}</span>
+              <span className="text-slate-400">·</span>
+              <span className="font-mono text-emerald-200 tabular-nums shrink-0" dir="ltr">
+                {stepIndex}/{activeOpening.moves.length}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              {practiceMode === 'theory' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isAutoPlaying) setIsAutoPlaying(false);
+                      else startNonStopOpeningShowcase();
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md border cursor-pointer ${
+                      isAutoPlaying
+                        ? 'bg-amber-400 text-slate-950 border-amber-300'
+                        : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-cyan-300'
+                    }`}
+                  >
+                    {isAutoPlaying ? (
+                      <Pause className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
+                    )}
+                    <span>{isAutoPlaying ? t.openingsPauseBtn : cCopy.nonStopShowBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePrevTheory}
+                    disabled={stepIndex === 0}
+                    className="px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 cursor-pointer"
+                  >
+                    {t.openingsPrevBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleNextTheory}
+                    disabled={stepIndex >= timeline.length - 1}
+                    className="px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 cursor-pointer"
+                  >
+                    {t.openingsNextBtn}
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 cursor-pointer"
+              >
+                <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.openingsFlipBtn}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsFullscreenBoard(false)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 cursor-pointer"
+              >
+                <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{cCopy.exitFullscreenBoardBtn}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-5 p-2 sm:p-5 items-center overflow-hidden">
+            <div className="lg:col-span-8 flex items-center justify-center h-full min-h-0">
+              <TacticalBoard
+                fen={activeBoardFen}
+                orientation={orientation}
+                boardSize="fullscreen"
+                lastMove={
+                  practiceMode === 'continueGame'
+                    ? contLastMove
+                    : currentStep.from && currentStep.to
+                    ? { from: currentStep.from, to: currentStep.to }
+                    : null
+                }
+                showHintArrow={false}
+                bestMoveArrow={boardArrow}
+                evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
+                winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
+                showEvalBar={true}
+                disabled={
+                  practiceMode === 'continueGame' &&
+                  (isCoachThinking || Boolean(contGameOverKey) || contTurn !== playerSide)
+                }
+                onMoveAttempt={(f, to, promo) =>
+                  practiceMode === 'continueGame'
+                    ? handleContinuationMoveAttempt(f, to, promo)
+                    : handleTheoryMoveAttempt(f, to, promo)
+                }
+              />
+            </div>
+
+            <div className="lg:col-span-4 max-h-[28dvh] lg:max-h-[84dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 sm:p-4 space-y-3">
+              {practiceMode === 'theory' ? (
+                <>
+                  <div className="flex items-center justify-between border-b border-slate-700/70 pb-2">
+                    <span className="text-xs sm:text-sm font-bold text-cyan-200">
+                      {activeDetailedNote.headline}
+                    </span>
+                    {evalResult?.evaluationLabel && (
+                      <span className="font-mono text-xs font-bold text-white" dir="ltr">
+                        {evalResult.evaluationLabel}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs sm:text-sm text-white leading-relaxed">
+                    {activeDetailedNote.theoryParagraph}
+                  </p>
+                  <p className="text-xs sm:text-sm text-slate-200 leading-relaxed pt-2 border-t border-slate-700/70">
+                    {activeDetailedNote.positionAnalysisParagraph}
+                  </p>
+                  {activeDetailedNote.tacticalOutlookNote && (
+                    <p className="text-xs sm:text-sm text-cyan-100 leading-relaxed">
+                      {activeDetailedNote.tacticalOutlookNote}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="text-xs sm:text-sm font-bold text-cyan-200 border-b border-slate-700/70 pb-2">
+                    {cCopy.liveCommentaryTitle}
+                  </div>
+                  {latestContEntry ? (
+                    <div className="space-y-2">
+                      <div className="font-mono text-xs font-bold text-white" dir="ltr">
+                        {latestContEntry.moveLabel} · {latestContEntry.evalLabel}
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">
+                        {latestContEntry.explanation}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                      {cCopy.emptyCommentaryHint}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

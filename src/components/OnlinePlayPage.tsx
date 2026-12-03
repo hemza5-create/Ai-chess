@@ -85,11 +85,14 @@ import {
   createCloudRoom,
   deleteWaitingCloudMatch,
   ensureCloudRankingProfile,
+  extractCloudErrorDetails,
+  fetchCloudMatchSnapshot,
   findBestCloudQueueCandidate,
   findBestWaitingCloudRoom,
   joinCloudRoomByIdOrCode,
   mapMatchDocToRoomState,
   offerOrRespondCloudDraw,
+  prewarmMatchConnection,
   resignCloudMatch,
   sendCloudMatchChat,
   startCloudQueueSearch,
@@ -1197,11 +1200,22 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   const [cloudRooms, setCloudRooms] = useState<OnlineRoomSummary[]>([]);
   const [activeCloudMatchId, setActiveCloudMatchId] = useState<string | null>(null);
   const [activeCloudMatchDoc, setActiveCloudMatchDoc] = useState<FirestoreMatchDoc | null>(null);
+  const [optimisticMatchPatch, setOptimisticMatchPatch] = useState<{
+    matchId: string;
+    baseMoveCount: number;
+    fen: string;
+    turn: 'w' | 'b';
+    lastMoveFrom: string;
+    lastMoveTo: string;
+    lastMoveSan: string;
+    movesSan: string[];
+  } | null>(null);
   const [cloudChat, setCloudChat] = useState<OnlineRoomChatMessage[]>([]);
   const [cloudSearchStartedAt, setCloudSearchStartedAt] = useState<number | null>(null);
   const [cloudMatchSweepTick, setCloudMatchSweepTick] = useState<number>(0);
   const claimingQueueRef = useRef<boolean>(false);
   const isCloudSearchingRef = useRef<boolean>(false);
+  const submittingMoveRef = useRef<boolean>(false);
   const committedRatingMatchIdsRef = useRef<Set<string>>(new Set());
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
 
@@ -1266,13 +1280,20 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   });
   const claimedTimeoutMatchIdRef = useRef<string | null>(null);
 
+  const [warmupClockEnabled, setWarmupClockEnabled] = useState<boolean>(false);
   const warmupChessClock = useSystemDualChessClock({
     turn: warmupChessRef.current.turn(),
     positionKey: warmupFen,
     isGameOver: warmupChessRef.current.isGameOver(),
     defaultPresetId: '5+0',
-    autoStartOnMove: true,
+    autoStartOnMove: warmupClockEnabled,
   });
+
+  useEffect(() => {
+    if (!warmupClockEnabled && warmupChessClock.isRunning) {
+      warmupChessClock.pauseClock();
+    }
+  }, [warmupClockEnabled, warmupChessClock]);
 
   const profileDraftRef = useRef({
     name: displayName,
@@ -1282,16 +1303,41 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
   const formatCloudError = useCallback(
     (err: unknown): string => {
-      const raw = err instanceof Error ? err.message : String(err);
-      if (raw.includes('Quota exceeded')) {
+      const details = extractCloudErrorDetails(err);
+      console.error('[OnlinePlay Error]', {
+        code: details.code || 'unknown',
+        httpStatus: details.httpStatus,
+        operationType: details.operationType,
+        path: details.path,
+        isTimeout: details.isTimeout,
+        message: details.message,
+      });
+      if (details.isQuota) {
         return copy.cloudQuotaError;
       }
-      if (raw.includes('permission-denied') || raw.includes('unauthenticated')) {
+      if (details.code === 'CHESS_NOT_YOUR_TURN' || details.code === 'NOT_YOUR_TURN') {
+        return language === 'ar'
+          ? 'ليس دورك للتحرك حالياً — انتظر نقلة الخصم.'
+          : 'It is not your turn right now.';
+      }
+      if (details.code === 'ILLEGAL_MOVE') {
+        return language === 'ar'
+          ? 'نقلة غير قانونية وفق وضعية الرقعة الحالية.'
+          : 'Illegal chess move for current board state.';
+      }
+      if (details.isAuth) {
         return copy.cloudAuthRequiredNotice;
       }
-      return copy.offlineNotice;
+      const diagTag = details.httpStatus
+        ? `HTTP ${details.httpStatus}`
+        : details.code
+        ? details.code
+        : details.isTimeout
+        ? 'timeout'
+        : '';
+      return diagTag ? `${copy.offlineNotice} [${diagTag}]` : copy.offlineNotice;
     },
-    [copy.cloudAuthRequiredNotice, copy.cloudQuotaError, copy.offlineNotice]
+    [copy.cloudAuthRequiredNotice, copy.cloudQuotaError, copy.offlineNotice, language]
   );
 
   useEffect(() => {
@@ -1339,7 +1385,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     }
   }, [isCloudMode, user?.displayName, displayName]);
 
-  // Real-time Firebase Cloud subscriptions (public lobby & leaderboard accessible to guests; profile & queue require signed-in account)
+  // Real-time Firebase Cloud subscriptions (kept resilient against transient drops & profile draft edits)
   useEffect(() => {
     if (!isCloudMode) {
       setCloudSelfProfile(null);
@@ -1348,19 +1394,19 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       setCloudRooms([]);
       setActiveCloudMatchId(null);
       setActiveCloudMatchDoc(null);
+      setOptimisticMatchPatch(null);
       setCloudChat([]);
       setCloudSearchStartedAt(null);
       return;
     }
 
-    const effectiveOnline = isNetworkOnline && (firebaseReachable ?? cloudReachable);
-    setConnStatus(effectiveOnline ? 'connected' : 'reconnecting');
+    setConnStatus('connected');
     setErrorBanner(null);
 
     let cancelled = false;
     if (user && activePlayerId) {
       void ensureCloudRankingProfile(
-        activePlayerIdentity,
+        { uid: activePlayerId, displayName: user.displayName || profileDraftRef.current.name },
         profileDraftRef.current.name,
         profileDraftRef.current.country,
         profileDraftRef.current.platform
@@ -1380,24 +1426,47 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       setCloudQueueTickets([]);
       setActiveCloudMatchId(null);
       setActiveCloudMatchDoc(null);
+      setOptimisticMatchPatch(null);
       setCloudChat([]);
       setCloudSearchStartedAt(null);
     }
 
+    const syncCallbacks = {
+      onReconnecting: () => {
+        if (!cancelled) {
+          setConnStatus('reconnecting');
+        }
+      },
+      onRecovered: () => {
+        if (!cancelled) {
+          setConnStatus('connected');
+          setErrorBanner((prev) =>
+            prev && prev.startsWith(copy.offlineNotice) ? null : prev
+          );
+        }
+      },
+    };
+
     const handleListenerError = (err: Error) => {
+      if (cancelled) return;
       setConnStatus('reconnecting');
       setErrorBanner(formatCloudError(err));
     };
 
-    const unsubLeaderboard = subscribeCloudLeaderboard((profiles) => {
-      setCloudRankings(profiles);
-      if (activePlayerId) {
-        const mine = profiles.find((p) => p.playerId === activePlayerId);
-        if (mine) {
-          setCloudSelfProfile(mine);
+    const unsubLeaderboard = subscribeCloudLeaderboard(
+      (profiles) => {
+        setConnStatus('connected');
+        setCloudRankings(profiles);
+        if (activePlayerId) {
+          const mine = profiles.find((p) => p.playerId === activePlayerId);
+          if (mine) {
+            setCloudSelfProfile(mine);
+          }
         }
-      }
-    }, handleListenerError);
+      },
+      handleListenerError,
+      syncCallbacks
+    );
     const unsubQueue =
       user && activePlayerId
         ? subscribeCloudQueue(
@@ -1405,12 +1474,17 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
               setCloudQueueTickets(tickets);
             },
             handleListenerError,
-            activePlayerId
+            activePlayerId,
+            syncCallbacks
           )
         : () => undefined;
-    const unsubMatches = subscribeCloudPublicMatches((openRooms) => {
-      setCloudRooms(openRooms);
-    }, handleListenerError);
+    const unsubMatches = subscribeCloudPublicMatches(
+      (openRooms) => {
+        setCloudRooms(openRooms);
+      },
+      handleListenerError,
+      syncCallbacks
+    );
 
     return () => {
       cancelled = true;
@@ -1418,7 +1492,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       unsubQueue();
       unsubMatches();
     };
-  }, [activePlayerId, activePlayerIdentity, cloudReachable, firebaseReachable, formatCloudError, isCloudMode, isNetworkOnline, user]);
+  }, [activePlayerId, copy.offlineNotice, formatCloudError, isCloudMode, user]);
 
   // React to Cloud matchmakingQueue & open public rooms: detect opponent match, resolve tie-breakers, and auto-pair
   useEffect(() => {
@@ -1579,33 +1653,106 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     };
   }, [activePlayerId, isCloudMode]);
 
-  // Active Cloud Match listener
+  // Active Cloud Match listener with automatic reconnection, pre-warmed backend auth, and server reconciliation
   useEffect(() => {
     if (!isCloudMode || !activeCloudMatchId) {
       setActiveCloudMatchDoc(null);
+      setOptimisticMatchPatch(null);
+      submittingMoveRef.current = false;
       return;
     }
+
+    let cancelled = false;
+    // Pre-warm Firebase ID token, server Ed25519 bearer token, and server clock skew before first move
+    void prewarmMatchConnection(externalServerUrl, externalServerId);
+
+    const reconcileFromServer = async () => {
+      if (cancelled) return;
+      try {
+        const latest = await fetchCloudMatchSnapshot(activeCloudMatchId);
+        if (cancelled) return;
+        if (!latest) {
+          setActiveCloudMatchId(null);
+          setActiveCloudMatchDoc(null);
+          setOptimisticMatchPatch(null);
+          setCloudChat([]);
+          return;
+        }
+        setActiveCloudMatchDoc(latest);
+        setConnStatus('connected');
+        setErrorBanner((prev) =>
+          prev && prev.startsWith(copy.offlineNotice) ? null : prev
+        );
+      } catch (err) {
+        console.warn('[MatchSync] Reconciliation fetch failed:', err);
+      }
+    };
+
     const unsubMatch = subscribeCloudMatch(
       activeCloudMatchId,
       (matchDoc) => {
+        if (cancelled) return;
         if (!matchDoc) {
           setActiveCloudMatchId(null);
           setActiveCloudMatchDoc(null);
+          setOptimisticMatchPatch(null);
           setCloudChat([]);
           return;
         }
         setActiveCloudMatchDoc(matchDoc);
+        setOptimisticMatchPatch((prev) =>
+          prev && prev.matchId === matchDoc.matchId && matchDoc.moveCount <= prev.baseMoveCount
+            ? prev
+            : null
+        );
+        setConnStatus('connected');
+        setErrorBanner((prev) =>
+          prev && prev.startsWith(copy.offlineNotice) ? null : prev
+        );
         setConfirmingResign(false);
       },
       (err) => {
+        if (cancelled) return;
         setConnStatus('reconnecting');
         setErrorBanner(formatCloudError(err));
+      },
+      {
+        onReconnecting: () => {
+          if (!cancelled) {
+            setConnStatus('reconnecting');
+          }
+        },
+        onRecovered: () => {
+          if (!cancelled) {
+            setConnStatus('connected');
+            setErrorBanner((prev) =>
+              prev && prev.startsWith(copy.offlineNotice) ? null : prev
+            );
+            void reconcileFromServer();
+          }
+        },
       }
     );
-    return () => {
-      unsubMatch();
+
+    const handleOnlineOrVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void prewarmMatchConnection(externalServerUrl, externalServerId);
+      void reconcileFromServer();
     };
-  }, [activeCloudMatchId, formatCloudError, isCloudMode]);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnlineOrVisible);
+      document.addEventListener('visibilitychange', handleOnlineOrVisible);
+    }
+
+    return () => {
+      cancelled = true;
+      unsubMatch();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnlineOrVisible);
+        document.removeEventListener('visibilitychange', handleOnlineOrVisible);
+      }
+    };
+  }, [activeCloudMatchId, copy.offlineNotice, externalServerId, externalServerUrl, formatCloudError, isCloudMode]);
 
   // Active Cloud Match Chat listener (participants only per security rules)
   const isCloudMatchParticipant = Boolean(
@@ -1673,11 +1820,14 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     [copy.offlineNotice, externalServerId, externalServerUrl, recheckCloudConnection]
   );
 
-  // Silent background server/routing init
+  // Silent background server/routing init & auth/vault session prewarm
   useEffect(() => {
     let cancelled = false;
     const initMultiCloud = async () => {
-      const serverNodes = await fetchServerCloudNodes(externalServerUrl, externalServerId);
+      const [serverNodes] = await Promise.all([
+        fetchServerCloudNodes(externalServerUrl, externalServerId),
+        prewarmMatchConnection(externalServerUrl, externalServerId),
+      ]);
       let activeCfg = getStoredMultiCloudConfig();
       if (!cancelled && serverNodes) {
         activeCfg = saveMultiCloudConfig({
@@ -1701,6 +1851,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     if (typeof window === 'undefined') return;
     const recoverConnection = () => {
       if (navigator.onLine) {
+        void prewarmMatchConnection(externalServerUrl, externalServerId);
         void runMultiCloudProbe();
       }
     };
@@ -1715,7 +1866,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       window.removeEventListener('online', recoverConnection);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [connStatus, runMultiCloudProbe]);
+  }, [connStatus, externalServerId, externalServerUrl, runMultiCloudProbe]);
 
   const effectiveBridgeServerUrl = useMemo(() => {
     const candidates = [resolvedMultiCloudUrl, multiCloudConfig.gcpUrl, externalServerUrl];
@@ -1728,11 +1879,27 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     return '';
   }, [externalServerUrl, multiCloudConfig.gcpUrl, resolvedMultiCloudUrl]);
 
-  // Unified Firebase Cloud state (HTTPS + Firestore)
+  // Unified Firebase Cloud state (HTTPS + Firestore, with optimistic local move preview until snapshot confirms)
   const cloudActiveRoom = useMemo<OnlineRoomState | null>(() => {
     if (!isCloudMode || !activeCloudMatchDoc) return null;
-    return mapMatchDocToRoomState(activeCloudMatchDoc, cloudChat);
-  }, [activeCloudMatchDoc, cloudChat, isCloudMode]);
+    const shouldOverlayOptimistic =
+      optimisticMatchPatch &&
+      optimisticMatchPatch.matchId === activeCloudMatchDoc.matchId &&
+      activeCloudMatchDoc.moveCount <= optimisticMatchPatch.baseMoveCount;
+    const mergedDoc = shouldOverlayOptimistic
+      ? {
+          ...activeCloudMatchDoc,
+          fen: optimisticMatchPatch.fen,
+          turn: optimisticMatchPatch.turn,
+          lastMoveFrom: optimisticMatchPatch.lastMoveFrom,
+          lastMoveTo: optimisticMatchPatch.lastMoveTo,
+          lastMoveSan: optimisticMatchPatch.lastMoveSan,
+          moveCount: optimisticMatchPatch.baseMoveCount + 1,
+          movesSan: optimisticMatchPatch.movesSan,
+        }
+      : activeCloudMatchDoc;
+    return mapMatchDocToRoomState(mergedDoc, cloudChat);
+  }, [activeCloudMatchDoc, cloudChat, isCloudMode, optimisticMatchPatch]);
 
   const effectiveActiveRoom = isCloudMode ? cloudActiveRoom : null;
   const effectiveSelfProfile = isCloudMode ? cloudSelfProfile : null;
@@ -2000,7 +2167,10 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       setFirebaseReachable(fb.reachable);
       setConnStatus(fb.reachable ? 'connected' : 'reconnecting');
       if (!fb.reachable) {
-        setErrorBanner(copy.offlineNotice);
+        console.warn('[OnlinePlay] ensureNetworkReady probe failed:', fb.errorReason);
+        setErrorBanner(
+          fb.errorReason ? `${copy.offlineNotice} [${fb.errorReason}]` : copy.offlineNotice
+        );
         return false;
       }
     }
@@ -2264,27 +2434,70 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
   const handleOnlineMoveAttempt = useCallback(
     (from: string, to: string, promotion?: string): boolean => {
-      if (!effectiveActiveRoom || !canMoveOnline || !isCloudMode || !activeCloudMatchDoc) {
+      if (
+        !effectiveActiveRoom ||
+        !canMoveOnline ||
+        !isCloudMode ||
+        !activeCloudMatchDoc ||
+        submittingMoveRef.current
+      ) {
         return false;
       }
+      const baseMatchDoc = activeCloudMatchDoc;
+      let moveResult: { fen: string; turn: 'w' | 'b'; from: string; to: string; san: string };
       try {
-        const probe = new Chess(effectiveActiveRoom.fen);
+        const probe = new Chess(baseMatchDoc.fen);
         const result = probe.move({
           from,
           to,
           promotion: promotion || 'q',
         });
         if (!result) return false;
+        moveResult = {
+          fen: probe.fen(),
+          turn: probe.turn(),
+          from: result.from,
+          to: result.to,
+          san: result.san,
+        };
       } catch {
         return false;
       }
 
+      submittingMoveRef.current = true;
+      setErrorBanner(null);
+      setOptimisticMatchPatch({
+        matchId: baseMatchDoc.matchId,
+        baseMoveCount: baseMatchDoc.moveCount,
+        fen: moveResult.fen,
+        turn: moveResult.turn,
+        lastMoveFrom: moveResult.from,
+        lastMoveTo: moveResult.to,
+        lastMoveSan: moveResult.san,
+        movesSan: [...(baseMatchDoc.movesSan ?? []), moveResult.san].slice(-300),
+      });
+
       const elapsedMs = effectiveActiveRoom.lastClockSyncAt
         ? Math.max(0, Date.now() - effectiveActiveRoom.lastClockSyncAt)
         : 0;
-      void submitCloudMove(activeCloudMatchDoc, from, to, promotion, elapsedMs).catch((err) => {
-        setErrorBanner(formatCloudError(err));
-      });
+
+      void submitCloudMove(baseMatchDoc, from, to, promotion, elapsedMs)
+        .then((accepted) => {
+          if (!accepted) {
+            setOptimisticMatchPatch(null);
+            setErrorBanner(formatCloudError(new Error('Move was rejected before commit.')));
+          } else {
+            setConnStatus('connected');
+          }
+        })
+        .catch((err) => {
+          setOptimisticMatchPatch(null);
+          setConnStatus('reconnecting');
+          setErrorBanner(formatCloudError(err));
+        })
+        .finally(() => {
+          submittingMoveRef.current = false;
+        });
       return true;
     },
     [activeCloudMatchDoc, canMoveOnline, effectiveActiveRoom, formatCloudError, isCloudMode]
@@ -3033,6 +3246,29 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                     )}
                     <button
                       type="button"
+                      onClick={() => setWarmupClockEnabled((v) => !v)}
+                      aria-pressed={warmupClockEnabled}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-lg border transition-all duration-150 cursor-pointer ${
+                        warmupClockEnabled
+                          ? 'bg-cyan-500/25 text-cyan-100 border-cyan-400/60'
+                          : 'text-slate-200 bg-slate-800/80 hover:bg-slate-700 border-slate-700/80'
+                      }`}
+                    >
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>
+                        {language === 'ar'
+                          ? 'المؤقت'
+                          : language === 'fr'
+                          ? 'Chrono'
+                          : language === 'ru'
+                          ? 'Таймер'
+                          : language === 'zh'
+                          ? '计时器'
+                          : 'Timer'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() =>
                         setWarmupOrientation((o) => (o === 'white' ? 'black' : 'white'))
                       }
@@ -3051,37 +3287,39 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                   </div>
                 </div>
 
-                {/* Dual System Chess Clock for Warmup Board */}
-                <div className="w-full max-w-[840px] mx-auto rounded-xl border border-slate-700/60 overflow-hidden bg-[#0D131F]/35 backdrop-blur-sm">
-                  <DualChessClock
-                    whiteMs={warmupChessClock.whiteMs}
-                    blackMs={warmupChessClock.blackMs}
-                    activeTurn={warmupChessRef.current.turn()}
-                    isRunning={warmupChessClock.isRunning}
-                    orientation={warmupOrientation}
-                    timedOutSide={warmupChessClock.timedOutSide}
-                    incrementSec={Math.round(warmupChessClock.preset.incrementMs / 1000)}
-                    soundEnabled={warmupChessClock.soundEnabled}
-                    onToggleSound={() => warmupChessClock.setSoundEnabled((v) => !v)}
-                    presetId={warmupChessClock.presetId}
-                    onSelectPreset={warmupChessClock.selectPreset}
-                    onToggleRunning={warmupChessClock.toggleRunning}
-                    onResetClock={() => warmupChessClock.resetClock()}
-                    compact
-                    labels={{
-                      clockSourceLabel: copy.clockSystemLabel,
-                      whiteLabel: copy.sideWhite,
-                      blackLabel: copy.sideBlack,
-                      lowTimeAlertLabel: copy.clockLowTime,
-                      timeOutLabel: copy.clockTimeOut,
-                      startLabel: copy.clockStart,
-                      pauseLabel: copy.clockPause,
-                      resetLabel: copy.clockReset,
-                      soundOnTooltip: copy.clockSoundOn,
-                      soundOffTooltip: copy.clockSoundOff,
-                    }}
-                  />
-                </div>
+                {/* Optional Dual System Chess Clock for Warmup Board */}
+                {warmupClockEnabled && (
+                  <div className="w-full max-w-[840px] mx-auto rounded-xl border border-slate-700/60 overflow-hidden bg-[#0D131F]/35 backdrop-blur-sm">
+                    <DualChessClock
+                      whiteMs={warmupChessClock.whiteMs}
+                      blackMs={warmupChessClock.blackMs}
+                      activeTurn={warmupChessRef.current.turn()}
+                      isRunning={warmupChessClock.isRunning}
+                      orientation={warmupOrientation}
+                      timedOutSide={warmupChessClock.timedOutSide}
+                      incrementSec={Math.round(warmupChessClock.preset.incrementMs / 1000)}
+                      soundEnabled={warmupChessClock.soundEnabled}
+                      onToggleSound={() => warmupChessClock.setSoundEnabled((v) => !v)}
+                      presetId={warmupChessClock.presetId}
+                      onSelectPreset={warmupChessClock.selectPreset}
+                      onToggleRunning={warmupChessClock.toggleRunning}
+                      onResetClock={() => warmupChessClock.resetClock()}
+                      compact
+                      labels={{
+                        clockSourceLabel: copy.clockSystemLabel,
+                        whiteLabel: copy.sideWhite,
+                        blackLabel: copy.sideBlack,
+                        lowTimeAlertLabel: copy.clockLowTime,
+                        timeOutLabel: copy.clockTimeOut,
+                        startLabel: copy.clockStart,
+                        pauseLabel: copy.clockPause,
+                        resetLabel: copy.clockReset,
+                        soundOnTooltip: copy.clockSoundOn,
+                        soundOffTooltip: copy.clockSoundOff,
+                      }}
+                    />
+                  </div>
+                )}
 
                 {/* Large Always-Interactive Chessboard */}
                 <div className="w-full max-w-[840px] mx-auto">

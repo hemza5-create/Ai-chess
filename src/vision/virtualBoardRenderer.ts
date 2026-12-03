@@ -31,7 +31,7 @@ export function renderVirtualBoardToCanvas(
   if (!ctx) return;
 
   const size = canvas.width;
-  const pad = Math.round(size * 0.08);
+  const pad = Math.round(size * 0.05);
   const boardSize = size - pad * 2;
   const cacheKey = `${size}|${fen}|${orientation}|${lastMove?.from ?? ''}-${lastMove?.to ?? ''}`;
 
@@ -47,6 +47,8 @@ export function renderVirtualBoardToCanvas(
   if (cachedBoardKey !== cacheKey) {
     const cCtx = cachedBoardCanvas.getContext('2d');
     if (cCtx) {
+      cCtx.imageSmoothingEnabled = true;
+      cCtx.imageSmoothingQuality = 'high';
       const sqSize = boardSize / 8;
 
       // Outer desk / bezel surface (simulates camera/screen border around the chessboard ROI)
@@ -94,7 +96,7 @@ export function renderVirtualBoardToCanvas(
 
       // Coordinate labels on all 4 sides of the frame
       cCtx.fillStyle = '#CBD5E1';
-      cCtx.font = `600 ${Math.max(10, Math.round(pad * 0.34))}px "IBM Plex Mono", monospace`;
+      cCtx.font = `600 ${Math.max(11, Math.round(pad * 0.42))}px "IBM Plex Mono", monospace`;
       cCtx.textAlign = 'center';
       cCtx.textBaseline = 'middle';
       for (let i = 0; i < 8; i++) {
@@ -102,16 +104,18 @@ export function renderVirtualBoardToCanvas(
         const rankLabel = orientation === 'white' ? ranks[i] : ranks[7 - i];
         const fileX = pad + i * sqSize + sqSize / 2;
         const rankY = pad + i * sqSize + sqSize / 2;
-        cCtx.fillText(fileLabel, fileX, pad / 2 - 2);
-        cCtx.fillText(fileLabel, fileX, size - pad / 2 + 2);
-        cCtx.fillText(rankLabel, pad / 2 - 2, rankY);
-        cCtx.fillText(rankLabel, size - pad / 2 + 2, rankY);
+        cCtx.fillText(fileLabel, fileX, pad / 2 - 1);
+        cCtx.fillText(fileLabel, fileX, size - pad / 2 + 1);
+        cCtx.fillText(rankLabel, pad / 2 - 1, rankY);
+        cCtx.fillText(rankLabel, size - pad / 2 + 1, rankY);
       }
 
       cachedBoardKey = cacheKey;
     }
   }
 
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(cachedBoardCanvas, 0, 0);
 
   // Optional subtle realistic sensor grain when simulating camera lighting

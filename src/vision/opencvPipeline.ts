@@ -247,11 +247,11 @@ export function mapViewportRoiToSource(
   })) as RoiQuad;
 }
 
-export function computeFitRoi(
+function getRenderedSourceBounds(
   sourceWidth: number,
   sourceHeight: number,
   viewportAspect = 1
-): RoiQuad {
+): { renderedW: number; renderedH: number; offsetX: number; offsetY: number } {
   const srcAspect = sourceWidth / Math.max(1, sourceHeight);
   let renderedW = 1;
   let renderedH = 1;
@@ -266,16 +266,68 @@ export function computeFitRoi(
     offsetX = (1 - renderedW) / 2;
   }
 
-  const side = Math.min(renderedW, renderedH) * 0.78;
+  return { renderedW, renderedH, offsetX, offsetY };
+}
+
+/**
+ * Computes a centered square ROI covering ~96% of the rendered board height/width
+ * while preserving true 1:1 square proportions across any viewportAspect.
+ */
+export function computeFitRoi(
+  sourceWidth: number,
+  sourceHeight: number,
+  viewportAspect = 1,
+  coverage = 0.96
+): RoiQuad {
+  const { renderedW, renderedH, offsetX, offsetY } = getRenderedSourceBounds(
+    sourceWidth,
+    sourceHeight,
+    viewportAspect
+  );
+
+  // Convert normalized width into container-height physical units so square stays visually 1:1
+  const safeCoverage = Math.max(0.2, Math.min(1, coverage));
+  const squareSidePhys = Math.min(renderedW * viewportAspect, renderedH) * safeCoverage;
+  const halfW = squareSidePhys / viewportAspect / 2;
+  const halfH = squareSidePhys / 2;
   const cx = offsetX + renderedW / 2;
   const cy = offsetY + renderedH / 2;
-  const half = side / 2;
+
+  const clamp01 = (v: number) => Number(Math.max(0, Math.min(1, v)).toFixed(4));
 
   return [
-    { x: Number((cx - half).toFixed(3)), y: Number((cy - half).toFixed(3)) },
-    { x: Number((cx + half).toFixed(3)), y: Number((cy - half).toFixed(3)) },
-    { x: Number((cx + half).toFixed(3)), y: Number((cy + half).toFixed(3)) },
-    { x: Number((cx - half).toFixed(3)), y: Number((cy + half).toFixed(3)) },
+    { x: clamp01(cx - halfW), y: clamp01(cy - halfH) },
+    { x: clamp01(cx + halfW), y: clamp01(cy - halfH) },
+    { x: clamp01(cx + halfW), y: clamp01(cy + halfH) },
+    { x: clamp01(cx - halfW), y: clamp01(cy + halfH) },
+  ];
+}
+
+/**
+ * Expands the 4-corner ROI to cover ~99% of the entire rendered video/image area
+ * when a cropped or close-up chessboard fills the full detection frame.
+ */
+export function computeFullRenderedRoi(
+  sourceWidth: number,
+  sourceHeight: number,
+  viewportAspect = 1,
+  coverage = 0.99
+): RoiQuad {
+  const { renderedW, renderedH, offsetX, offsetY } = getRenderedSourceBounds(
+    sourceWidth,
+    sourceHeight,
+    viewportAspect
+  );
+  const safeCoverage = Math.max(0.5, Math.min(1, coverage));
+  const padX = (renderedW * (1 - safeCoverage)) / 2;
+  const padY = (renderedH * (1 - safeCoverage)) / 2;
+  const clamp01 = (v: number) => Number(Math.max(0, Math.min(1, v)).toFixed(4));
+
+  return [
+    { x: clamp01(offsetX + padX), y: clamp01(offsetY + padY) },
+    { x: clamp01(offsetX + renderedW - padX), y: clamp01(offsetY + padY) },
+    { x: clamp01(offsetX + renderedW - padX), y: clamp01(offsetY + renderedH - padY) },
+    { x: clamp01(offsetX + padX), y: clamp01(offsetY + renderedH - padY) },
   ];
 }
 
@@ -354,29 +406,36 @@ export class OpenCvChessPipeline {
     sourceWidth: number,
     sourceHeight: number,
     viewportRoi: RoiQuad,
-    reuseWarpBuffer = false
+    reuseWarpBuffer = false,
+    viewportAspect = 1
   ): void {
-    const srcRoi = mapViewportRoiToSource(viewportRoi, sourceWidth, sourceHeight, 1);
+    const srcRoi = mapViewportRoiToSource(viewportRoi, sourceWidth, sourceHeight, viewportAspect);
 
     const isAxisAligned =
-      Math.abs(srcRoi[0].y - srcRoi[1].y) < 0.005 &&
-      Math.abs(srcRoi[3].y - srcRoi[2].y) < 0.005 &&
-      Math.abs(srcRoi[0].x - srcRoi[3].x) < 0.005 &&
-      Math.abs(srcRoi[1].x - srcRoi[2].x) < 0.005;
+      Math.abs(srcRoi[0].y - srcRoi[1].y) < 0.004 &&
+      Math.abs(srcRoi[3].y - srcRoi[2].y) < 0.004 &&
+      Math.abs(srcRoi[0].x - srcRoi[3].x) < 0.004 &&
+      Math.abs(srcRoi[1].x - srcRoi[2].x) < 0.004;
 
     if (isAxisAligned) {
       const sx = Math.max(0, srcRoi[0].x * sourceWidth);
       const sy = Math.max(0, srcRoi[0].y * sourceHeight);
       const sw = Math.max(8, (srcRoi[1].x - srcRoi[0].x) * sourceWidth);
       const sh = Math.max(8, (srcRoi[3].y - srcRoi[0].y) * sourceHeight);
+      targetCtx.imageSmoothingEnabled = true;
+      targetCtx.imageSmoothingQuality = 'high';
       targetCtx.drawImage(source, sx, sy, sw, sh, 0, 0, res, res);
     } else if (this.warpCtx) {
-      const sampleW = Math.min(sourceWidth, 720);
-      const sampleH = Math.min(sourceHeight, 720);
+      const maxSampleDim = Math.min(1920, Math.max(1280, res * 2));
+      const scaleDown = Math.min(1, maxSampleDim / Math.max(1, sourceWidth, sourceHeight));
+      const sampleW = Math.max(2, Math.round(sourceWidth * scaleDown));
+      const sampleH = Math.max(2, Math.round(sourceHeight * scaleDown));
       if (this.warpCanvas.width !== sampleW || this.warpCanvas.height !== sampleH) {
         this.warpCanvas.width = sampleW;
         this.warpCanvas.height = sampleH;
       }
+      this.warpCtx.imageSmoothingEnabled = true;
+      this.warpCtx.imageSmoothingQuality = 'high';
       this.warpCtx.drawImage(source, 0, 0, sampleW, sampleH);
       const srcData = this.warpCtx.getImageData(0, 0, sampleW, sampleH).data;
       let dstImg: ImageData;
@@ -390,7 +449,7 @@ export class OpenCvChessPipeline {
       }
       const dstData = dstImg.data;
 
-      // Exact 3x3 inverse projective homography from warped pixels [0..res-1]^2 -> srcRoi
+      // Exact 3x3 inverse projective homography from warped pixels [0..res-1]^2 -> srcRoi with bilinear filtering
       const maxPix = Math.max(1, res - 1);
       const dstCorners: [Point2D, Point2D, Point2D, Point2D] = [
         { x: 0, y: 0 },
@@ -423,13 +482,42 @@ export class OpenCvChessPipeline {
             const invD = denom !== 0 ? 1 / denom : 1;
             const uNorm = (h0 * x + yH1) * invD;
             const vNorm = (h3 * x + yH4) * invD;
-            const sx = Math.min(maxSrcX, Math.max(0, Math.round(uNorm * maxSrcX)));
-            const sy = Math.min(maxSrcY, Math.max(0, Math.round(vNorm * maxSrcY)));
-            const sIdx = (sy * sampleW + sx) * 4;
+
+            const fx = Math.min(maxSrcX, Math.max(0, uNorm * maxSrcX));
+            const fy = Math.min(maxSrcY, Math.max(0, vNorm * maxSrcY));
+            const x0 = Math.floor(fx);
+            const y0 = Math.floor(fy);
+            const x1 = x0 < maxSrcX ? x0 + 1 : maxSrcX;
+            const y1 = y0 < maxSrcY ? y0 + 1 : maxSrcY;
+            const wx = fx - x0;
+            const wy = fy - y0;
+            const invWx = 1 - wx;
+            const invWy = 1 - wy;
+            const w00 = invWx * invWy;
+            const w10 = wx * invWy;
+            const w01 = invWx * wy;
+            const w11 = wx * wy;
+
+            const row0 = y0 * sampleW;
+            const row1 = y1 * sampleW;
+            const i00 = (row0 + x0) * 4;
+            const i10 = (row0 + x1) * 4;
+            const i01 = (row1 + x0) * 4;
+            const i11 = (row1 + x1) * 4;
+
             const dIdx = (rowDst + x) * 4;
-            dstData[dIdx] = srcData[sIdx];
-            dstData[dIdx + 1] = srcData[sIdx + 1];
-            dstData[dIdx + 2] = srcData[sIdx + 2];
+            dstData[dIdx] =
+              srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11;
+            dstData[dIdx + 1] =
+              srcData[i00 + 1] * w00 +
+              srcData[i10 + 1] * w10 +
+              srcData[i01 + 1] * w01 +
+              srcData[i11 + 1] * w11;
+            dstData[dIdx + 2] =
+              srcData[i00 + 2] * w00 +
+              srcData[i10 + 2] * w10 +
+              srcData[i01 + 2] * w01 +
+              srcData[i11 + 2] * w11;
             dstData[dIdx + 3] = 255;
           }
         }
@@ -444,13 +532,41 @@ export class OpenCvChessPipeline {
 
           for (let x = 0; x < res; x++) {
             const u = x / maxPix;
-            const sx = Math.min(maxSrcX, Math.max(0, Math.round((leftX + (rightX - leftX) * u) * maxSrcX)));
-            const sy = Math.min(maxSrcY, Math.max(0, Math.round((leftY + (rightY - leftY) * u) * maxSrcY)));
-            const sIdx = (sy * sampleW + sx) * 4;
+            const fx = Math.min(maxSrcX, Math.max(0, (leftX + (rightX - leftX) * u) * maxSrcX));
+            const fy = Math.min(maxSrcY, Math.max(0, (leftY + (rightY - leftY) * u) * maxSrcY));
+            const x0 = Math.floor(fx);
+            const y0 = Math.floor(fy);
+            const x1 = x0 < maxSrcX ? x0 + 1 : maxSrcX;
+            const y1 = y0 < maxSrcY ? y0 + 1 : maxSrcY;
+            const wx = fx - x0;
+            const wy = fy - y0;
+            const invWx = 1 - wx;
+            const invWy = 1 - wy;
+            const w00 = invWx * invWy;
+            const w10 = wx * invWy;
+            const w01 = invWx * wy;
+            const w11 = wx * wy;
+
+            const row0 = y0 * sampleW;
+            const row1 = y1 * sampleW;
+            const i00 = (row0 + x0) * 4;
+            const i10 = (row0 + x1) * 4;
+            const i01 = (row1 + x0) * 4;
+            const i11 = (row1 + x1) * 4;
+
             const dIdx = (y * res + x) * 4;
-            dstData[dIdx] = srcData[sIdx];
-            dstData[dIdx + 1] = srcData[sIdx + 1];
-            dstData[dIdx + 2] = srcData[sIdx + 2];
+            dstData[dIdx] =
+              srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11;
+            dstData[dIdx + 1] =
+              srcData[i00 + 1] * w00 +
+              srcData[i10 + 1] * w10 +
+              srcData[i01 + 1] * w01 +
+              srcData[i11 + 1] * w11;
+            dstData[dIdx + 2] =
+              srcData[i00 + 2] * w00 +
+              srcData[i10 + 2] * w10 +
+              srcData[i01 + 2] * w01 +
+              srcData[i11 + 2] * w11;
             dstData[dIdx + 3] = 255;
           }
         }
@@ -470,32 +586,98 @@ export class OpenCvChessPipeline {
     sourceHeight: number,
     roi: RoiQuad,
     orientation: BoardOrientation,
-    outSize = 640,
-    rawScreenSpace = true
+    outSize = 960,
+    rawScreenSpace = true,
+    viewportAspect = 1
   ): string | null {
     if (sourceWidth <= 0 || sourceHeight <= 0) return null;
-    const snapCanvas = document.createElement('canvas');
-    snapCanvas.width = outSize;
-    snapCanvas.height = outSize;
-    const snapCtx = snapCanvas.getContext('2d');
-    if (!snapCtx) return null;
+    try {
+      const snapCanvas = document.createElement('canvas');
+      snapCanvas.width = outSize;
+      snapCanvas.height = outSize;
+      const snapCtx = snapCanvas.getContext('2d');
+      if (!snapCtx) return null;
 
-    this.drawRoiToCanvas(snapCtx, outSize, source, sourceWidth, sourceHeight, roi);
+      this.drawRoiToCanvas(
+        snapCtx,
+        outSize,
+        source,
+        sourceWidth,
+        sourceHeight,
+        roi,
+        false,
+        viewportAspect
+      );
 
-    if (!rawScreenSpace && orientation === 'black') {
-      const rotCanvas = document.createElement('canvas');
-      rotCanvas.width = outSize;
-      rotCanvas.height = outSize;
-      const rotCtx = rotCanvas.getContext('2d');
-      if (rotCtx) {
-        rotCtx.translate(outSize / 2, outSize / 2);
-        rotCtx.rotate(Math.PI);
-        rotCtx.drawImage(snapCanvas, -outSize / 2, -outSize / 2);
-        return rotCanvas.toDataURL('image/jpeg', 0.92);
+      if (!rawScreenSpace && orientation === 'black') {
+        const rotCanvas = document.createElement('canvas');
+        rotCanvas.width = outSize;
+        rotCanvas.height = outSize;
+        const rotCtx = rotCanvas.getContext('2d');
+        if (rotCtx) {
+          rotCtx.imageSmoothingEnabled = true;
+          rotCtx.imageSmoothingQuality = 'high';
+          rotCtx.translate(outSize / 2, outSize / 2);
+          rotCtx.rotate(Math.PI);
+          rotCtx.drawImage(snapCanvas, -outSize / 2, -outSize / 2);
+          return rotCanvas.toDataURL('image/jpeg', 0.95);
+        }
       }
-    }
 
-    return snapCanvas.toDataURL('image/jpeg', 0.92);
+      return snapCanvas.toDataURL('image/jpeg', 0.95);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Captures a perspective-corrected RGBA ImageData buffer of the ROI box in raw screen coordinates
+   * for dense pixel-based 64-square visual piece & occupancy matching.
+   */
+  public captureWarpedRoiImageData(
+    source: HTMLVideoElement | HTMLCanvasElement | HTMLImageElement,
+    sourceWidth: number,
+    sourceHeight: number,
+    roi: RoiQuad,
+    outSize = 512,
+    viewportAspect = 1
+  ): ImageData | null {
+    if (sourceWidth <= 0 || sourceHeight <= 0) return null;
+    try {
+      const snapCanvas = document.createElement('canvas');
+      snapCanvas.width = outSize;
+      snapCanvas.height = outSize;
+      const snapCtx = snapCanvas.getContext('2d', { willReadFrequently: true });
+      if (!snapCtx) return null;
+
+      this.drawRoiToCanvas(
+        snapCtx,
+        outSize,
+        source,
+        sourceWidth,
+        sourceHeight,
+        roi,
+        false,
+        viewportAspect
+      );
+
+      return snapCtx.getImageData(0, 0, outSize, outSize);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Captures an already-drawn workCanvas RGBA ImageData buffer (when resolution >= 256)
+   * or falls back to captureWarpedRoiImageData for visual board matching.
+   */
+  public getLatestWorkImageData(): ImageData | null {
+    if (this.workCanvas.width < 64 || this.workCanvas.height < 64) return null;
+    try {
+      return this.workCtx.getImageData(0, 0, this.workCanvas.width, this.workCanvas.height);
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -511,7 +693,8 @@ export class OpenCvChessPipeline {
     viewMode: VisionViewMode,
     outputCanvas: HTMLCanvasElement | null,
     currentFen: string,
-    opponentMoveOnly = false
+    opponentMoveOnly = false,
+    viewportAspect = 1
   ): VisionProcessResult {
     const t0 = performance.now();
     const res = config.resolution;
@@ -522,7 +705,16 @@ export class OpenCvChessPipeline {
       this.workCanvas.height = res;
     }
 
-    this.drawRoiToCanvas(this.workCtx, res, source, sourceWidth, sourceHeight, roi, true);
+    this.drawRoiToCanvas(
+      this.workCtx,
+      res,
+      source,
+      sourceWidth,
+      sourceHeight,
+      roi,
+      true,
+      viewportAspect
+    );
 
     const frameImg = this.workCtx.getImageData(0, 0, res, res);
     const rgba = frameImg.data;

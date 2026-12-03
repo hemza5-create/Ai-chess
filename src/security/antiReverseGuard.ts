@@ -175,13 +175,18 @@ async function getOrCreateNonExtractableKeyPair(): Promise<{
   };
 }
 
-export async function createAttestedChallenge(): Promise<ClientAttestationChallenge> {
+export async function createAttestedChallenge(
+  timestampOverride?: number
+): Promise<ClientAttestationChallenge> {
   const { keyPair, publicJwk } = await getOrCreateNonExtractableKeyPair();
 
   const nonceBytes = new Uint8Array(18);
   globalThis.crypto.getRandomValues(nonceBytes);
   const nonce = bytesToBase64Url(nonceBytes);
-  const timestamp = Date.now();
+  const timestamp =
+    typeof timestampOverride === 'number' && Number.isFinite(timestampOverride)
+      ? Math.round(timestampOverride)
+      : Date.now();
 
   const domainPrefix = _decodeObfuscatedShard(_SHARD_DOMAIN);
   const guardTag = _decodeObfuscatedShard(_SHARD_GUARD);

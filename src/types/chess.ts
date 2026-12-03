@@ -4,7 +4,7 @@ export type VisionViewMode = 'original' | 'grayscale' | 'canny' | 'heatmap';
 
 export type BoardOrientation = 'white' | 'black';
 
-export type ScanResolution = 256 | 512 | 800;
+export type ScanResolution = 256 | 512 | 800 | 1024;
 
 export interface Point2D {
   x: number; // Normalized 0..1 relative to canvas width

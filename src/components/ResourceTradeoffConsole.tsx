@@ -22,7 +22,7 @@ interface ResourceTradeoffConsoleProps {
   onToggleAutoDepthByElo: () => void;
 }
 
-const RESOLUTIONS: ScanResolution[] = [256, 512, 800];
+const RESOLUTIONS: ScanResolution[] = [256, 512, 800, 1024];
 
 export const ResourceTradeoffConsole: React.FC<ResourceTradeoffConsoleProps> = ({
   config,
@@ -123,7 +123,7 @@ export const ResourceTradeoffConsole: React.FC<ResourceTradeoffConsoleProps> = (
                 {config.resolution}×{config.resolution} px
               </span>
             </div>
-            <div className="grid grid-cols-3 gap-1 sm:gap-1.5 p-1 bg-[#070B12]/30 rounded-lg border border-slate-400/40">
+            <div className="grid grid-cols-4 gap-1 sm:gap-1.5 p-1 bg-[#070B12]/30 rounded-lg border border-slate-400/40">
               {RESOLUTIONS.map((res) => (
                 <button
                   key={res}

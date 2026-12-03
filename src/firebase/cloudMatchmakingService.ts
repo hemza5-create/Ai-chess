@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -40,7 +41,11 @@ import {
 import {
   API_ROUTES,
   buildApiUrl,
+  delayMs,
+  fetchWithTimeout,
   getAuthorizedClientHeaders,
+  invalidateClientTokenCache,
+  prewarmAuthorizedBackendSession,
   safeParseJsonBody,
 } from '../utils/networkAndServer.ts';
 
@@ -279,7 +284,7 @@ export async function ensureCloudRankingProfile(
   const country = sanitizeCountry(countryRaw);
   const platform = sanitizePlatform(platformRaw);
 
-  try {
+  return withFirestoreRetry(OperationType.WRITE, path, async () => {
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       await setDoc(ref, {
@@ -341,9 +346,203 @@ export async function ensureCloudRankingProfile(
       streak: Number(data.streak ?? 0),
       updatedAt: toMs(data.updatedAt),
     };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  });
+}
+
+export interface CloudErrorDetails {
+  code: string;
+  message: string;
+  operationType?: string;
+  path?: string | null;
+  httpStatus?: number;
+  isTimeout: boolean;
+  isQuota: boolean;
+  isAuth: boolean;
+  isRetryable: boolean;
+}
+
+export function extractCloudErrorDetails(err: unknown): CloudErrorDetails {
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+  let message = rawMessage;
+  let code =
+    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
+  const httpStatus =
+    err &&
+    typeof err === 'object' &&
+    'httpStatus' in err &&
+    typeof (err as { httpStatus?: unknown }).httpStatus === 'number'
+      ? (err as { httpStatus: number }).httpStatus
+      : undefined;
+  let operationType: string | undefined;
+  let path: string | null | undefined;
+
+  if (rawMessage.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawMessage) as {
+        error?: unknown;
+        operationType?: unknown;
+        path?: unknown;
+      };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        message = parsed.error.trim();
+      }
+      if (typeof parsed.operationType === 'string') {
+        operationType = parsed.operationType;
+      }
+      if (typeof parsed.path === 'string' || parsed.path === null) {
+        path = parsed.path;
+      }
+    } catch {
+      // keep raw message
+    }
   }
+
+  if (!code) {
+    const bracketCode = message.match(/\[([a-z0-9_-]+(?:\/[a-z0-9_-]+)?)\]/i)?.[1];
+    if (bracketCode) {
+      code = bracketCode;
+    } else if (/unavailable/i.test(message)) {
+      code = 'unavailable';
+    } else if (/deadline-exceeded/i.test(message)) {
+      code = 'deadline-exceeded';
+    } else if (/permission-denied|insufficient permissions/i.test(message)) {
+      code = 'permission-denied';
+    } else if (/unauthenticated/i.test(message)) {
+      code = 'unauthenticated';
+    } else if (/aborted/i.test(message)) {
+      code = 'aborted';
+    } else if (/internal/i.test(message)) {
+      code = 'internal';
+    }
+  }
+
+  const lower = `${code} ${message}`.toLowerCase();
+  const isQuota = lower.includes('quota exceeded');
+  const isTimeout =
+    code === 'deadline-exceeded' ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    httpStatus === 408 ||
+    httpStatus === 504;
+  const isAuth =
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    code === 'FIREBASE_TOKEN_MISSING' ||
+    code === 'FIREBASE_TOKEN_INVALID' ||
+    code === 'NOT_YOUR_TURN' ||
+    lower.includes('permission-denied') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('missing or insufficient permissions');
+
+  const nonRetryableChess =
+    code === 'CHESS_NOT_YOUR_TURN' ||
+    code === 'NOT_YOUR_TURN' ||
+    code === 'ILLEGAL_MOVE' ||
+    code === 'INVALID_COORDINATES' ||
+    code === 'INVALID_FEN' ||
+    code === 'INVALID_PARTICIPANTS' ||
+    code === 'not-found';
+
+  const isRetryable =
+    !isQuota &&
+    !nonRetryableChess &&
+    code !== 'permission-denied' &&
+    (isTimeout ||
+      code === 'unavailable' ||
+      code === 'aborted' ||
+      code === 'internal' ||
+      code === 'unknown' ||
+      code === 'resource-exhausted' ||
+      code === 'AUTH_SERVICE_UNAVAILABLE' ||
+      lower.includes('client is offline') ||
+      lower.includes('network') ||
+      lower.includes('failed to fetch') ||
+      lower.includes('transport errored') ||
+      (typeof httpStatus === 'number' && (httpStatus === 408 || httpStatus === 429 || httpStatus >= 500)));
+
+  return {
+    code,
+    message,
+    operationType,
+    path,
+    httpStatus,
+    isTimeout,
+    isQuota,
+    isAuth,
+    isRetryable,
+  };
+}
+
+function createCodedCloudError(code: string, message: string, httpStatus?: number): Error {
+  const err = new Error(message) as Error & { code: string; httpStatus?: number };
+  err.code = code;
+  if (httpStatus !== undefined) {
+    err.httpStatus = httpStatus;
+  }
+  return err;
+}
+
+function enrichErrorWithCode(error: unknown): unknown {
+  if (error instanceof Error) {
+    const code =
+      'code' in error && typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code
+        : '';
+    if (code && !error.message.includes(code)) {
+      const wrapped = new Error(`[${code}] ${error.message}`) as Error & { code?: string };
+      wrapped.code = code;
+      return wrapped;
+    }
+  }
+  return error;
+}
+
+async function withFirestoreRetry<T>(
+  operationType: OperationType,
+  path: string,
+  fn: () => Promise<T>,
+  maxAttempts = 3
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      const details = extractCloudErrorDetails(error);
+      if (!details.isRetryable || attempt >= maxAttempts) {
+        console.error('[FirestoreOp] Failed permanently:', {
+          operationType,
+          path,
+          attempt,
+          code: details.code || 'unknown',
+          message: details.message,
+        });
+        handleFirestoreError(enrichErrorWithCode(error), operationType, path);
+      }
+      console.warn('[FirestoreOp] Transient failure, retrying:', {
+        operationType,
+        path,
+        attempt,
+        code: details.code || 'unknown',
+        message: details.message,
+      });
+      await delayMs(attempt * 450 + Math.round(Math.random() * 150));
+    }
+  }
+  handleFirestoreError(enrichErrorWithCode(lastError), operationType, path);
+}
+
+export async function prewarmMatchConnection(
+  externalServerUrl?: string,
+  externalServerId?: string
+): Promise<void> {
+  await Promise.all([
+    auth.currentUser ? getFirebaseIdToken(false).catch(() => null) : Promise.resolve(null),
+    prewarmAuthorizedBackendSession(externalServerUrl, externalServerId).catch(() => null),
+  ]);
 }
 
 function reportSnapshotError(
@@ -353,7 +552,7 @@ function reportSnapshotError(
   onError?: (err: Error) => void
 ): void {
   try {
-    handleFirestoreError(error, operationType, path);
+    handleFirestoreError(enrichErrorWithCode(error), operationType, path);
   } catch (structuredErr) {
     if (onError) {
       onError(structuredErr instanceof Error ? structuredErr : new Error(String(structuredErr)));
@@ -363,9 +562,129 @@ function reportSnapshotError(
   }
 }
 
+export interface SnapshotSyncCallbacks {
+  onReconnecting?: (attempt: number, details: CloudErrorDetails) => void;
+  onRecovered?: () => void;
+}
+
+const SNAPSHOT_RETRY_BACKOFF_MS = [700, 1500, 3000, 5000] as const;
+
+function subscribeResilientSnapshot(
+  operationType: OperationType,
+  path: string,
+  attach: (onErrorCb: (error: unknown) => void, onDataTick: () => void) => Unsubscribe,
+  onError?: (err: Error) => void,
+  syncCallbacks?: SnapshotSyncCallbacks,
+  maxTransientRetries = 4
+): Unsubscribe {
+  let disposed = false;
+  let retryAttempt = 0;
+  let wasReconnecting = false;
+  let activeUnsub: Unsubscribe | null = null;
+  let retryTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  let onlineHandler: (() => void) | null = null;
+
+  const clearRecoveryHooks = () => {
+    if (retryTimer !== null) {
+      globalThis.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (onlineHandler && typeof window !== 'undefined') {
+      window.removeEventListener('online', onlineHandler);
+      onlineHandler = null;
+    }
+  };
+
+  const cleanupCurrentListener = () => {
+    if (activeUnsub) {
+      try {
+        activeUnsub();
+      } catch {
+        // ignore unsubscribe cleanup issues
+      }
+      activeUnsub = null;
+    }
+  };
+
+  const subscribeOnce = () => {
+    if (disposed) return;
+    cleanupCurrentListener();
+    clearRecoveryHooks();
+
+    activeUnsub = attach(
+      (error: unknown) => {
+        if (disposed) return;
+        cleanupCurrentListener();
+
+        const details = extractCloudErrorDetails(error);
+        console.warn('[FirestoreListener] Snapshot error:', {
+          operationType,
+          path,
+          attempt: retryAttempt,
+          code: details.code || 'unknown',
+          isRetryable: details.isRetryable,
+          message: details.message,
+        });
+
+        if (details.isRetryable && retryAttempt < maxTransientRetries) {
+          retryAttempt += 1;
+          wasReconnecting = true;
+          syncCallbacks?.onReconnecting?.(retryAttempt, details);
+
+          if (details.isAuth && auth.currentUser) {
+            void getFirebaseIdToken(true).catch(() => null);
+          }
+
+          const delay =
+            SNAPSHOT_RETRY_BACKOFF_MS[Math.min(retryAttempt - 1, SNAPSHOT_RETRY_BACKOFF_MS.length - 1)];
+          const triggerRetry = () => {
+            if (disposed) return;
+            clearRecoveryHooks();
+            subscribeOnce();
+          };
+          retryTimer = globalThis.setTimeout(triggerRetry, delay);
+          if (typeof window !== 'undefined') {
+            onlineHandler = triggerRetry;
+            window.addEventListener('online', onlineHandler, { once: true });
+          }
+          return;
+        }
+
+        // Retries exhausted or non-retryable failure -> report structured error AND allow auto-reattach on browser online
+        reportSnapshotError(error, operationType, path, onError);
+        if (details.isRetryable && typeof window !== 'undefined') {
+          onlineHandler = () => {
+            if (disposed) return;
+            retryAttempt = 0;
+            subscribeOnce();
+          };
+          window.addEventListener('online', onlineHandler, { once: true });
+        }
+      },
+      () => {
+        if (disposed) return;
+        retryAttempt = 0;
+        if (wasReconnecting) {
+          wasReconnecting = false;
+          syncCallbacks?.onRecovered?.();
+        }
+      }
+    );
+  };
+
+  subscribeOnce();
+
+  return () => {
+    disposed = true;
+    clearRecoveryHooks();
+    cleanupCurrentListener();
+  };
+}
+
 export function subscribeCloudLeaderboard(
   onData: (profiles: OnlinePlayerProfile[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  syncCallbacks?: SnapshotSyncCallbacks
 ): Unsubscribe {
   const path = 'rankings';
   const q = query(
@@ -374,31 +693,37 @@ export function subscribeCloudLeaderboard(
     orderBy('elo', 'desc'),
     limit(50)
   );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list: OnlinePlayerProfile[] = snapshot.docs.map((d) => {
-        const raw = d.data() as Record<string, unknown>;
-        return {
-          playerId: String(raw.uid ?? d.id),
-          name: String(raw.displayName ?? 'Player'),
-          country: String(raw.country ?? 'INTL'),
-          platform: sanitizePlatform(String(raw.platform ?? 'web')),
-          elo: Number(raw.elo ?? 1200),
-          bestElo: Number(raw.bestElo ?? 1200),
-          wins: Number(raw.wins ?? 0),
-          losses: Number(raw.losses ?? 0),
-          draws: Number(raw.draws ?? 0),
-          gamesPlayed: Number(raw.gamesPlayed ?? 0),
-          streak: Number(raw.streak ?? 0),
-          updatedAt: toMs(raw.updatedAt),
-        };
-      });
-      onData(list);
-    },
-    (error) => {
-      reportSnapshotError(error, OperationType.LIST, path, onError);
-    }
+  return subscribeResilientSnapshot(
+    OperationType.LIST,
+    path,
+    (onErr, onTick) =>
+      onSnapshot(
+        q,
+        (snapshot) => {
+          onTick();
+          const list: OnlinePlayerProfile[] = snapshot.docs.map((d) => {
+            const raw = d.data() as Record<string, unknown>;
+            return {
+              playerId: String(raw.uid ?? d.id),
+              name: String(raw.displayName ?? 'Player'),
+              country: String(raw.country ?? 'INTL'),
+              platform: sanitizePlatform(String(raw.platform ?? 'web')),
+              elo: Number(raw.elo ?? 1200),
+              bestElo: Number(raw.bestElo ?? 1200),
+              wins: Number(raw.wins ?? 0),
+              losses: Number(raw.losses ?? 0),
+              draws: Number(raw.draws ?? 0),
+              gamesPlayed: Number(raw.gamesPlayed ?? 0),
+              streak: Number(raw.streak ?? 0),
+              updatedAt: toMs(raw.updatedAt),
+            };
+          });
+          onData(list);
+        },
+        onErr
+      ),
+    onError,
+    syncCallbacks
   );
 }
 
@@ -422,7 +747,8 @@ function mapQueueTicketDoc(id: string, raw: Record<string, unknown>): CloudQueue
 export function subscribeCloudQueue(
   onData: (tickets: CloudQueueTicket[]) => void,
   onError?: (err: Error) => void,
-  selfUid?: string
+  selfUid?: string,
+  syncCallbacks?: SnapshotSyncCallbacks
 ): Unsubscribe {
   const path = 'matchmakingQueue';
   const activeSelfUid = auth.currentUser?.uid || '';
@@ -451,31 +777,43 @@ export function subscribeCloudQueue(
     where('status', '==', 'searching'),
     limit(80)
   );
-  const unsubList = onSnapshot(
-    q,
-    (snapshot) => {
-      searchingTickets = snapshot.docs.map((d) =>
-        mapQueueTicketDoc(d.id, d.data() as Record<string, unknown>)
-      );
-      emitMerged();
-    },
-    (error) => {
-      reportSnapshotError(error, OperationType.LIST, path, onError);
-    }
+  const unsubList = subscribeResilientSnapshot(
+    OperationType.LIST,
+    path,
+    (onErr, onTick) =>
+      onSnapshot(
+        q,
+        (snapshot) => {
+          onTick();
+          searchingTickets = snapshot.docs.map((d) =>
+            mapQueueTicketDoc(d.id, d.data() as Record<string, unknown>)
+          );
+          emitMerged();
+        },
+        onErr
+      ),
+    onError,
+    syncCallbacks
   );
 
   const unsubSelf = activeSelfUid
-    ? onSnapshot(
-        doc(db, path, activeSelfUid),
-        (snap) => {
-          selfTicket = snap.exists()
-            ? mapQueueTicketDoc(snap.id, snap.data() as Record<string, unknown>)
-            : null;
-          emitMerged();
-        },
-        (error) => {
-          reportSnapshotError(error, OperationType.GET, `${path}/${activeSelfUid}`, onError);
-        }
+    ? subscribeResilientSnapshot(
+        OperationType.GET,
+        `${path}/${activeSelfUid}`,
+        (onErr, onTick) =>
+          onSnapshot(
+            doc(db, path, activeSelfUid),
+            (snap) => {
+              onTick();
+              selfTicket = snap.exists()
+                ? mapQueueTicketDoc(snap.id, snap.data() as Record<string, unknown>)
+                : null;
+              emitMerged();
+            },
+            onErr
+          ),
+        onError,
+        syncCallbacks
       )
     : () => undefined;
 
@@ -487,7 +825,8 @@ export function subscribeCloudQueue(
 
 export function subscribeCloudPublicMatches(
   onData: (rooms: OnlineRoomSummary[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  syncCallbacks?: SnapshotSyncCallbacks
 ): Unsubscribe {
   const path = 'matches';
   const q = query(
@@ -495,68 +834,105 @@ export function subscribeCloudPublicMatches(
     where('isPrivate', '==', false),
     limit(50)
   );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list = snapshot.docs
-        .map((d) => mapMatchDocToSummary(d.data() as FirestoreMatchDoc))
-        .filter((r) => r.status !== 'finished')
-        .sort((a, b) => b.createdAt - a.createdAt);
-      onData(list);
-    },
-    (error) => {
-      reportSnapshotError(error, OperationType.LIST, path, onError);
-    }
+  return subscribeResilientSnapshot(
+    OperationType.LIST,
+    path,
+    (onErr, onTick) =>
+      onSnapshot(
+        q,
+        (snapshot) => {
+          onTick();
+          const list = snapshot.docs
+            .map((d) => mapMatchDocToSummary(d.data() as FirestoreMatchDoc))
+            .filter((r) => r.status !== 'finished')
+            .sort((a, b) => b.createdAt - a.createdAt);
+          onData(list);
+        },
+        onErr
+      ),
+    onError,
+    syncCallbacks
   );
+}
+
+export async function fetchCloudMatchSnapshot(matchId: string): Promise<FirestoreMatchDoc | null> {
+  const path = `matches/${matchId}`;
+  return withFirestoreRetry(OperationType.GET, path, async () => {
+    const snap = await getDocFromServer(doc(db, 'matches', matchId));
+    return snap.exists() ? (snap.data() as FirestoreMatchDoc) : null;
+  });
 }
 
 export function subscribeCloudMatch(
   matchId: string,
   onData: (match: FirestoreMatchDoc | null) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  syncCallbacks?: SnapshotSyncCallbacks
 ): Unsubscribe {
   const path = `matches/${matchId}`;
-  return onSnapshot(
-    doc(db, 'matches', matchId),
-    (snap) => {
-      if (!snap.exists()) {
-        onData(null);
-        return;
-      }
-      onData(snap.data() as FirestoreMatchDoc);
-    },
-    (error) => {
-      reportSnapshotError(error, OperationType.GET, path, onError);
-    }
+  return subscribeResilientSnapshot(
+    OperationType.GET,
+    path,
+    (onErr, onTick) =>
+      onSnapshot(
+        doc(db, 'matches', matchId),
+        { includeMetadataChanges: true },
+        (snap) => {
+          if (!snap.exists()) {
+            // Do not falsely tear down an active room from an unhydrated local cache miss
+            if (snap.metadata.fromCache) {
+              return;
+            }
+            onTick();
+            onData(null);
+            return;
+          }
+          if (!snap.metadata.fromCache) {
+            onTick();
+          }
+          onData(snap.data() as FirestoreMatchDoc);
+        },
+        onErr
+      ),
+    onError,
+    syncCallbacks,
+    5
   );
 }
 
 export function subscribeCloudMatchChat(
   matchId: string,
   onData: (messages: OnlineRoomChatMessage[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  syncCallbacks?: SnapshotSyncCallbacks
 ): Unsubscribe {
   const path = `matches/${matchId}/chat`;
   const q = query(collection(db, 'matches', matchId, 'chat'), orderBy('createdAt', 'asc'), limit(60));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const msgs: OnlineRoomChatMessage[] = snap.docs.map((d) => {
-        const raw = d.data() as Record<string, unknown>;
-        return {
-          id: d.id,
-          playerId: String(raw.uid ?? ''),
-          name: String(raw.name ?? 'Player'),
-          country: String(raw.country ?? 'INTL'),
-          text: String(raw.text ?? ''),
-          timestamp: toMs(raw.createdAt),
-        };
-      });
-      onData(msgs);
-    },
-    (error) => {
-      reportSnapshotError(error, OperationType.LIST, path, onError);
-    }
+  return subscribeResilientSnapshot(
+    OperationType.LIST,
+    path,
+    (onErr, onTick) =>
+      onSnapshot(
+        q,
+        (snap) => {
+          onTick();
+          const msgs: OnlineRoomChatMessage[] = snap.docs.map((d) => {
+            const raw = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              playerId: String(raw.uid ?? ''),
+              name: String(raw.name ?? 'Player'),
+              country: String(raw.country ?? 'INTL'),
+              text: String(raw.text ?? ''),
+              timestamp: toMs(raw.createdAt),
+            };
+          });
+          onData(msgs);
+        },
+        onErr
+      ),
+    onError,
+    syncCallbacks
   );
 }
 
@@ -650,13 +1026,11 @@ export async function claimQueueCandidateAtomically(
     updatedAt: serverTimestamp(),
   });
 
-  try {
+  await withFirestoreRetry(OperationType.WRITE, `matches/${matchId}`, async () => {
     await batch.commit();
-    await deleteDoc(doc(db, 'matchmakingQueue', selfProfile.playerId)).catch(() => undefined);
-    return matchId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `matches/${matchId}`);
-  }
+  });
+  await deleteDoc(doc(db, 'matchmakingQueue', selfProfile.playerId)).catch(() => undefined);
+  return matchId;
 }
 
 const QUEUE_STALE_MS = 3 * 60_000;
@@ -880,7 +1254,7 @@ export async function startCloudQueueSearch(
 export async function touchCloudQueueTicket(uid: string): Promise<void> {
   const path = `matchmakingQueue/${uid}`;
   const ref = doc(db, 'matchmakingQueue', uid);
-  try {
+  await withFirestoreRetry(OperationType.UPDATE, path, async () => {
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(ref);
       if (!snap.exists()) return;
@@ -890,18 +1264,14 @@ export async function touchCloudQueueTicket(uid: string): Promise<void> {
         updatedAt: serverTimestamp(),
       });
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  });
 }
 
 export async function cancelCloudQueueSearch(uid: string): Promise<void> {
   const path = `matchmakingQueue/${uid}`;
-  try {
+  await withFirestoreRetry(OperationType.DELETE, path, async () => {
     await deleteDoc(doc(db, 'matchmakingQueue', uid));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  });
 }
 
 export async function createCloudRoom(
@@ -967,13 +1337,11 @@ export async function createCloudRoom(
     createdAt: serverTimestamp(),
   });
 
-  try {
+  await withFirestoreRetry(OperationType.CREATE, `matches/${matchId}`, async () => {
     await batch.commit();
-    await deleteDoc(doc(db, 'matchmakingQueue', selfUid)).catch(() => undefined);
-    return matchId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `matches/${matchId}`);
-  }
+  });
+  await deleteDoc(doc(db, 'matchmakingQueue', selfUid)).catch(() => undefined);
+  return matchId;
 }
 
 async function joinCloudMatchDocument(
@@ -988,7 +1356,7 @@ async function joinCloudMatchDocument(
   const myCountry = sanitizeCountry(selfProfile.country);
   const myPlatform = sanitizePlatform(selfProfile.platform);
 
-  try {
+  await withFirestoreRetry(OperationType.UPDATE, path, async () => {
     await runTransaction(db, async (tx) => {
       const [snap, rankSnap] = await Promise.all([tx.get(matchRef), tx.get(rankingRef)]);
       if (!snap.exists()) return;
@@ -1024,11 +1392,9 @@ async function joinCloudMatchDocument(
         });
       }
     });
-    await deleteDoc(doc(db, 'matchmakingQueue', selfUid)).catch(() => undefined);
-    return m.matchId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  });
+  await deleteDoc(doc(db, 'matchmakingQueue', selfUid)).catch(() => undefined);
+  return m.matchId;
 }
 
 export async function joinCloudRoomByIdOrCode(
@@ -1097,6 +1463,7 @@ export async function submitCloudMove(
   promotion?: string,
   elapsedMs = 0
 ): Promise<boolean> {
+  const selfUid = requireSignedInUid();
   const chess = new Chess(match.fen);
   let moveResult;
   try {
@@ -1107,135 +1474,306 @@ export async function submitCloudMove(
   if (!moveResult) return false;
 
   const tc = ONLINE_TIME_CONTROLS[match.timeControlId] ?? ONLINE_TIME_CONTROLS['5+0'];
-  let nextFen = chess.fen();
-  let nextTurn: 'w' | 'b' = chess.turn();
-  let nextFrom: Square = moveResult.from;
-  let nextTo: Square = moveResult.to;
-  let nextSan = moveResult.san;
-  let nextWhiteTimeMs =
-    match.turn === 'w'
-      ? Math.max(0, match.whiteTimeMs - elapsedMs) + tc.incrementMs
-      : match.whiteTimeMs;
-  let nextBlackTimeMs =
-    match.turn === 'b'
-      ? Math.max(0, match.blackTimeMs - elapsedMs) + tc.incrementMs
-      : match.blackTimeMs;
+  const normalizedElapsedMs = Math.max(0, Math.round(elapsedMs));
+  let serverValidated: {
+    fen: string;
+    turn: 'w' | 'b';
+    from: Square;
+    to: Square;
+    san: string;
+    whiteTimeMs?: number;
+    blackTimeMs?: number;
+    status?: 'playing' | 'finished';
+    winner?: '' | 'w' | 'b' | 'draw';
+    endReason?: string;
+  } | null = null;
 
-  let nextStatus: 'playing' | 'finished' = 'playing';
-  let nextWinner: '' | 'w' | 'b' | 'draw' = '';
-  let nextReason = '';
-
-  if (chess.isCheckmate()) {
-    nextStatus = 'finished';
-    nextWinner = match.turn;
-    nextReason = 'checkmate';
-  } else if (chess.isStalemate()) {
-    nextStatus = 'finished';
-    nextWinner = 'draw';
-    nextReason = 'stalemate';
-  } else if (chess.isThreefoldRepetition()) {
-    nextStatus = 'finished';
-    nextWinner = 'draw';
-    nextReason = 'threefold';
-  } else if (chess.isInsufficientMaterial()) {
-    nextStatus = 'finished';
-    nextWinner = 'draw';
-    nextReason = 'insufficient';
-  } else if (chess.isDraw()) {
-    nextStatus = 'finished';
-    nextWinner = 'draw';
-    nextReason = 'fivefold_or_fifty';
-  }
-
-  // Server-authoritative chess legality, turn-ownership, and clock verification
+  // Server-authoritative chess legality, turn-ownership, and clock verification (with retry & token recovery)
   const validateUrl = buildApiUrl(API_ROUTES.chessValidateMove);
   if (validateUrl) {
-    try {
-      const fbToken = await getFirebaseIdToken();
-      if (!fbToken) {
-        return false;
-      }
-      const headers = await getAuthorizedClientHeaders();
-      headers['X-Firebase-Id-Token'] = fbToken;
-      const valRes = await fetch(validateUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...headers,
-        },
-        body: JSON.stringify({
-          fen: match.fen,
-          from,
-          to,
-          promotion: promotion || 'q',
-          timeControlId: match.timeControlId,
-          elapsedMs,
-          whiteTimeMs: match.whiteTimeMs,
-          blackTimeMs: match.blackTimeMs,
-          whiteUid: match.whiteUid,
-          blackUid: match.blackUid,
-        }),
-      });
-      if (valRes.status === 400 || valRes.status === 401 || valRes.status === 403 || valRes.status === 422) {
-        return false;
-      }
-      const parsed = await safeParseJsonBody<{
-        valid?: boolean;
-        fen?: string;
-        turn?: 'w' | 'b';
-        from?: string;
-        to?: string;
-        san?: string;
-        whiteTimeMs?: number;
-        blackTimeMs?: number;
-        status?: 'playing' | 'finished';
-        winner?: '' | 'w' | 'b' | 'draw';
-        endReason?: string;
-      }>(valRes);
-      if (parsed.ok && parsed.data?.valid && parsed.data.fen && parsed.data.san) {
-        nextFen = parsed.data.fen;
-        nextTurn = parsed.data.turn ?? nextTurn;
-        if (parsed.data.from && /^[a-h][1-8]$/.test(parsed.data.from)) {
-          nextFrom = parsed.data.from as Square;
+    const maxAttempts = 3;
+    let forceRefreshFbToken = false;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const fbToken = await getFirebaseIdToken(forceRefreshFbToken);
+        if (!fbToken) {
+          if (attempt < maxAttempts) {
+            forceRefreshFbToken = true;
+            await delayMs(250 * attempt);
+            continue;
+          }
+          throw createCodedCloudError(
+            'FIREBASE_TOKEN_MISSING',
+            'تعذر الحصول على رمز جلسة Firebase لإرسال النقلة.',
+            401
+          );
         }
-        if (parsed.data.to && /^[a-h][1-8]$/.test(parsed.data.to)) {
-          nextTo = parsed.data.to as Square;
+
+        const headers = await getAuthorizedClientHeaders();
+        headers['X-Firebase-Id-Token'] = fbToken;
+
+        const valRes = await fetchWithTimeout(
+          validateUrl,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...headers,
+            },
+            body: JSON.stringify({
+              fen: match.fen,
+              from,
+              to,
+              promotion: promotion || 'q',
+              timeControlId: match.timeControlId,
+              elapsedMs: normalizedElapsedMs,
+              whiteTimeMs: match.whiteTimeMs,
+              blackTimeMs: match.blackTimeMs,
+              whiteUid: match.whiteUid,
+              blackUid: match.blackUid,
+            }),
+          },
+          9000
+        );
+
+        const parsed = await safeParseJsonBody<{
+          valid?: boolean;
+          fen?: string;
+          turn?: 'w' | 'b';
+          from?: string;
+          to?: string;
+          san?: string;
+          whiteTimeMs?: number;
+          blackTimeMs?: number;
+          status?: 'playing' | 'finished';
+          winner?: '' | 'w' | 'b' | 'draw';
+          endReason?: string;
+          error?: string;
+          code?: string;
+          retryable?: boolean;
+        }>(valRes);
+
+        if (valRes.ok && parsed.ok && parsed.data?.valid && parsed.data.fen && parsed.data.san) {
+          serverValidated = {
+            fen: parsed.data.fen,
+            turn: parsed.data.turn ?? chess.turn(),
+            from:
+              parsed.data.from && /^[a-h][1-8]$/.test(parsed.data.from)
+                ? (parsed.data.from as Square)
+                : moveResult.from,
+            to:
+              parsed.data.to && /^[a-h][1-8]$/.test(parsed.data.to)
+                ? (parsed.data.to as Square)
+                : moveResult.to,
+            san: parsed.data.san,
+            whiteTimeMs: parsed.data.whiteTimeMs,
+            blackTimeMs: parsed.data.blackTimeMs,
+            status: parsed.data.status,
+            winner: parsed.data.winner,
+            endReason: parsed.data.endReason,
+          };
+          break;
         }
-        nextSan = parsed.data.san;
-        if (typeof parsed.data.whiteTimeMs === 'number') nextWhiteTimeMs = parsed.data.whiteTimeMs;
-        if (typeof parsed.data.blackTimeMs === 'number') nextBlackTimeMs = parsed.data.blackTimeMs;
-        if (parsed.data.status) nextStatus = parsed.data.status;
-        if (parsed.data.winner !== undefined) nextWinner = parsed.data.winner;
-        if (parsed.data.endReason !== undefined) nextReason = parsed.data.endReason;
+
+        // Handle HTML proxy fallback / 404 (static/serverless hosting) -> proceed directly to atomic Firestore transaction
+        if (parsed.isHtmlFallback || valRes.status === 404) {
+          console.warn('[SubmitMove] Express validation route returned static/fallback response; continuing via Firestore transaction.', {
+            status: valRes.status,
+            validateUrl,
+          });
+          break;
+        }
+
+        // Recover automatically from expired/rotated Bearer or Firebase ID tokens
+        if (valRes.status === 401 && attempt < maxAttempts) {
+          console.warn('[SubmitMove] Auth token rejected (HTTP 401), refreshing tokens before retry.', {
+            attempt,
+            code: parsed.data?.code,
+            error: parsed.error,
+          });
+          invalidateClientTokenCache();
+          forceRefreshFbToken = true;
+          await delayMs(250 * attempt);
+          continue;
+        }
+
+        // Retry on transient server/rate-limit errors
+        if ((valRes.status === 408 || valRes.status === 429 || valRes.status >= 500 || parsed.data?.retryable) && attempt < maxAttempts) {
+          console.warn('[SubmitMove] Transient server error during move validation, retrying:', {
+            attempt,
+            status: valRes.status,
+            code: parsed.data?.code,
+            error: parsed.error,
+          });
+          await delayMs(400 * attempt);
+          continue;
+        }
+
+        // Non-retryable authoritative rejection from Express backend (e.g. NOT_YOUR_TURN / ILLEGAL_MOVE)
+        if (valRes.status === 400 || valRes.status === 401 || valRes.status === 403 || valRes.status === 422) {
+          const rejectCode = parsed.data?.code || `HTTP_${valRes.status}`;
+          console.error('[SubmitMove] Authoritative server rejected move:', {
+            status: valRes.status,
+            code: rejectCode,
+            error: parsed.error,
+          });
+          throw createCodedCloudError(
+            rejectCode,
+            parsed.error || `Server rejected move (HTTP ${valRes.status})`,
+            valRes.status
+          );
+        }
+
+        // Exhausted retries on 5xx -> fall back cleanly to Firestore atomic transaction (rules still enforce validity)
+        console.warn('[SubmitMove] Express move validation unavailable after retries, continuing via Firestore transaction:', {
+          status: valRes.status,
+          error: parsed.error,
+        });
+        break;
+      } catch (err) {
+        const details = extractCloudErrorDetails(err);
+        if (!details.isRetryable && details.code) {
+          throw err;
+        }
+        console.warn('[SubmitMove] Network/timeout during move validation:', {
+          attempt,
+          validateUrl,
+          code: details.code || 'network',
+          message: details.message,
+        });
+        if (attempt < maxAttempts) {
+          await delayMs(350 * attempt);
+          continue;
+        }
+        // After bounded retries, allow atomic Firestore transaction so direct Firebase HTTPS works even if Express is asleep
+        break;
       }
-    } catch {
-      // Allow standalone offline/serverless Capacitor fallback when no Express backend exists
     }
   }
 
-  const nextMovesSan = [...(match.movesSan ?? []), nextSan].slice(-300);
+  const path = `matches/${match.matchId}`;
+  const matchRef = doc(db, 'matches', match.matchId);
 
-  try {
-    await updateDoc(doc(db, 'matches', match.matchId), {
-      fen: nextFen,
-      turn: nextTurn,
-      whiteTimeMs: Math.round(nextWhiteTimeMs),
-      blackTimeMs: Math.round(nextBlackTimeMs),
-      lastMoveFrom: nextFrom,
-      lastMoveTo: nextTo,
-      lastMoveSan: nextSan,
-      moveCount: match.moveCount + 1,
-      movesSan: nextMovesSan,
-      drawOfferBy: '',
-      status: nextStatus,
-      winner: nextWinner,
-      endReason: nextReason,
-      updatedAt: serverTimestamp(),
+  return withFirestoreRetry(OperationType.UPDATE, path, async () => {
+    let committed = false;
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(matchRef);
+      if (!snap.exists()) {
+        throw createCodedCloudError('not-found', 'Match room no longer exists.');
+      }
+      const current = snap.data() as FirestoreMatchDoc;
+      if (current.status !== 'playing') {
+        throw createCodedCloudError('CHESS_MATCH_NOT_PLAYING', 'Match is not currently active.');
+      }
+
+      // Idempotent guard if an earlier retry already landed this exact move
+      if (
+        current.moveCount === match.moveCount + 1 &&
+        current.lastMoveFrom === from &&
+        current.lastMoveTo === to
+      ) {
+        committed = true;
+        return;
+      }
+
+      const activeUid = current.turn === 'w' ? current.whiteUid : current.blackUid;
+      if (activeUid !== selfUid) {
+        throw createCodedCloudError('CHESS_NOT_YOUR_TURN', 'Not your turn to move.');
+      }
+
+      // Compute authoritative move transition on freshest transaction FEN
+      const canUseServerValidated = serverValidated && current.fen === match.fen;
+      let nextFen: string;
+      let nextTurn: 'w' | 'b';
+      let nextFrom: Square;
+      let nextTo: Square;
+      let nextSan: string;
+      let nextStatus: 'playing' | 'finished' = 'playing';
+      let nextWinner: '' | 'w' | 'b' | 'draw' = '';
+      let nextReason = '';
+
+      if (canUseServerValidated && serverValidated) {
+        nextFen = serverValidated.fen;
+        nextTurn = serverValidated.turn;
+        nextFrom = serverValidated.from;
+        nextTo = serverValidated.to;
+        nextSan = serverValidated.san;
+        if (serverValidated.status) nextStatus = serverValidated.status;
+        if (serverValidated.winner !== undefined) nextWinner = serverValidated.winner;
+        if (serverValidated.endReason !== undefined) nextReason = serverValidated.endReason;
+      } else {
+        const txChess = new Chess(current.fen);
+        let txMove;
+        try {
+          txMove = txChess.move({ from, to, promotion: promotion || 'q' });
+        } catch {
+          txMove = null;
+        }
+        if (!txMove) {
+          throw createCodedCloudError('ILLEGAL_MOVE', 'Illegal move against latest board state.');
+        }
+        nextFen = txChess.fen();
+        nextTurn = txChess.turn();
+        nextFrom = txMove.from;
+        nextTo = txMove.to;
+        nextSan = txMove.san;
+
+        if (txChess.isCheckmate()) {
+          nextStatus = 'finished';
+          nextWinner = current.turn;
+          nextReason = 'checkmate';
+        } else if (txChess.isStalemate()) {
+          nextStatus = 'finished';
+          nextWinner = 'draw';
+          nextReason = 'stalemate';
+        } else if (txChess.isThreefoldRepetition()) {
+          nextStatus = 'finished';
+          nextWinner = 'draw';
+          nextReason = 'threefold';
+        } else if (txChess.isInsufficientMaterial()) {
+          nextStatus = 'finished';
+          nextWinner = 'draw';
+          nextReason = 'insufficient';
+        } else if (txChess.isDraw()) {
+          nextStatus = 'finished';
+          nextWinner = 'draw';
+          nextReason = 'fivefold_or_fifty';
+        }
+      }
+
+      const activeTurnPrevMs = current.turn === 'w' ? current.whiteTimeMs : current.blackTimeMs;
+      const computedElapsed =
+        normalizedElapsedMs > 0
+          ? normalizedElapsedMs
+          : Math.max(0, Date.now() - toMs(current.updatedAt));
+      const boundedElapsed = Math.max(0, Math.min(activeTurnPrevMs, computedElapsed));
+      const updatedActiveMs = Math.max(0, activeTurnPrevMs - boundedElapsed) + tc.incrementMs;
+
+      const nextWhiteTimeMs = current.turn === 'w' ? updatedActiveMs : current.whiteTimeMs;
+      const nextBlackTimeMs = current.turn === 'b' ? updatedActiveMs : current.blackTimeMs;
+      const nextMovesSan = [...(current.movesSan ?? []), nextSan].slice(-300);
+
+      tx.update(matchRef, {
+        fen: nextFen,
+        turn: nextTurn,
+        whiteTimeMs: Math.round(nextWhiteTimeMs),
+        blackTimeMs: Math.round(nextBlackTimeMs),
+        lastMoveFrom: nextFrom,
+        lastMoveTo: nextTo,
+        lastMoveSan: nextSan,
+        moveCount: current.moveCount + 1,
+        movesSan: nextMovesSan,
+        drawOfferBy: '',
+        status: nextStatus,
+        winner: nextWinner,
+        endReason: nextReason,
+        updatedAt: serverTimestamp(),
+      });
+      committed = true;
     });
-    return true;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `matches/${match.matchId}`);
-  }
+    return committed;
+  });
 }
 
 export async function offerOrRespondCloudDraw(
@@ -1243,7 +1781,7 @@ export async function offerOrRespondCloudDraw(
   action: { type: 'offer'; side: 'w' | 'b' } | { type: 'respond'; accept: boolean }
 ): Promise<void> {
   const path = `matches/${matchId}`;
-  try {
+  await withFirestoreRetry(OperationType.UPDATE, path, async () => {
     if (action.type === 'offer') {
       await updateDoc(doc(db, 'matches', matchId), {
         drawOfferBy: action.side,
@@ -1263,9 +1801,7 @@ export async function offerOrRespondCloudDraw(
         updatedAt: serverTimestamp(),
       });
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  });
 }
 
 export async function resignCloudMatch(
@@ -1274,7 +1810,7 @@ export async function resignCloudMatch(
   endReason: 'resignation' | 'abandoned' = 'resignation'
 ): Promise<void> {
   const path = `matches/${matchId}`;
-  try {
+  await withFirestoreRetry(OperationType.UPDATE, path, async () => {
     await updateDoc(doc(db, 'matches', matchId), {
       status: 'finished',
       winner: resigningSide === 'w' ? 'b' : 'w',
@@ -1282,9 +1818,7 @@ export async function resignCloudMatch(
       drawOfferBy: '',
       updatedAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  });
 }
 
 export async function claimCloudTimeout(
@@ -1295,7 +1829,7 @@ export async function claimCloudTimeout(
 ): Promise<boolean> {
   const path = `matches/${matchId}`;
   const matchRef = doc(db, 'matches', matchId);
-  try {
+  return withFirestoreRetry(OperationType.UPDATE, path, async () => {
     let claimed = false;
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(matchRef);
@@ -1316,9 +1850,7 @@ export async function claimCloudTimeout(
       claimed = true;
     });
     return claimed;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  });
 }
 
 export async function sendCloudMatchChat(
@@ -1331,7 +1863,7 @@ export async function sendCloudMatchChat(
   if (!text) return;
   const msgId = generateId('msg');
   const path = `matches/${matchId}/chat/${msgId}`;
-  try {
+  await withFirestoreRetry(OperationType.CREATE, path, async () => {
     await setDoc(doc(db, 'matches', matchId, 'chat', msgId), {
       uid: selfUid,
       name: sanitizeDisplayName(selfProfile.name),
@@ -1339,9 +1871,7 @@ export async function sendCloudMatchChat(
       text,
       createdAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  });
 }
 
 export async function commitCloudMatchRating(

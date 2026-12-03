@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Chess } from 'chess.js';
 import type { Square } from 'chess.js';
 import { motion, useReducedMotion } from 'motion/react';
-import { RotateCcw, ArrowUpDown, Undo2, Navigation, RefreshCw, Edit3 } from 'lucide-react';
+import { RotateCcw, ArrowUpDown, Undo2, Navigation, RefreshCw, Edit3, Timer, Play, Sparkles } from 'lucide-react';
 import { ChessPieceSvg, type PieceCode } from './ChessPieces.tsx';
 import { DualChessClock, useSystemDualChessClock } from './DualChessClock.tsx';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
@@ -20,6 +20,7 @@ interface DigitalBoardProps {
   analysis: StockfishAnalysisResult | null;
   isAnalyzing: boolean;
   onManualMove: (from: string, to: string, promotion?: string) => void;
+  onApplyBestMove?: (uci: string) => void;
   onFlipOrientation: () => void;
   onUndoMove: () => void;
   onResetBoard: () => void;
@@ -94,6 +95,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
   analysis,
   isAnalyzing,
   onManualMove,
+  onApplyBestMove,
   onFlipOrientation,
   onUndoMove,
   onResetBoard,
@@ -104,6 +106,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
   const { t } = useLanguage();
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [showBestArrow, setShowBestArrow] = useState<boolean>(true);
+  const [clockEnabled, setClockEnabled] = useState<boolean>(false);
   const [editingFen, setEditingFen] = useState<boolean>(false);
   const [fenDraft, setFenDraft] = useState<string>(fen);
   const [fenError, setFenError] = useState<string | null>(null);
@@ -160,8 +163,14 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
     positionKey: fen,
     isGameOver,
     defaultPresetId: '5+0',
-    autoStartOnMove: true,
+    autoStartOnMove: clockEnabled,
   });
+
+  React.useEffect(() => {
+    if (!clockEnabled && chessClock.isRunning) {
+      chessClock.pauseClock();
+    }
+  }, [clockEnabled, chessClock]);
 
   const handleSquareClick = (sqName: string, hasOwnPiece: boolean) => {
     if (selectedSquare && legalTargets.has(sqName)) {
@@ -243,6 +252,20 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
         <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
+            onClick={() => setClockEnabled((v) => !v)}
+            aria-pressed={clockEnabled}
+            title={t.timerTooltip}
+            className={`inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-sm font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              clockEnabled
+                ? 'bg-cyan-500/25 text-cyan-100 border border-cyan-400/60'
+                : 'text-white bg-slate-900/35 hover:bg-slate-800/65 border border-slate-400/45'
+            }`}
+          >
+            <Timer className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <span>{t.timerBtn}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setShowBestArrow((v) => !v)}
             title={t.arrowTooltip}
             className={`inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-sm font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
@@ -288,35 +311,106 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
         </div>
       </div>
 
-      {/* Dual Chess Clock (System Time + Low-Time Alerts) */}
-      <DualChessClock
-        whiteMs={chessClock.whiteMs}
-        blackMs={chessClock.blackMs}
-        activeTurn={turn}
-        isRunning={chessClock.isRunning}
-        orientation={orientation}
-        timedOutSide={chessClock.timedOutSide}
-        incrementSec={Math.round(chessClock.preset.incrementMs / 1000)}
-        soundEnabled={chessClock.soundEnabled}
-        onToggleSound={() => chessClock.setSoundEnabled((v) => !v)}
-        presetId={chessClock.presetId}
-        onSelectPreset={chessClock.selectPreset}
-        onToggleRunning={chessClock.toggleRunning}
-        onResetClock={() => chessClock.resetClock()}
-        compact
-        labels={{
-          clockSourceLabel: t.clockSourceSystemLabel,
-          whiteLabel: t.whiteName,
-          blackLabel: t.blackName,
-          lowTimeAlertLabel: t.clockLowTimeLabel,
-          timeOutLabel: t.clockTimeOutLabel,
-          startLabel: t.clockStartLabel,
-          pauseLabel: t.clockPauseLabel,
-          resetLabel: t.clockResetLabel,
-          soundOnTooltip: t.clockSoundOnTooltip,
-          soundOffTooltip: t.clockSoundOffTooltip,
-        }}
-      />
+      {/* Prominent Suggested Best Move HUD Banner */}
+      <div className="px-3 sm:px-4 py-2.5 border-b border-emerald-400/35 bg-gradient-to-r from-emerald-950/55 via-[#091916]/60 to-[#0B121E]/65 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="w-8 h-8 rounded-lg bg-emerald-400/20 border border-emerald-400/50 flex items-center justify-center shrink-0">
+            <Sparkles className="w-4 h-4 text-emerald-300" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-[11px] sm:text-xs font-semibold text-emerald-200/90">
+              {t.bestMoveCardTitle}
+            </div>
+            {isAnalyzing && !analysis?.bestMove ? (
+              <div className="text-xs sm:text-sm font-mono font-bold text-cyan-200 animate-pulse">
+                {t.analyzingStockfish}
+              </div>
+            ) : analysis?.bestMove ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-base sm:text-xl font-mono font-black text-emerald-300 tracking-tight" dir="ltr">
+                  {analysis.bestMoveSan || analysis.bestMove}
+                </span>
+                <span
+                  className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/45 text-xs sm:text-sm font-mono font-bold text-emerald-100"
+                  dir="ltr"
+                >
+                  {analysis.bestMove.slice(0, 2)} → {analysis.bestMove.slice(2, 4)}
+                  {analysis.bestMove.length > 4 ? `=${analysis.bestMove[4].toUpperCase()}` : ''}
+                </span>
+                <span
+                  className="px-2 py-0.5 rounded bg-slate-900/75 border border-slate-600/70 text-[11px] sm:text-xs font-mono font-bold text-white"
+                  dir="ltr"
+                >
+                  {analysis.evaluationLabel}
+                </span>
+                {analysis.ponder && (
+                  <span className="text-[11px] sm:text-xs font-mono text-cyan-200/90" dir="ltr">
+                    {t.expectedReplyLabel} {analysis.ponder}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="text-xs sm:text-sm font-mono text-slate-300">—</div>
+            )}
+          </div>
+        </div>
+
+        {(() => {
+          const bestMoveUci = analysis?.bestMove;
+          if (!bestMoveUci || bestMoveUci.length < 4) return null;
+          return (
+            <button
+              type="button"
+              onClick={() => {
+                if (onApplyBestMove) {
+                  onApplyBestMove(bestMoveUci);
+                } else {
+                  const from = bestMoveUci.slice(0, 2);
+                  const to = bestMoveUci.slice(2, 4);
+                  const promo = bestMoveUci.length > 4 ? bestMoveUci[4] : undefined;
+                  onManualMove(from, to, promo);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 text-xs sm:text-sm font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors shadow-sm shrink-0 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>{t.applySuggestedMoveBtn}</span>
+            </button>
+          );
+        })()}
+      </div>
+
+      {/* Optional Dual Chess Clock (shown only when toggled on by the user) */}
+      {clockEnabled && (
+        <DualChessClock
+          whiteMs={chessClock.whiteMs}
+          blackMs={chessClock.blackMs}
+          activeTurn={turn}
+          isRunning={chessClock.isRunning}
+          orientation={orientation}
+          timedOutSide={chessClock.timedOutSide}
+          incrementSec={Math.round(chessClock.preset.incrementMs / 1000)}
+          soundEnabled={chessClock.soundEnabled}
+          onToggleSound={() => chessClock.setSoundEnabled((v) => !v)}
+          presetId={chessClock.presetId}
+          onSelectPreset={chessClock.selectPreset}
+          onToggleRunning={chessClock.toggleRunning}
+          onResetClock={() => chessClock.resetClock()}
+          compact
+          labels={{
+            clockSourceLabel: t.clockSourceSystemLabel,
+            whiteLabel: t.whiteName,
+            blackLabel: t.blackName,
+            lowTimeAlertLabel: t.clockLowTimeLabel,
+            timeOutLabel: t.clockTimeOutLabel,
+            startLabel: t.clockStartLabel,
+            pauseLabel: t.clockPauseLabel,
+            resetLabel: t.clockResetLabel,
+            soundOnTooltip: t.clockSoundOnTooltip,
+            soundOffTooltip: t.clockSoundOffTooltip,
+          }}
+        />
+      )}
 
       {/* Board + Evaluation Bar (LTR container so chess coordinates stay standard) */}
       <div className="p-2.5 sm:p-4 flex items-stretch justify-center gap-2 sm:gap-3" dir="ltr">

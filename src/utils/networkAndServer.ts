@@ -397,10 +397,62 @@ let cachedClientSession: {
   serverId: string;
 } | null = null;
 let inflightTokenPromise: Promise<string | null> | null = null;
+let serverClockOffsetMs = 0;
 
 export function invalidateClientTokenCache(): void {
   cachedClientSession = null;
   inflightTokenPromise = null;
+}
+
+export function getEstimatedServerTimestampMs(): number {
+  return Date.now() + serverClockOffsetMs;
+}
+
+function updateServerClockOffsetFromResponse(res: Response, bodyServerTime?: unknown): void {
+  if (typeof bodyServerTime === 'number' && Number.isFinite(bodyServerTime) && bodyServerTime > 1_000_000_000_000) {
+    serverClockOffsetMs = bodyServerTime - Date.now();
+    return;
+  }
+  const dateHeader = res.headers.get('date');
+  if (dateHeader) {
+    const parsedMs = Date.parse(dateHeader);
+    if (Number.isFinite(parsedMs) && parsedMs > 1_000_000_000_000) {
+      serverClockOffsetMs = parsedMs - Date.now();
+    }
+  }
+}
+
+export function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => globalThis.setTimeout(resolve, ms));
+}
+
+export async function fetchWithTimeout(
+  input: string,
+  init: RequestInit = {},
+  timeoutMs = 8000
+): Promise<Response> {
+  const controller = new AbortController();
+  const externalSignal = init.signal;
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = globalThis.setTimeout(() => controller.abort(new Error(`Request timeout after ${timeoutMs}ms`)), timeoutMs);
+  try {
+    return await fetch(input, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    globalThis.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 }
 
 export function getServerIdHeaders(externalServerId?: string): Record<string, string> {
@@ -448,45 +500,73 @@ export async function getAuthorizedClientHeaders(
 
   if (!inflightTokenPromise) {
     inflightTokenPromise = (async () => {
-      try {
-        const challenge = await createAttestedChallenge();
-        const res = await fetch(issueUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-ChessVision-Server-Id': serverId,
-          },
-          body: JSON.stringify({
-            subject: `client:${serverId}`,
-            scope: 'engine:verified',
-            ttlSeconds: 300,
-            nonce: challenge.nonce,
-            timestamp: challenge.timestamp,
-            clientPublicJwk: challenge.clientPublicJwk,
-            clientProofB64Url: challenge.clientProofB64Url,
-          }),
-        });
-        const parsed = await safeParseJsonBody<{ token?: string; expiresAt?: number }>(res);
-        if (parsed.ok && parsed.data?.token) {
-          const expiresAtMs =
-            typeof parsed.data.expiresAt === 'number'
-              ? parsed.data.expiresAt
-              : Date.now() + 270_000;
-          cachedClientSession = {
-            token: parsed.data.token,
-            expiresAtMs,
-            serverBase,
-            serverId,
-          };
-          return parsed.data.token;
+      const maxAttempts = 3;
+      let lastFailure = '';
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const challenge = await createAttestedChallenge(getEstimatedServerTimestampMs());
+          const res = await fetchWithTimeout(
+            issueUrl,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-ChessVision-Server-Id': serverId,
+              },
+              body: JSON.stringify({
+                subject: `client:${serverId}`,
+                scope: 'engine:verified',
+                ttlSeconds: 300,
+                nonce: challenge.nonce,
+                timestamp: challenge.timestamp,
+                clientPublicJwk: challenge.clientPublicJwk,
+                clientProofB64Url: challenge.clientProofB64Url,
+              }),
+            },
+            7000
+          );
+          updateServerClockOffsetFromResponse(res);
+          const parsed = await safeParseJsonBody<{
+            token?: string;
+            expiresAt?: number;
+            error?: string;
+          }>(res);
+          if (parsed.ok && parsed.data?.token) {
+            const expiresAtMs =
+              typeof parsed.data.expiresAt === 'number'
+                ? parsed.data.expiresAt
+                : Date.now() + 270_000;
+            cachedClientSession = {
+              token: parsed.data.token,
+              expiresAtMs,
+              serverBase,
+              serverId,
+            };
+            return parsed.data.token;
+          }
+          lastFailure = `HTTP ${res.status}: ${parsed.error || 'Token issuance failed'}`;
+          // Only retry on clock-skew 400 (now updated from Date header), 429, or 5xx
+          const retryableStatus =
+            res.status === 400 || res.status === 429 || res.status >= 500;
+          if (!retryableStatus || attempt === maxAttempts) {
+            console.warn(`[VaultToken] Failed to issue client token (${issueUrl}): ${lastFailure}`);
+            return null;
+          }
+        } catch (err) {
+          lastFailure = err instanceof Error ? err.message : String(err);
+          console.warn(
+            `[VaultToken] Attempt ${attempt}/${maxAttempts} failed (${issueUrl}): ${lastFailure}`
+          );
+          if (attempt === maxAttempts) {
+            return null;
+          }
         }
-        return null;
-      } catch {
-        return null;
-      } finally {
-        inflightTokenPromise = null;
+        await delayMs(attempt * 350);
       }
-    })();
+      return null;
+    })().finally(() => {
+      inflightTokenPromise = null;
+    });
   }
 
   const token = await inflightTokenPromise;
@@ -497,6 +577,43 @@ export async function getAuthorizedClientHeaders(
     };
   }
   return baseHeaders;
+}
+
+export async function prewarmAuthorizedBackendSession(
+  externalServerUrl?: string,
+  externalServerId?: string
+): Promise<{ configured: boolean; authorized: boolean; serverReachable: boolean }> {
+  const routes = getConfiguredApiRoutes();
+  const healthUrl = buildApiUrl(routes.engineHealth, externalServerUrl);
+  if (!healthUrl) {
+    return { configured: false, authorized: false, serverReachable: false };
+  }
+  let serverReachable = false;
+  try {
+    const res = await fetchWithTimeout(
+      healthUrl,
+      {
+        method: 'GET',
+        cache: 'no-store',
+        headers: getServerIdHeaders(externalServerId),
+      },
+      5500
+    );
+    const parsed = await safeParseJsonBody<{ ok?: boolean; serverTime?: number }>(res);
+    updateServerClockOffsetFromResponse(res, parsed.data?.serverTime);
+    serverReachable = res.ok && parsed.ok && parsed.data?.ok === true;
+  } catch (err) {
+    console.warn(
+      '[ServerPrewarm] Health prewarm check failed:',
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+  const headers = await getAuthorizedClientHeaders(externalServerUrl, externalServerId);
+  return {
+    configured: true,
+    authorized: Boolean(headers.Authorization),
+    serverReachable,
+  };
 }
 
 export async function issueScopedRelayToken(
@@ -650,7 +767,7 @@ export async function safeParseJsonBody<T>(
 
 export async function checkRemoteServerHealth(
   externalServerUrl?: string,
-  timeoutMs = 3500,
+  timeoutMs = 5000,
   externalServerId?: string
 ): Promise<{ reachable: boolean; status: RemoteServerStatus; engine?: string; serverId?: string }> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -662,38 +779,57 @@ export async function checkRemoteServerHealth(
     return { reachable: false, status: 'unconfigured' };
   }
 
-  const controller = new AbortController();
-  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const res = await fetch(healthUrl, {
-      method: 'GET',
-      cache: 'no-store',
-      headers: getServerIdHeaders(externalServerId),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetchWithTimeout(
+        healthUrl,
+        {
+          method: 'GET',
+          cache: 'no-store',
+          headers: getServerIdHeaders(externalServerId),
+        },
+        timeoutMs
+      );
+      if (!res.ok) {
+        if (attempt === 2 || (res.status >= 400 && res.status < 500)) {
+          console.warn(`[RemoteHealth] Health endpoint returned HTTP ${res.status} (${healthUrl})`);
+          return { reachable: false, status: 'unreachable' };
+        }
+        await delayMs(350);
+        continue;
+      }
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        return { reachable: false, status: 'unreachable' };
+      }
+      const parsed = await safeParseJsonBody<{
+        ok?: unknown;
+        engine?: unknown;
+        serverId?: unknown;
+        serverTime?: unknown;
+      }>(res);
+      updateServerClockOffsetFromResponse(res, parsed.data?.serverTime);
+      if (parsed.ok && parsed.data && parsed.data.ok === true) {
+        return {
+          reachable: true,
+          status: 'connected',
+          engine: typeof parsed.data.engine === 'string' ? parsed.data.engine : undefined,
+          serverId: typeof parsed.data.serverId === 'string' ? parsed.data.serverId : undefined,
+        };
+      }
       return { reachable: false, status: 'unreachable' };
+    } catch (err) {
+      if (attempt === 2) {
+        console.warn(
+          `[RemoteHealth] Health check failed (${healthUrl}):`,
+          err instanceof Error ? err.message : String(err)
+        );
+        return { reachable: false, status: 'unreachable' };
+      }
+      await delayMs(350);
     }
-    const contentType = res.headers.get('content-type') ?? '';
-    if (!contentType.includes('application/json')) {
-      return { reachable: false, status: 'unreachable' };
-    }
-    const parsed = await safeParseJsonBody<{ ok?: unknown; engine?: unknown; serverId?: unknown }>(res);
-    if (parsed.ok && parsed.data && parsed.data.ok === true) {
-      return {
-        reachable: true,
-        status: 'connected',
-        engine: typeof parsed.data.engine === 'string' ? parsed.data.engine : undefined,
-        serverId: typeof parsed.data.serverId === 'string' ? parsed.data.serverId : undefined,
-      };
-    }
-    return { reachable: false, status: 'unreachable' };
-  } catch {
-    return { reachable: false, status: 'unreachable' };
-  } finally {
-    globalThis.clearTimeout(timer);
   }
+  return { reachable: false, status: 'unreachable' };
 }
 
 export function useOnlineStatus(): boolean {
@@ -839,30 +975,55 @@ export async function fetchServerCloudNodes(
 }
 
 export async function probeFirebaseHttps(
-  timeoutMs = 4500
-): Promise<{ reachable: boolean; latencyMs: number | null }> {
+  timeoutMs = 6000,
+  maxAttempts = 2
+): Promise<{ reachable: boolean; latencyMs: number | null; errorReason?: string }> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { reachable: false, latencyMs: null };
+    return { reachable: false, latencyMs: null, errorReason: 'navigator-offline' };
   }
-  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
-  try {
-    const ok = await Promise.race<boolean>([
-      testFirestoreConnection().catch(() => false),
-      new Promise<boolean>((resolve) => {
-        timer = globalThis.setTimeout(() => resolve(false), timeoutMs);
-      }),
-    ]);
-    const endedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    return {
-      reachable: ok,
-      latencyMs: ok ? Math.max(1, Math.round(endedAt - startedAt)) : null,
-    };
-  } catch {
-    return { reachable: false, latencyMs: null };
-  } finally {
-    if (timer !== null) globalThis.clearTimeout(timer);
+
+  let lastReason = '';
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
+    let timedOut = false;
+    try {
+      const ok = await Promise.race<boolean>([
+        testFirestoreConnection().catch((err) => {
+          lastReason = err instanceof Error ? err.message : String(err);
+          return false;
+        }),
+        new Promise<boolean>((resolve) => {
+          timer = globalThis.setTimeout(() => {
+            timedOut = true;
+            lastReason = `timeout-${timeoutMs}ms`;
+            resolve(false);
+          }, timeoutMs);
+        }),
+      ]);
+      const endedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (ok) {
+        return {
+          reachable: true,
+          latencyMs: Math.max(1, Math.round(endedAt - startedAt)),
+        };
+      }
+      if (!timedOut && !lastReason) {
+        lastReason = 'firestore-unreachable';
+      }
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : String(err);
+    } finally {
+      if (timer !== null) globalThis.clearTimeout(timer);
+    }
+
+    if (attempt < maxAttempts) {
+      await delayMs(400 * attempt);
+    }
   }
+
+  console.warn('[FirebaseProbe] Firestore HTTPS probe failed after retries:', lastReason);
+  return { reachable: false, latencyMs: null, errorReason: lastReason };
 }
 
 async function probeHttpsEndpointReachability(

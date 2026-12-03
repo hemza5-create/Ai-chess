@@ -103,6 +103,14 @@ export interface TranslationDictionary {
   calibrateBaselineTooltip: string;
   resetRoiBtn: string;
   resetRoiTooltip: string;
+  expandFullRoiBtn: string;
+  expandFullRoiTooltip: string;
+  widenFrameBtn: string;
+  widenFrameRestoreBtn: string;
+  captureImageBtn: string;
+  analyzeImageBtn: string;
+  analyzingImageBtn: string;
+  capturedReadyBadge: string;
   roiGuideBefore: string;
   roiGuideAfter: string;
   retryBtn: string;
@@ -113,6 +121,7 @@ export interface TranslationDictionary {
   waitingForFrame: string;
   activeDetection: string;
   pausedLabel: string;
+  manualModeStatus: string;
   capturePreviewBestMoveBtn: string;
   capturingPreviewBestMoveBtn: string;
   autoPlacePiecesBtn: string;
@@ -177,6 +186,13 @@ export interface TranslationDictionary {
   clockResetLabel: string;
   clockSoundOnTooltip: string;
   clockSoundOffTooltip: string;
+  timerBtn: string;
+  timerTooltip: string;
+  bestMoveCardTitle: string;
+  applySuggestedMoveBtn: string;
+  expectedReplyLabel: string;
+  localVisualMatchedSummary: (confidence: number, turnName: string, detectedSan: string | null) => string;
+  hybridVisualMatchedSummary: (confidence: number, turnName: string, detectedSan: string | null) => string;
 
   // AnalysisAndVoicePanel
   engineTitle: string;
@@ -514,6 +530,14 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationDictionary> = {
     calibrateBaselineTooltip: 'حفظ الإطار الحالي كمرجع لرصد النقلات القادمة',
     resetRoiBtn: 'ضبط ROI',
     resetRoiTooltip: 'إعادة ضبط زوايا الرقعة الأربع',
+    expandFullRoiBtn: 'تغطية كامل الرقعة',
+    expandFullRoiTooltip: 'توسيع نقاط المعايرة الأربع لتغطية كامل مساحة الرقعة في الإطار',
+    widenFrameBtn: 'توسيع الإطار',
+    widenFrameRestoreBtn: 'تصغير الإطار',
+    captureImageBtn: 'التقاط الصورة',
+    analyzeImageBtn: 'تحليل الصورة',
+    analyzingImageBtn: 'جاري التحليل...',
+    capturedReadyBadge: 'تم التقاط الصورة للمعالجة الفورية',
     roiGuideBefore: 'اسحب النقاط السماوية الأربع على حدود مربعات الرقعة الـ 8×8، وإذا كانت المباراة جارية بالفعل اضغط',
     roiGuideAfter: 'لقراءة القطع ومزامنة أفضل نقلة فوراً.',
     retryBtn: 'إعادة المحاولة',
@@ -524,6 +548,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationDictionary> = {
     waitingForFrame: 'بانتظار الإطار',
     activeDetection: 'رصد نشط',
     pausedLabel: 'متوقف',
+    manualModeStatus: 'التقاط وتحليل يدوي فقط',
     capturePreviewBestMoveBtn: 'التقاط صورة للمعاينة واستخراج أفضل نقلة',
     capturingPreviewBestMoveBtn: 'جاري التقاط المصفوفة واستخراج أفضل نقلة...',
     autoPlacePiecesBtn: 'تعيين القطع تلقائياً',
@@ -593,6 +618,19 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationDictionary> = {
     clockResetLabel: 'تصفير',
     clockSoundOnTooltip: 'كتم تنبيهات انتهاء الوقت',
     clockSoundOffTooltip: 'تفعيل تنبيهات انتهاء الوقت',
+    timerBtn: 'المؤقت',
+    timerTooltip: 'إظهار أو إخفاء مؤقت المباراة الاختياري',
+    bestMoveCardTitle: 'أفضل نقلة مقترحة',
+    applySuggestedMoveBtn: 'تطبيق النقلة',
+    expectedReplyLabel: 'الرد المتوقع:',
+    localVisualMatchedSummary: (confidence, turnName, detectedSan) =>
+      detectedSan
+        ? `مطابقة بصرية دقيقة (${confidence}%) · نقلة ${detectedSan} · الدور: ${turnName}`
+        : `مطابقة بصرية دقيقة للرقعة (${confidence}%) · الدور: ${turnName}`,
+    hybridVisualMatchedSummary: (confidence, turnName, detectedSan) =>
+      detectedSan
+        ? `مطابقة هجينة (${confidence}%) · نقلة ${detectedSan} · الدور: ${turnName}`
+        : `مطابقة هجينة مؤكدة (${confidence}%) · الدور: ${turnName}`,
 
     engineTitle: 'محرك Stockfish 19 UCI',
     depthShort: 'Depth',
@@ -998,6 +1036,14 @@ def analyze_and_explain(uci_move):
     calibrateBaselineTooltip: 'Save the current frame as baseline for detecting upcoming moves',
     resetRoiBtn: 'Reset ROI',
     resetRoiTooltip: 'Reset the four board corner handles',
+    expandFullRoiBtn: 'Full Board ROI',
+    expandFullRoiTooltip: 'Expand all four calibration corners to cover the full board frame',
+    widenFrameBtn: 'Widen Frame',
+    widenFrameRestoreBtn: 'Standard Frame',
+    captureImageBtn: 'Capture Image',
+    analyzeImageBtn: 'Analyze Image',
+    analyzingImageBtn: 'Analyzing...',
+    capturedReadyBadge: 'Image captured & ready to analyze',
     roiGuideBefore:
       'Drag the four cyan handles onto the corners of the 8×8 board. If a game is already in progress, press',
     roiGuideAfter: 'to scan pieces and compute the best move immediately.',
@@ -1009,6 +1055,7 @@ def analyze_and_explain(uci_move):
     waitingForFrame: 'Waiting for frame',
     activeDetection: 'Active detection',
     pausedLabel: 'Paused',
+    manualModeStatus: 'Manual Capture & Analysis',
     capturePreviewBestMoveBtn: 'Capture Preview & Extract Best Move',
     capturingPreviewBestMoveBtn: 'Capturing matrix & computing best move...',
     autoPlacePiecesBtn: 'Auto-Place Pieces',
@@ -1078,6 +1125,19 @@ def analyze_and_explain(uci_move):
     clockResetLabel: 'Reset',
     clockSoundOnTooltip: 'Mute low-time alerts',
     clockSoundOffTooltip: 'Enable low-time alerts',
+    timerBtn: 'Timer',
+    timerTooltip: 'Show or hide optional match timer',
+    bestMoveCardTitle: 'Suggested Best Move',
+    applySuggestedMoveBtn: 'Play Move',
+    expectedReplyLabel: 'Expected reply:',
+    localVisualMatchedSummary: (confidence, turnName, detectedSan) =>
+      detectedSan
+        ? `Local visual match (${confidence}%) · Move ${detectedSan} · Turn: ${turnName}`
+        : `Local visual board synced (${confidence}%) · Turn: ${turnName}`,
+    hybridVisualMatchedSummary: (confidence, turnName, detectedSan) =>
+      detectedSan
+        ? `Hybrid visual match (${confidence}%) · Move ${detectedSan} · Turn: ${turnName}`
+        : `Hybrid visual sync (${confidence}%) · Turn: ${turnName}`,
 
     engineTitle: 'Stockfish 19 UCI Engine',
     depthShort: 'Depth',
@@ -1485,6 +1545,14 @@ def analyze_and_explain(uci_move):
     calibrateBaselineTooltip: 'Сохранить текущий кадр как эталон для отслеживания ходов',
     resetRoiBtn: 'Сброс ROI',
     resetRoiTooltip: 'Сбросить четыре угла области доски',
+    expandFullRoiBtn: 'Вся доска',
+    expandFullRoiTooltip: 'Расширить четыре угла калибровки на всю область доски в кадре',
+    widenFrameBtn: 'Расширить рамку',
+    widenFrameRestoreBtn: 'Обычный вид',
+    captureImageBtn: 'Снять кадр',
+    analyzeImageBtn: 'Анализировать',
+    analyzingImageBtn: 'Анализ...',
+    capturedReadyBadge: 'Кадр снят и готов к анализу',
     roiGuideBefore:
       'Перетащите четыре голубые точки на углы доски 8×8. Если партия уже идёт, нажмите',
     roiGuideAfter: 'для мгновенного распознавания фигур и расчёта лучшего хода.',
@@ -1496,6 +1564,7 @@ def analyze_and_explain(uci_move):
     waitingForFrame: 'Ожидание кадра',
     activeDetection: 'Идёт распознавание',
     pausedLabel: 'Пауза',
+    manualModeStatus: 'Ручной захват и анализ',
     capturePreviewBestMoveBtn: 'Сделать снимок и найти лучший ход',
     capturingPreviewBestMoveBtn: 'Считывание матрицы и поиск лучшего хода...',
     autoPlacePiecesBtn: 'Авто-расстановка',
@@ -1565,6 +1634,19 @@ def analyze_and_explain(uci_move):
     clockResetLabel: 'Сброс',
     clockSoundOnTooltip: 'Отключить звуковые оповещения',
     clockSoundOffTooltip: 'Включить звуковые оповещения',
+    timerBtn: 'Таймер',
+    timerTooltip: 'Показать или скрыть необязательный таймер матча',
+    bestMoveCardTitle: 'Рекомендуемый лучший ход',
+    applySuggestedMoveBtn: 'Сделать ход',
+    expectedReplyLabel: 'Ожидаемый ответ:',
+    localVisualMatchedSummary: (confidence, turnName, detectedSan) =>
+      detectedSan
+        ? `Точное визуальное совпадение (${confidence}%) · Ход ${detectedSan} · Очередь: ${turnName}`
+        : `Доска синхронизирована локально (${confidence}%) · Очередь: ${turnName}`,
+    hybridVisualMatchedSummary: (confidence, turnName, detectedSan) =>
+      detectedSan
+        ? `Гибридное распознавание (${confidence}%) · Ход ${detectedSan} · Очередь: ${turnName}`
+        : `Гибридная синхронизация (${confidence}%) · Очередь: ${turnName}`,
 
     engineTitle: 'Движок Stockfish 19 UCI',
     depthShort: 'Depth',
@@ -1971,6 +2053,14 @@ def analyze_and_explain(uci_move):
     calibrateBaselineTooltip: '保存当前帧作为后续检测走法的基准',
     resetRoiBtn: '重置 ROI',
     resetRoiTooltip: '重置棋盘四个角点',
+    expandFullRoiBtn: '覆盖全棋盘',
+    expandFullRoiTooltip: '将四个校准角点扩展至覆盖画面中的整个棋盘区域',
+    widenFrameBtn: '扩展检测框',
+    widenFrameRestoreBtn: '恢复尺寸',
+    captureImageBtn: '截取画面',
+    analyzeImageBtn: '分析图像',
+    analyzingImageBtn: '分析中...',
+    capturedReadyBadge: '画面已截取，可立即分析',
     roiGuideBefore: '将四个青色控制点拖到 8×8 棋盘四角。若对局已在进行中，请点击',
     roiGuideAfter: '立即识别棋子并计算最佳着法。',
     retryBtn: '重试',
@@ -1981,6 +2071,7 @@ def analyze_and_explain(uci_move):
     waitingForFrame: '等待画面帧',
     activeDetection: '实时识别中',
     pausedLabel: '已暂停',
+    manualModeStatus: '仅手动截图与分析',
     capturePreviewBestMoveBtn: '抓拍预览并提取最佳着法',
     capturingPreviewBestMoveBtn: '正在抓取矩阵并计算最佳着法...',
     autoPlacePiecesBtn: '自动放置棋子',
@@ -2049,6 +2140,19 @@ def analyze_and_explain(uci_move):
     clockResetLabel: '重置',
     clockSoundOnTooltip: '静音低时间提醒',
     clockSoundOffTooltip: '开启低时间提醒',
+    timerBtn: '计时器',
+    timerTooltip: '显示或隐藏可选对局计时器',
+    bestMoveCardTitle: '推荐最佳着法',
+    applySuggestedMoveBtn: '走这一步',
+    expectedReplyLabel: '预计应对:',
+    localVisualMatchedSummary: (confidence, turnName, detectedSan) =>
+      detectedSan
+        ? `本地视觉精确匹配 (${confidence}%) · 着法 ${detectedSan} · 轮到 ${turnName}`
+        : `本地视觉棋盘同步 (${confidence}%) · 轮到 ${turnName}`,
+    hybridVisualMatchedSummary: (confidence, turnName, detectedSan) =>
+      detectedSan
+        ? `混合视觉匹配 (${confidence}%) · 着法 ${detectedSan} · 轮到 ${turnName}`
+        : `混合视觉已校准 (${confidence}%) · 轮到 ${turnName}`,
 
     engineTitle: 'Stockfish 19 UCI 引擎',
     depthShort: 'Depth',
@@ -2445,6 +2549,14 @@ def analyze_and_explain(uci_move):
     calibrateBaselineTooltip: 'Enregistrer l’image actuelle comme référence pour les coups suivants',
     resetRoiBtn: 'Réinit. ROI',
     resetRoiTooltip: 'Réinitialiser les quatre coins de l’échiquier',
+    expandFullRoiBtn: 'Tout l’échiquier',
+    expandFullRoiTooltip: 'Étendre les quatre repères de calibration sur tout l’échiquier',
+    widenFrameBtn: 'Élargir le cadre',
+    widenFrameRestoreBtn: 'Vue standard',
+    captureImageBtn: 'Capturer l’image',
+    analyzeImageBtn: 'Analyser l’image',
+    analyzingImageBtn: 'Analyse...',
+    capturedReadyBadge: 'Image capturée et prête à analyser',
     roiGuideBefore:
       'Glissez les quatre points cyan sur les coins de l’échiquier 8×8. Si une partie est en cours, cliquez sur',
     roiGuideAfter: 'pour lire les pièces et obtenir le meilleur coup immédiatement.',
@@ -2456,6 +2568,7 @@ def analyze_and_explain(uci_move):
     waitingForFrame: 'En attente d’image',
     activeDetection: 'Détection active',
     pausedLabel: 'En pause',
+    manualModeStatus: 'Capture et analyse manuelles',
     capturePreviewBestMoveBtn: 'Capturer pour aperçu et trouver le meilleur coup',
     capturingPreviewBestMoveBtn: 'Capture de la matrice et calcul du meilleur coup...',
     autoPlacePiecesBtn: 'Placement auto',
@@ -2525,6 +2638,19 @@ def analyze_and_explain(uci_move):
     clockResetLabel: 'Réinit.',
     clockSoundOnTooltip: 'Couper les alertes de temps',
     clockSoundOffTooltip: 'Activer les alertes de temps',
+    timerBtn: 'Chrono',
+    timerTooltip: 'Afficher ou masquer le chronomètre optionnel',
+    bestMoveCardTitle: 'Meilleur coup suggéré',
+    applySuggestedMoveBtn: 'Jouer le coup',
+    expectedReplyLabel: 'Réponse attendue :',
+    localVisualMatchedSummary: (confidence, turnName, detectedSan) =>
+      detectedSan
+        ? `Correspondance visuelle (${confidence}%) · Coup ${detectedSan} · Trait : ${turnName}`
+        : `Échiquier synchronisé localement (${confidence}%) · Trait : ${turnName}`,
+    hybridVisualMatchedSummary: (confidence, turnName, detectedSan) =>
+      detectedSan
+        ? `Synchronisation hybride (${confidence}%) · Coup ${detectedSan} · Trait : ${turnName}`
+        : `Synchronisation hybride (${confidence}%) · Trait : ${turnName}`,
 
     engineTitle: 'Moteur Stockfish 19 UCI',
     depthShort: 'Depth',

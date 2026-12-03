@@ -8,14 +8,33 @@ import './index.css';
 
 if (isCapacitorNativeRuntime()) {
   if ('serviceWorker' in navigator && typeof navigator.serviceWorker?.getRegistrations === 'function') {
-    void navigator.serviceWorker.getRegistrations().then((regs) => {
-      for (const reg of regs) {
-        void reg.unregister();
-      }
-    });
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => {
+        for (const reg of regs) {
+          void reg.unregister().catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
   }
 } else {
-  registerSW({ immediate: true });
+  const isEmbeddedIframe = (() => {
+    try {
+      return typeof window !== 'undefined' && window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
+  if (!(import.meta.env.DEV && isEmbeddedIframe)) {
+    try {
+      registerSW({
+        immediate: true,
+        onRegisterError: () => undefined,
+      });
+    } catch {
+      // Ignore restricted service worker registration environments
+    }
+  }
 }
 
 createRoot(document.getElementById('root')!).render(

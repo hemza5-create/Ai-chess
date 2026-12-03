@@ -231,7 +231,7 @@ export function FloatingBroadcastControl({
   const copy = BROADCAST_COPY[language] ?? BROADCAST_COPY.en;
 
   const [panelOpen, setPanelOpen] = useState<boolean>(false);
-  const [resolution, setResolution] = useState<VideoResolutionId>('720p');
+  const [resolution, setResolution] = useState<VideoResolutionId>('1080p');
   const [captureSource, setCaptureSource] = useState<BroadcastCaptureSource>('canvas');
   const [customRelayUrl, setCustomRelayUrl] = useState<string>(
     () => (import.meta.env?.VITE_RTMP_RELAY_URL as string | undefined) ?? ''

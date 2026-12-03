@@ -76,11 +76,11 @@ export async function getAppCheckHeaderToken(): Promise<string | null> {
   }
 }
 
-export async function getFirebaseIdToken(): Promise<string | null> {
+export async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
   const current = auth.currentUser;
   if (!current) return null;
   try {
-    return await current.getIdToken(false);
+    return await current.getIdToken(forceRefresh);
   } catch {
     return null;
   }
@@ -88,12 +88,23 @@ export async function getFirebaseIdToken(): Promise<string | null> {
 
 function createResilientFirestore(): Firestore {
   try {
+    const canUseIndexedDb =
+      typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined';
+    if (canUseIndexedDb) {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+          experimentalAutoDetectLongPolling: true,
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    }
     return initializeFirestore(
       app,
       {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
         experimentalAutoDetectLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId

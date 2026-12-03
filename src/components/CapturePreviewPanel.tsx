@@ -1,29 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Camera,
   Loader2,
-  ShieldCheck,
   X,
   CheckCircle2,
   Link2,
-  Radio,
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import type { BoardOrientation, CapturedBoardPreview } from '../types/chess.ts';
 
 interface CapturePreviewPanelProps {
-  isScanningFen: boolean;
   scanError: string | null;
-  onScanBoardFen: () => void;
-  autoScanPieces: boolean;
-  onToggleAutoScanPieces: () => void;
   visionApiUrl: string;
   resolvedVisionEndpoint: string | null;
   onSaveVisionApiUrl: (url: string) => void;
   orientation: BoardOrientation;
   onChangeOrientation: (orientation: BoardOrientation) => void;
-  opponentMoveOnly: boolean;
-  onToggleOpponentMoveOnly: () => void;
   capturedPreview: CapturedBoardPreview | null;
   isAnalyzingBestMove: boolean;
   onClearCapturedPreview: () => void;
@@ -31,18 +22,12 @@ interface CapturePreviewPanelProps {
 }
 
 export const CapturePreviewPanel: React.FC<CapturePreviewPanelProps> = ({
-  isScanningFen,
   scanError,
-  onScanBoardFen,
-  autoScanPieces,
-  onToggleAutoScanPieces,
   visionApiUrl,
   resolvedVisionEndpoint,
   onSaveVisionApiUrl,
   orientation,
   onChangeOrientation,
-  opponentMoveOnly,
-  onToggleOpponentMoveOnly,
   capturedPreview,
   isAnalyzingBestMove,
   onClearCapturedPreview,
@@ -67,54 +52,6 @@ export const CapturePreviewPanel: React.FC<CapturePreviewPanelProps> = ({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
-        <button
-          type="button"
-          onClick={onScanBoardFen}
-          disabled={isScanningFen}
-          className="flex-1 min-w-[165px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 py-2 sm:px-4 sm:py-3 text-xs sm:text-base font-bold text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-colors shadow-sm"
-        >
-          {isScanningFen ? (
-            <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin shrink-0" />
-          ) : (
-            <Camera className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-          )}
-          <span>
-            {isScanningFen
-              ? t.capturingPreviewBestMoveBtn
-              : t.capturePreviewBestMoveBtn}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleAutoScanPieces}
-          title={t.autoPlacePiecesTooltip}
-          className={`inline-flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2.5 text-[11px] sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-            autoScanPieces
-              ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
-              : 'border-slate-400/50 bg-slate-900/35 text-white hover:bg-slate-800/65'
-          }`}
-        >
-          <Radio className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${autoScanPieces ? 'animate-pulse text-cyan-300' : ''}`} />
-          <span>{t.autoPlacePiecesBtn}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleOpponentMoveOnly}
-          title={t.opponentMoveOnlyTooltip}
-          className={`inline-flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2.5 text-[11px] sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-            opponentMoveOnly
-              ? 'border-emerald-400/65 bg-emerald-500/20 text-emerald-200'
-              : 'border-slate-400/50 bg-slate-900/35 text-white hover:bg-slate-800/65'
-          }`}
-        >
-          <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          <span>{t.opponentMoveOnlyBtn}</span>
-        </button>
-      </div>
-
       {/* External Vision API Endpoint Bar */}
       <div className="rounded-lg border border-slate-400/40 bg-[#070B12]/30 px-2.5 py-1.5 sm:px-3 sm:py-2 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] sm:text-xs">
@@ -127,11 +64,6 @@ export const CapturePreviewPanel: React.FC<CapturePreviewPanelProps> = ({
             >
               {resolvedVisionEndpoint ?? '—'}
             </code>
-            {autoScanPieces && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 font-semibold shrink-0">
-                {t.autoPlaceActiveStatus}
-              </span>
-            )}
           </div>
 
           <button

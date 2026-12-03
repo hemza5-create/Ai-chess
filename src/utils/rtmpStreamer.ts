@@ -13,7 +13,7 @@ import {
   type StreamRelayCapabilities,
   type VideoResolutionId,
 } from '../types/broadcast.ts';
-import type { BoardOrientation } from '../types/chess.ts';
+import type { BoardOrientation, CaptureSource, VisionViewMode } from '../types/chess.ts';
 import {
   API_ROUTES,
   buildApiUrl,
@@ -31,6 +31,9 @@ export interface LiveBroadcastSceneSnapshot {
   bestMoveLabel?: string | null;
   evalLabel?: string | null;
   activeTab: string;
+  source?: CaptureSource;
+  viewMode?: VisionViewMode;
+  isStreaming?: boolean;
   videoEl: HTMLVideoElement | null;
   processedCanvas: HTMLCanvasElement | null;
   virtualCanvas: HTMLCanvasElement | null;
@@ -64,9 +67,9 @@ export async function fetchStreamRelayCapabilities(
 function selectSupportedRecorderMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return '';
   const candidates = [
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=h264,opus',
     'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=h264,opus',
+    'video/webm;codecs=vp8,opus',
     'video/webm',
   ];
   for (const mime of candidates) {
@@ -414,7 +417,7 @@ export class MultiRtmpRelaySession {
     canvas.height = preset.height;
     this.compositeCanvas = canvas;
 
-    const scratchSize = Math.min(preset.height - 80, 920);
+    const scratchSize = Math.min(preset.height - 64, 1024);
     const boardScratch = document.createElement('canvas');
     boardScratch.width = scratchSize;
     boardScratch.height = scratchSize;
@@ -423,6 +426,8 @@ export class MultiRtmpRelaySession {
     const renderFrame = () => {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       const w = canvas.width;
       const h = canvas.height;
 
@@ -447,10 +452,10 @@ export class MultiRtmpRelaySession {
       }
 
       const snap = sceneRef.current;
-      const topBarH = Math.round(h * 0.085);
-      const sidePanelW = Math.round(w * 0.31);
-      const boardBoxW = w - sidePanelW - 48;
-      const boardBoxH = h - topBarH - 40;
+      const topBarH = Math.round(h * 0.08);
+      const sidePanelW = Math.round(w * 0.27);
+      const boardBoxW = w - sidePanelW - 40;
+      const boardBoxH = h - topBarH - 32;
       const boardDrawSize = Math.min(boardBoxW, boardBoxH);
       const boardX = Math.round((w - sidePanelW - boardDrawSize) / 2);
       const boardY = topBarH + Math.round((boardBoxH - boardDrawSize) / 2);
@@ -478,9 +483,15 @@ export class MultiRtmpRelaySession {
         Math.round(topBarH / 2)
       );
 
-      // Draw active camera / processed vision canvas if streaming, else crisp virtual board
+      // Draw active processed/camera/virtual canvas cleanly based on current viewMode & source
       let drewSource = false;
-      if (snap.processedCanvas && snap.processedCanvas.width > 0 && snap.activeTab === 'analyzer') {
+      const useProcessedLayer =
+        snap.activeTab === 'analyzer' &&
+        Boolean(snap.viewMode && snap.viewMode !== 'original') &&
+        snap.processedCanvas &&
+        snap.processedCanvas.width > 0;
+
+      if (useProcessedLayer && snap.processedCanvas) {
         const vw = snap.processedCanvas.width;
         const vh = snap.processedCanvas.height;
         const scale = Math.min(boardBoxW / vw, boardBoxH / vh);
@@ -494,7 +505,13 @@ export class MultiRtmpRelaySession {
           dh
         );
         drewSource = true;
-      } else if (snap.videoEl && snap.videoEl.readyState >= 2 && snap.videoEl.videoWidth > 0) {
+      } else if (
+        snap.activeTab === 'analyzer' &&
+        snap.source !== 'virtual' &&
+        snap.videoEl &&
+        snap.videoEl.readyState >= 2 &&
+        snap.videoEl.videoWidth > 0
+      ) {
         const vw = snap.videoEl.videoWidth;
         const vh = snap.videoEl.videoHeight;
         const scale = Math.min(boardBoxW / vw, boardBoxH / vh);
@@ -502,6 +519,26 @@ export class MultiRtmpRelaySession {
         const dh = Math.round(vh * scale);
         ctx.drawImage(
           snap.videoEl,
+          Math.round((w - sidePanelW - dw) / 2),
+          topBarH + Math.round((boardBoxH - dh) / 2),
+          dw,
+          dh
+        );
+        drewSource = true;
+      } else if (
+        snap.activeTab === 'analyzer' &&
+        snap.source === 'virtual' &&
+        snap.isStreaming &&
+        snap.virtualCanvas &&
+        snap.virtualCanvas.width > 0
+      ) {
+        const vw = snap.virtualCanvas.width;
+        const vh = snap.virtualCanvas.height;
+        const scale = Math.min(boardBoxW / vw, boardBoxH / vh);
+        const dw = Math.round(vw * scale);
+        const dh = Math.round(vh * scale);
+        ctx.drawImage(
+          snap.virtualCanvas,
           Math.round((w - sidePanelW - dw) / 2),
           topBarH + Math.round((boardBoxH - dh) / 2),
           dw,
@@ -564,6 +601,15 @@ export class MultiRtmpRelaySession {
 
     const canvasStream = canvas.captureStream(preset.fps);
     const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+    for (const vt of tracks) {
+      if ('contentHint' in vt) {
+        try {
+          vt.contentHint = 'detail';
+        } catch {
+          // ignore read-only contentHint
+        }
+      }
+    }
 
     if (screenAudioTracks.length > 0) {
       tracks.push(screenAudioTracks[0]);
@@ -609,7 +655,7 @@ export class MultiRtmpRelaySession {
       });
     };
 
-    recorder.start(350);
+    recorder.start(250);
 
     this.statsTimer = globalThis.setInterval(() => {
       if (this.stopped) return;

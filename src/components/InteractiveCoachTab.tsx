@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
+  BookOpen,
   CheckCircle2,
   ChevronRight,
   FlipVertical2,
   Lightbulb,
+  Maximize2,
+  Minimize2,
   Navigation,
   Play,
   RotateCcw,
@@ -18,10 +21,11 @@ import { PlayVsStockfishPanel } from './PlayVsStockfishPanel.tsx';
 import { ChessOpeningsPanel } from './ChessOpeningsPanel.tsx';
 import { localStockfishEngine } from '../engine/localStockfishEngine.ts';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
+import { buildDetailedBoardPositionSummary } from '../utils/openingCoachExplainer.ts';
 import { playMoveTapSound, unlockAudioContext } from '../utils/soundEffects.ts';
 import type { BoardOrientation, StockfishAnalysisResult } from '../types/chess.ts';
 
-type CoachMode = 'tactics' | 'playAi';
+type CoachMode = 'tactics' | 'playAi' | 'openings';
 type TacticFilter = 'all' | CoachTacticId;
 type DrillOutcome = 'ready' | 'correct' | 'wrong' | 'coachSolved';
 
@@ -66,7 +70,19 @@ export const InteractiveCoachTab: React.FC = () => {
   const [evalResult, setEvalResult] = useState<StockfishAnalysisResult | null>(null);
   const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
   const [completedDrillIds, setCompletedDrillIds] = useState<Set<string>>(() => new Set());
+  const [isFullscreenBoard, setIsFullscreenBoard] = useState<boolean>(false);
   const evalSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!isFullscreenBoard) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreenBoard(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreenBoard]);
 
   const runEval = useCallback(async (targetFen: string): Promise<StockfishAnalysisResult | null> => {
     const seq = ++evalSeqRef.current;
@@ -105,6 +121,10 @@ export const InteractiveCoachTab: React.FC = () => {
   }, [activeDrill, coachMode, loadDrillState]);
 
   const copy = activeDrill.localized[language] ?? activeDrill.localized.ar;
+  const detailedDrillSummary = useMemo(
+    () => buildDetailedBoardPositionSummary(language, boardFen, evalResult, playedMoveInfo?.san ?? null),
+    [boardFen, evalResult, language, playedMoveInfo?.san]
+  );
 
   const hintSquares = useMemo(() => {
     if (!showHint || outcome === 'correct' || outcome === 'coachSolved') return null;
@@ -225,7 +245,7 @@ export const InteractiveCoachTab: React.FC = () => {
 
   return (
     <section className="space-y-3.5 sm:space-y-5">
-      {/* Coach Sub-Mode Switcher: Play vs Stockfish AI | Tactics Drills */}
+      {/* Coach Sub-Mode Switcher: Play vs Stockfish AI | Tactics Drills | Openings Showcase */}
       <div className="inline-flex flex-wrap items-center gap-1.5 p-1.5 rounded-xl border border-slate-400/40 bg-[#0F1522]/30 backdrop-blur-sm shadow-md">
         <button
           type="button"
@@ -252,9 +272,24 @@ export const InteractiveCoachTab: React.FC = () => {
           <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           <span>{t.coachModeTactics}</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setCoachMode('openings')}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm font-bold rounded-lg transition-colors whitespace-nowrap ${
+            coachMode === 'openings'
+              ? 'bg-cyan-400 text-slate-950 shadow-sm'
+              : 'text-slate-100 hover:bg-slate-800/80'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span>{t.openingsTitle}</span>
+        </button>
       </div>
 
-      {coachMode === 'playAi' ? (
+      {coachMode === 'openings' ? (
+        <ChessOpeningsPanel />
+      ) : coachMode === 'playAi' ? (
         <PlayVsStockfishPanel />
       ) : (
         <>
@@ -343,8 +378,8 @@ export const InteractiveCoachTab: React.FC = () => {
 
       {/* Main 2-Column Coach Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-5 items-start">
-        {/* Left: Interactive Board + Required Controls */}
-        <div className="lg:col-span-6 border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl p-2.5 sm:p-4 shadow-lg space-y-3">
+        {/* Left: Large Interactive Board + Required Controls */}
+        <div className="lg:col-span-7 xl:col-span-8 border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl p-2.5 sm:p-4 shadow-lg space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-500/40">
             <div className="flex items-center gap-2">
               <span className="px-2 py-0.5 text-[10px] sm:text-xs font-bold rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/50">
@@ -352,17 +387,28 @@ export const InteractiveCoachTab: React.FC = () => {
               </span>
               <span className="text-xs sm:text-sm font-bold text-white">{copy.title}</span>
             </div>
-            <span className="text-[11px] sm:text-xs font-semibold text-slate-200">
-              {t.turnPrefix}{' '}
-              <strong className="text-white">
-                {activeDrill.targetSideLabel === 'w' ? t.whiteName : t.blackName}
-              </strong>
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] sm:text-xs font-semibold text-slate-200">
+                {t.turnPrefix}{' '}
+                <strong className="text-white">
+                  {activeDrill.targetSideLabel === 'w' ? t.whiteName : t.blackName}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsFullscreenBoard(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/55 transition-colors cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.widenFrameBtn}</span>
+              </button>
+            </div>
           </div>
 
           <TacticalBoard
             fen={boardFen}
             orientation={orientation}
+            boardSize="large"
             lastMove={lastMove}
             hintSquares={hintSquares}
             showHintArrow={false}
@@ -378,7 +424,7 @@ export const InteractiveCoachTab: React.FC = () => {
           />
 
           {/* Coach Action Buttons */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2 pt-1">
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 sm:gap-2 pt-1">
             <button
               type="button"
               onClick={() => setShowHint((v) => !v)}
@@ -429,16 +475,25 @@ export const InteractiveCoachTab: React.FC = () => {
             <button
               type="button"
               onClick={handleFlipBoard}
-              className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/50 transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/50 transition-colors"
             >
               <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
               <span>{t.coachFlipBtn}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsFullscreenBoard((v) => !v)}
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/55 transition-colors cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{isFullscreenBoard ? t.widenFrameRestoreBtn : t.widenFrameBtn}</span>
             </button>
           </div>
         </div>
 
         {/* Right: Coach Explanation, Verdict & Live Position Evaluation */}
-        <div className="lg:col-span-6 space-y-3.5 sm:space-y-4">
+        <div className="lg:col-span-5 xl:col-span-4 space-y-3.5 sm:space-y-4">
           {/* Drill Goal Card */}
           <div className="border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl p-3 sm:p-4 shadow-lg space-y-2">
             <h3 className="text-xs sm:text-sm font-bold text-cyan-200">{t.coachGoalLabel}</h3>
@@ -542,15 +597,109 @@ export const InteractiveCoachTab: React.FC = () => {
                   </div>
                 </div>
               )}
+
+              <p className="text-xs sm:text-sm text-slate-200 leading-relaxed pt-1 border-t border-slate-700/60">
+                {detailedDrillSummary}
+              </p>
             </div>
           </div>
         </div>
       </div>
+
+      {isFullscreenBoard && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-[#060911]/97 backdrop-blur-md flex flex-col overflow-hidden"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-2.5 border-b border-slate-700/75 bg-[#0A101C]">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white">
+              <Sparkles className="w-4 h-4 text-cyan-300 shrink-0" />
+              <span>{copy.title}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => setShowHint((v) => !v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 cursor-pointer"
+              >
+                <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.coachHintBtn}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handlePlayBestMove}
+                disabled={outcome === 'correct' || outcome === 'coachSolved'}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-100 border border-emerald-400/55 disabled:opacity-45 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.coachPlayBestBtn}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleResetDrill}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.coachResetBtn}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsFullscreenBoard(false)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 cursor-pointer"
+              >
+                <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.widenFrameRestoreBtn}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-5 p-2 sm:p-5 items-center overflow-hidden">
+            <div className="lg:col-span-8 flex items-center justify-center h-full min-h-0">
+              <TacticalBoard
+                fen={boardFen}
+                orientation={orientation}
+                boardSize="fullscreen"
+                lastMove={lastMove}
+                hintSquares={hintSquares}
+                showHintArrow={false}
+                bestMoveArrow={bestMoveArrow}
+                evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
+                winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
+                showEvalBar={true}
+                disabled={outcome === 'correct' || outcome === 'coachSolved'}
+                onMoveAttempt={(f, to, promo) => {
+                  void handleMoveAttempt(f, to, promo);
+                  return true;
+                }}
+              />
+            </div>
+
+            <div className="lg:col-span-4 max-h-[26dvh] lg:max-h-[84dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 sm:p-4 space-y-3">
+              <h3 className="text-xs sm:text-sm font-bold text-cyan-200">{t.coachGoalLabel}</h3>
+              <p className="text-sm text-white leading-relaxed">{copy.prompt}</p>
+              <p className="text-xs sm:text-sm text-slate-200 leading-relaxed pt-2 border-t border-slate-700/70">
+                {detailedDrillSummary}
+              </p>
+              {(outcome === 'correct' || outcome === 'coachSolved') && (
+                <div className="p-2.5 rounded-lg bg-emerald-500/15 border border-emerald-400/55 text-xs sm:text-sm text-emerald-100">
+                  {copy.correctExplanation}
+                </div>
+              )}
+              {outcome === 'wrong' && (
+                <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-400/55 text-xs sm:text-sm text-rose-100">
+                  {copy.wrongHint}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
         </>
       )}
 
-      {/* Interactive Chess Openings Encyclopedia at the bottom of the Coach page */}
-      <ChessOpeningsPanel />
+      {/* Interactive Chess Openings Encyclopedia at the bottom when Play/Tactics is selected */}
+      {coachMode !== 'openings' && <ChessOpeningsPanel />}
     </section>
   );
 };

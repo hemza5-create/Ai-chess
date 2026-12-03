@@ -208,7 +208,18 @@ class LocalStockfishEngine {
       let settled = false;
       let gotUciOk = false;
 
-      const worker = new globalThis.Worker(scriptUrl);
+      let worker: Worker;
+      try {
+        worker = new globalThis.Worker(scriptUrl);
+      } catch (ctorErr) {
+        reject(
+          ctorErr instanceof Error
+            ? ctorErr
+            : new Error('تعذر إنشاء عامل محرك Stockfish المحلي.')
+        );
+        return;
+      }
+
       this.worker = worker;
       this.ready = false;
       this.needsFlush = false;
@@ -244,8 +255,16 @@ class LocalStockfishEngine {
           this.engineName = line.slice('id name '.length).trim() || null;
         } else if (line === 'uciok' && !gotUciOk) {
           gotUciOk = true;
-          worker.postMessage('setoption name MultiPV value 3');
-          worker.postMessage('isready');
+          try {
+            worker.postMessage('setoption name MultiPV value 3');
+            worker.postMessage('isready');
+          } catch (postErr) {
+            fail(
+              postErr instanceof Error
+                ? postErr
+                : new Error('تعذر إرسال أوامر التهيئة إلى محرك Stockfish المحلي.')
+            );
+          }
         } else if (line === 'readyok') {
           this.ready = true;
           if (!settled) {
@@ -265,12 +284,17 @@ class LocalStockfishEngine {
           const trimmed = item.trim();
           if (!trimmed) continue;
           for (const listener of Array.from(this.lineListeners)) {
-            listener(trimmed);
+            try {
+              listener(trimmed);
+            } catch {
+              // ignore listener exceptions
+            }
           }
         }
       };
 
       worker.onerror = (event: ErrorEvent) => {
+        event.preventDefault?.();
         const err = new Error(event.message || 'تعذر تشغيل عامل محرك Stockfish المحلي.');
         if (!settled) {
           fail(err);
@@ -279,7 +303,24 @@ class LocalStockfishEngine {
         }
       };
 
-      worker.postMessage('uci');
+      worker.onmessageerror = () => {
+        const err = new Error('خطأ في قراءة رسالة محرك Stockfish المحلي.');
+        if (!settled) {
+          fail(err);
+        } else {
+          this.resetWorker(err);
+        }
+      };
+
+      try {
+        worker.postMessage('uci');
+      } catch (postErr) {
+        fail(
+          postErr instanceof Error
+            ? postErr
+            : new Error('تعذر بدء بروتوكول UCI لمحرك Stockfish المحلي.')
+        );
+      }
     });
   }
 
@@ -578,9 +619,24 @@ class LocalStockfishEngine {
           `position fen ${fen}`,
           `go depth ${clampedDepth}`,
         ];
-        for (const cmd of cmds) {
-          uciLog.push(`> ${cmd}`);
-          this.worker!.postMessage(cmd);
+        try {
+          for (const cmd of cmds) {
+            uciLog.push(`> ${cmd}`);
+            if (!this.worker) {
+              throw new Error('محرك Stockfish المحلي غير متاح حالياً.');
+            }
+            this.worker.postMessage(cmd);
+          }
+        } catch (postErr) {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            reject(
+              postErr instanceof Error
+                ? postErr
+                : new Error('تعذر إرسال وضعية الرقعة إلى محرك Stockfish المحلي.')
+            );
+          }
         }
       });
     };

@@ -1,10 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
   Camera,
-  Play,
-  Square,
   Upload,
-  Crosshair,
   RotateCcw,
   StepForward,
   Sparkles,
@@ -12,6 +9,11 @@ import {
   VolumeX,
   ScanSearch,
   Loader2,
+  Maximize2,
+  Minimize2,
+  Expand,
+  Play,
+  X,
 } from 'lucide-react';
 import type {
   BoardOrientation,
@@ -32,7 +34,7 @@ import { useLanguage } from '../i18n/LanguageContext.tsx';
 
 interface LiveVisionStageProps {
   source: CaptureSource;
-  isStreaming: boolean;
+  isCameraReady: boolean;
   viewMode: VisionViewMode;
   roi: RoiQuad;
   orientation: BoardOrientation;
@@ -50,12 +52,14 @@ interface LiveVisionStageProps {
   selectedPresetId: string;
   presetStepIndex: number;
   simulateLightingNoise: boolean;
+  viewportAspectBucket: 'square' | '4:3' | '16:9' | '3:4';
+  isExpandedFrame: boolean;
   onSelectSource: (src: CaptureSource) => void;
-  onToggleStream: () => void;
   onChangeViewMode: (mode: VisionViewMode) => void;
   onUpdateRoi: (nextRoi: RoiQuad) => void;
   onResetRoi: () => void;
-  onCalibrateBaseline: () => void;
+  onExpandFullRoi: () => void;
+  onToggleExpandFrame: () => void;
   onUploadImageFile: (file: File) => void;
   onSelectPreset: (id: string) => void;
   onStepVirtualMove: () => void;
@@ -64,12 +68,18 @@ interface LiveVisionStageProps {
   moveSoundEnabled: boolean;
   onToggleMoveSound: () => void;
   isScanningFen: boolean;
+  isCapturingFrame?: boolean;
+  scanError: string | null;
+  frozenCapture: { imageUrl: string; capturedAt: string } | null;
+  onCaptureFrame: () => void;
+  onClearFrozenCapture: () => void;
   onScanBoardFen: () => void;
+  onApplyBestMove?: (uci: string) => void;
 }
 
 export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
   source,
-  isStreaming,
+  isCameraReady,
   viewMode,
   roi,
   orientation,
@@ -87,12 +97,14 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
   selectedPresetId,
   presetStepIndex,
   simulateLightingNoise,
+  viewportAspectBucket,
+  isExpandedFrame,
   onSelectSource,
-  onToggleStream,
   onChangeViewMode,
   onUpdateRoi,
   onResetRoi,
-  onCalibrateBaseline,
+  onExpandFullRoi,
+  onToggleExpandFrame,
   onUploadImageFile,
   onSelectPreset,
   onStepVirtualMove,
@@ -101,7 +113,13 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
   moveSoundEnabled,
   onToggleMoveSound,
   isScanningFen,
+  isCapturingFrame = false,
+  scanError,
+  frozenCapture,
+  onCaptureFrame,
+  onClearFrozenCapture,
   onScanBoardFen,
+  onApplyBestMove,
 }) => {
   const { t } = useLanguage();
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -119,8 +137,9 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
   const handlePointerMoveStage = (e: React.PointerEvent) => {
     if (draggingCorner === null || !stageRef.current) return;
     const rect = stageRef.current.getBoundingClientRect();
-    const nx = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / rect.width));
-    const ny = Math.max(0.02, Math.min(0.98, (e.clientY - rect.top) / rect.height));
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = Number(Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)).toFixed(4));
+    const ny = Number(Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)).toFixed(4));
     const updated: RoiQuad = [...roi] as RoiQuad;
     updated[draggingCorner] = { x: nx, y: ny };
     onUpdateRoi(updated);
@@ -212,36 +231,9 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
             }}
           />
         </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {source !== 'image' && (
-            <button
-              type="button"
-              onClick={onToggleStream}
-              aria-pressed={isStreaming}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm font-bold rounded-md transition-colors whitespace-nowrap shrink-0 shadow-sm ${
-                isStreaming
-                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                  : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
-              }`}
-            >
-              {isStreaming ? (
-                <>
-                  <Square className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                  <span>{t.stopCapture}</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                  <span>{t.startCapture}</span>
-                </>
-              )}
-            </button>
-          )}
-        </div>
       </div>
 
-      {/* Vision Pipeline Layer Tabs */}
+      {/* Vision Pipeline Layer & Frame Calibration Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 sm:py-3 bg-[#0A0F1A]/25 border-b border-slate-400/35">
         <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
           {(
@@ -270,20 +262,6 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
-            onClick={onScanBoardFen}
-            disabled={isScanningFen}
-            title={t.scanAiTooltip}
-            className="inline-flex items-center gap-1 px-2 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-sm font-bold text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 disabled:pointer-events-none rounded-md transition-colors whitespace-nowrap shrink-0"
-          >
-            {isScanningFen ? (
-              <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin" />
-            ) : (
-              <ScanSearch className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            )}
-            <span>{isScanningFen ? t.scanningAiBtn : t.scanAiBtn}</span>
-          </button>
-          <button
-            type="button"
             onClick={onToggleMoveSound}
             title={t.detectionSoundTooltip}
             className={`inline-flex items-center gap-1 px-2 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-sm font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 ${
@@ -301,21 +279,38 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
           </button>
           <button
             type="button"
-            onClick={onCalibrateBaseline}
-            title={t.calibrateBaselineTooltip}
-            className="inline-flex items-center gap-1 px-2 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-sm font-semibold text-white bg-slate-900/35 hover:bg-slate-800/65 border border-slate-400/45 rounded-md transition-colors whitespace-nowrap shrink-0"
-          >
-            <Crosshair className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-300" />
-            <span>{t.calibrateBaselineBtn}</span>
-          </button>
-          <button
-            type="button"
             onClick={onResetRoi}
             title={t.resetRoiTooltip}
-            className="inline-flex items-center gap-1 px-2 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-sm font-semibold text-white bg-slate-900/35 hover:bg-slate-800/65 border border-slate-400/45 rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-sm font-semibold text-white bg-slate-900/35 hover:bg-slate-800/65 border border-slate-400/45 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             <span>{t.resetRoiBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onExpandFullRoi}
+            title={t.expandFullRoiTooltip}
+            className="inline-flex items-center gap-1 px-2 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-sm font-semibold text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Expand className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <span>{t.expandFullRoiBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleExpandFrame}
+            aria-pressed={isExpandedFrame}
+            className={`hidden xl:inline-flex items-center gap-1 px-2 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-sm font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isExpandedFrame
+                ? 'border-cyan-400/70 bg-cyan-400/20 text-cyan-200'
+                : 'border-slate-400/45 bg-slate-900/35 text-white hover:bg-slate-800/65'
+            }`}
+          >
+            {isExpandedFrame ? (
+              <Minimize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            )}
+            <span>{isExpandedFrame ? t.widenFrameRestoreBtn : t.widenFrameBtn}</span>
           </button>
         </div>
       </div>
@@ -351,35 +346,47 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
           onPointerMove={handlePointerMoveStage}
           onPointerUp={handlePointerUpStage}
           onPointerLeave={handlePointerUpStage}
-          className="relative w-full aspect-square max-w-[330px] sm:max-w-[520px] mx-auto bg-[#070A10]/25 border border-slate-400/45 rounded-lg overflow-hidden select-none"
+          className={`relative w-full mx-auto bg-[#070A10]/25 border border-slate-400/45 rounded-lg overflow-hidden select-none touch-none ${
+            viewportAspectBucket === '16:9'
+              ? 'aspect-video'
+              : viewportAspectBucket === '4:3'
+              ? 'aspect-[4/3]'
+              : viewportAspectBucket === '3:4'
+              ? 'aspect-[3/4]'
+              : 'aspect-square'
+          } ${isExpandedFrame ? 'max-w-[1040px]' : 'max-w-[740px]'}`}
         >
-          {/* Underlying raw video element (camera) */}
+          {/* Underlying raw video element (camera viewfinder for capture/analyze) */}
           <video
             ref={videoRef}
             playsInline
             muted
             autoPlay
             className={`absolute inset-0 w-full h-full object-contain ${
-              source === 'camera' && isStreaming && viewMode === 'original'
+              source === 'camera' && isCameraReady && viewMode === 'original'
                 ? 'opacity-100'
-                : 'hidden'
+                : 'opacity-0 pointer-events-none'
             }`}
           />
 
-          {source === 'camera' && !isStreaming && viewMode === 'original' && (
+          {source === 'camera' && !isCameraReady && viewMode === 'original' && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-center px-6 bg-[#070A10]/40 text-white">
               <Camera className="w-11 h-11 text-cyan-300" />
-              <span className="text-sm sm:text-base font-semibold text-white">
-                {t.cameraPausedMsg}
-              </span>
+              <button
+                type="button"
+                onClick={() => void onSelectSource('camera')}
+                className="px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs sm:text-sm font-bold cursor-pointer transition-colors"
+              >
+                {t.retryBtn}
+              </button>
             </div>
           )}
 
-          {/* Underlying virtual chessboard stream canvas */}
+          {/* Underlying virtual chessboard stream canvas (960x960 high-DPI) */}
           <canvas
             ref={virtualCanvasRef}
-            width={640}
-            height={640}
+            width={960}
+            height={960}
             className={`absolute inset-0 w-full h-full object-contain ${
               source === 'virtual' && viewMode === 'original'
                 ? 'opacity-100'
@@ -428,19 +435,26 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
                 </marker>
               </defs>
 
-              {source !== 'virtual' &&
-                gridLines.map((ln) => (
-                  <g key={ln.i} stroke="rgba(34, 211, 238, 0.42)" strokeWidth="0.26">
-                    <line x1={ln.vx1} y1={ln.vy1} x2={ln.vx2} y2={ln.vy2} />
-                    <line x1={ln.hx1} y1={ln.hy1} x2={ln.hx2} y2={ln.hy2} />
-                  </g>
-                ))}
+              {gridLines.map((ln) => (
+                <g
+                  key={ln.i}
+                  stroke={
+                    source === 'virtual'
+                      ? 'rgba(34, 211, 238, 0.2)'
+                      : 'rgba(34, 211, 238, 0.52)'
+                  }
+                  strokeWidth={source === 'virtual' ? '0.2' : '0.28'}
+                >
+                  <line x1={ln.vx1} y1={ln.vy1} x2={ln.vx2} y2={ln.vy2} />
+                  <line x1={ln.hx1} y1={ln.hy1} x2={ln.hx2} y2={ln.hy2} />
+                </g>
+              ))}
 
               <polygon
                 points={roiPolygonPoints}
-                fill="rgba(6, 182, 212, 0.05)"
+                fill="rgba(6, 182, 212, 0.04)"
                 stroke="#22D3EE"
-                strokeWidth="0.5"
+                strokeWidth="0.55"
                 strokeDasharray="1.5 1"
               />
 
@@ -502,47 +516,158 @@ export const LiveVisionStage: React.FC<LiveVisionStageProps> = ({
                   left: `${pt.x * 100}%`,
                   top: `${pt.y * 100}%`,
                 }}
-                className="absolute -translate-x-1/2 -translate-y-1/2 w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-cyan-400 border-2 border-slate-950 shadow cursor-grab active:cursor-grabbing hover:scale-110 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-              />
+                className={`absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+                  draggingCorner === idx ? 'scale-125' : 'hover:scale-110'
+                } transition-transform`}
+              >
+                <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-full border-2 border-cyan-300 bg-slate-950/65 shadow-[0_0_0_1px_rgba(15,23,42,0.9)] flex items-center justify-center">
+                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-300" />
+                </span>
+              </button>
             ))}
 
-          {/* Live Telemetry Overlay Strip (bottom inside frame with high-contrast scrim) */}
+          {/* Static Capture Status Strip (bottom inside frame with high-contrast scrim) */}
           <div className="absolute inset-x-0 bottom-0 px-2.5 sm:px-3.5 py-1.5 sm:py-2.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent flex items-center justify-between gap-2 text-[10px] sm:text-sm font-mono font-semibold text-white pointer-events-none">
             <span>
               {telemetry
-                ? `${telemetry.resolution}px · ${telemetry.totalMs.toFixed(1)}ms · ${telemetry.actualFps.toFixed(0)} FPS`
-                : t.waitingForFrame}
+                ? `${telemetry.resolution}px · ${telemetry.totalMs.toFixed(1)}ms`
+                : t.manualModeStatus}
             </span>
             <span className="text-cyan-200 truncate">
-              {lastDetectedInfo ?? (isStreaming ? t.activeDetection : t.pausedLabel)}
+              {lastDetectedInfo ?? (frozenCapture ? t.capturedReadyBadge : t.manualModeStatus)}
             </span>
           </div>
         </div>
 
-        {/* Live Vision -> Square Coords -> FEN -> Stockfish Recommendation Strip */}
-        <div className="mt-2.5 sm:mt-3 rounded-lg border border-emerald-400/35 bg-[#070B12]/55 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="font-semibold text-slate-200 shrink-0">
-              {t.stockfishRecommendation}
-            </span>
-            {isAnalyzing && !analysis ? (
-              <span className="font-mono text-cyan-200">{t.analyzingStockfish}</span>
-            ) : analysis?.bestMoveSan ? (
-              <span className="font-mono font-bold text-emerald-300 truncate" dir="ltr">
-                {analysis.bestMoveSan} ({analysis.bestMove}) · {analysis.evaluationLabel}
-              </span>
+        {/* Immediate Capture & Analyze Controls Directly Beneath Live Monitoring Frame */}
+        <div className="mt-2.5 sm:mt-3 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={onCaptureFrame}
+            disabled={isScanningFen || isCapturingFrame}
+            className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 py-2 sm:px-4 sm:py-2.5 text-xs sm:text-sm font-bold text-white bg-slate-800/85 hover:bg-slate-700/90 border border-cyan-400/55 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-colors shadow-sm cursor-pointer"
+          >
+            {isCapturingFrame ? (
+              <Loader2 className="w-4 h-4 text-cyan-300 animate-spin shrink-0" />
             ) : (
-              <span className="font-mono text-slate-300">—</span>
+              <Camera className="w-4 h-4 text-cyan-300 shrink-0" />
             )}
+            <span>{t.captureImageBtn}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onScanBoardFen}
+            disabled={isScanningFen || isCapturingFrame}
+            className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 py-2 sm:px-4 sm:py-2.5 text-xs sm:text-sm font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-colors shadow-sm cursor-pointer"
+          >
+            {isScanningFen ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <ScanSearch className="w-4 h-4 shrink-0" />
+            )}
+            <span>{isScanningFen ? t.analyzingImageBtn : t.analyzeImageBtn}</span>
+          </button>
+        </div>
+
+        {frozenCapture && (
+          <div className="mt-2 rounded-lg border border-cyan-400/50 bg-[#071520]/70 px-2.5 py-1.5 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src={frozenCapture.imageUrl}
+                alt={t.capturedPreviewAlt}
+                className="w-10 h-10 rounded object-cover border border-cyan-300/60 shrink-0 bg-slate-950"
+              />
+              <div className="min-w-0">
+                <div className="text-[11px] sm:text-xs font-bold text-cyan-200 truncate">
+                  {t.capturedReadyBadge}
+                </div>
+                <div className="text-[10px] font-mono text-slate-300 tabular-nums" dir="ltr">
+                  {frozenCapture.capturedAt}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClearFrozenCapture}
+              aria-label={t.closePreviewAria}
+              className="p-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
-          <div className="flex items-center gap-2 text-[10px] sm:text-xs font-mono text-cyan-200/90 min-w-0" dir="ltr">
-            <span className="shrink-0">
-              {squareCoordinates.length === 64 ? '64 sq' : '0 sq'}
+        )}
+
+        {scanError && (
+          <div className="mt-2 px-3 py-2 rounded-lg border border-rose-400/60 bg-rose-950/75 text-xs font-medium text-rose-100">
+            {scanError}
+          </div>
+        )}
+
+        {/* Prominent Suggested Best Move Recommendation Card */}
+        <div className="mt-2.5 sm:mt-3 rounded-xl border border-emerald-400/50 bg-gradient-to-r from-emerald-950/60 via-[#08151A]/75 to-[#070B12]/75 px-3 py-2.5 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 shadow-md">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-lg bg-emerald-400/20 border border-emerald-400/55 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4 text-emerald-300" />
             </span>
-            <span aria-hidden="true" className="text-slate-500">·</span>
-            <span className="truncate max-w-[170px] sm:max-w-[230px] text-slate-200" title={fen}>
-              {fen.split(' ').slice(0, 2).join(' ')}
+            <div className="min-w-0">
+              <div className="text-[11px] sm:text-xs font-semibold text-emerald-200">
+                {t.bestMoveCardTitle}
+              </div>
+              {isAnalyzing && !analysis ? (
+                <div className="text-xs sm:text-sm font-mono font-bold text-cyan-200 animate-pulse">
+                  {t.analyzingStockfish}
+                </div>
+              ) : analysis?.bestMove ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="text-base sm:text-lg font-mono font-black text-emerald-300"
+                    dir="ltr"
+                  >
+                    {analysis.bestMoveSan || analysis.bestMove}
+                  </span>
+                  <span
+                    className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/45 text-xs font-mono font-bold text-emerald-100"
+                    dir="ltr"
+                  >
+                    {analysis.bestMove.slice(0, 2)} → {analysis.bestMove.slice(2, 4)}
+                    {analysis.bestMove.length > 4 ? `=${analysis.bestMove[4].toUpperCase()}` : ''}
+                  </span>
+                  <span
+                    className="px-1.5 py-0.5 rounded bg-slate-900/80 border border-slate-600/70 text-[11px] font-mono font-bold text-white"
+                    dir="ltr"
+                  >
+                    {analysis.evaluationLabel}
+                  </span>
+                </div>
+              ) : (
+                <span className="font-mono text-xs text-slate-300">—</span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span
+              className="hidden sm:inline text-[11px] font-mono text-cyan-200/85 truncate max-w-[165px]"
+              dir="ltr"
+              title={fen}
+            >
+              {squareCoordinates.length === 64 ? '64 sq' : '0 sq'} · {fen.split(' ').slice(0, 2).join(' ')}
             </span>
+            {(() => {
+              const bestMoveUci = analysis?.bestMove;
+              if (!bestMoveUci || bestMoveUci.length < 4 || !onApplyBestMove) return null;
+              return (
+                <button
+                  type="button"
+                  onClick={() => onApplyBestMove(bestMoveUci)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-3 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors shadow-sm cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>{t.applySuggestedMoveBtn}</span>
+                </button>
+              );
+            })()}
           </div>
         </div>
 

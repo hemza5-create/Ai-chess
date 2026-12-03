@@ -27,12 +27,21 @@ import { LanguageSwitcher } from './components/LanguageSwitcher.tsx';
 import { useFirebase } from './firebase/FirebaseContext.tsx';
 import { saveStoredLanguage, useLanguage } from './i18n/LanguageContext.tsx';
 import type { TranslationDictionary } from './i18n/translations.ts';
-import { OpenCvChessPipeline, computeFitRoi, extractSquareCoordinates } from './vision/opencvPipeline.ts';
+import {
+  OpenCvChessPipeline,
+  computeFitRoi,
+  computeFullRenderedRoi,
+  extractSquareCoordinates,
+} from './vision/opencvPipeline.ts';
 import {
   analyzeBoardMatrixPerspective,
   rowsToBoardMatrix,
   type BoardMatrix8x8,
 } from './vision/boardMatrix.ts';
+import {
+  matchBoardFromWarpedRgba,
+  verifyAiMatrixWithVisuals,
+} from './vision/visualBoardMatcher.ts';
 import { renderVirtualBoardToCanvas, SAMPLE_GAMES } from './vision/virtualBoardRenderer.ts';
 import { playMoveTapSound, unlockAudioContext } from './utils/soundEffects.ts';
 import {
@@ -71,11 +80,42 @@ import type {
 } from './types/chess.ts';
 
 const DEFAULT_VIRTUAL_ROI: RoiQuad = [
-  { x: 0.08, y: 0.08 },
-  { x: 0.92, y: 0.08 },
-  { x: 0.92, y: 0.92 },
-  { x: 0.08, y: 0.92 },
+  { x: 0.05, y: 0.05 },
+  { x: 0.95, y: 0.05 },
+  { x: 0.95, y: 0.95 },
+  { x: 0.05, y: 0.95 },
 ];
+
+type StageAspectBucket = 'square' | '4:3' | '16:9' | '3:4';
+
+interface StageAspectState {
+  bucket: StageAspectBucket;
+  ratio: number;
+}
+
+const STAGE_ASPECT_CANDIDATES: StageAspectState[] = [
+  { bucket: '3:4', ratio: 3 / 4 },
+  { bucket: 'square', ratio: 1 },
+  { bucket: '4:3', ratio: 4 / 3 },
+  { bucket: '16:9', ratio: 16 / 9 },
+];
+
+function resolveStageAspectBucket(width: number, height: number): StageAspectState {
+  if (width <= 0 || height <= 0) {
+    return { bucket: 'square', ratio: 1 };
+  }
+  const actual = width / height;
+  let best = STAGE_ASPECT_CANDIDATES[1];
+  let bestDiff = Math.abs(actual - best.ratio);
+  for (const candidate of STAGE_ASPECT_CANDIDATES) {
+    const diff = Math.abs(actual - candidate.ratio);
+    if (diff < bestDiff) {
+      best = candidate;
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
 
 async function parseJsonResponse<T>(
   res: Response,
@@ -148,9 +188,14 @@ export default function App() {
     [activeWorkspaceTab, isLiveMatchLocked]
   );
   const [source, setSource] = useState<CaptureSource>('virtual');
-  const [isStreaming, setIsStreaming] = useState<boolean>(false);
+  const [isCameraReady, setIsCameraReady] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<VisionViewMode>('original');
   const [roi, setRoi] = useState<RoiQuad>(DEFAULT_VIRTUAL_ROI);
+  const [stageAspectState, setStageAspectState] = useState<StageAspectState>({
+    bucket: 'square',
+    ratio: 1,
+  });
+  const [isExpandedVisionFrame, setIsExpandedVisionFrame] = useState<boolean>(false);
 
   const [config, setConfig] = useState<VisionConfig>({
     resolution: 512,
@@ -202,18 +247,22 @@ export default function App() {
   const [maxDelta, setMaxDelta] = useState<number>(0);
   const [lastDetectedInfo, setLastDetectedInfo] = useState<string | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
+  const streamErrorRef = useRef<string | null>(null);
   const [uploadedImageTick, setUploadedImageTick] = useState<number>(0);
   const [isScanningFen, setIsScanningFen] = useState<boolean>(false);
   const isScanningFenRef = useRef<boolean>(false);
+  const [isCapturingFrame, setIsCapturingFrame] = useState<boolean>(false);
+  const isCapturingFrameRef = useRef<boolean>(false);
+  const virtualTouchedRef = useRef<boolean>(false);
   const [scanError, setScanError] = useState<string | null>(null);
-  const [autoScanPieces, setAutoScanPieces] = useState<boolean>(false);
-  const autoScanPiecesRef = useRef<boolean>(false);
-  const [opponentMoveOnly, setOpponentMoveOnly] = useState<boolean>(false);
   const [capturedPreview, setCapturedPreview] = useState<CapturedBoardPreview | null>(null);
+  const [frozenCapture, setFrozenCapture] = useState<{
+    imageUrl: string;
+    capturedAt: string;
+  } | null>(null);
+  const frozenWarpedImageDataRef = useRef<ImageData | null>(null);
   const [isClearingCache, setIsClearingCache] = useState<boolean>(false);
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
-  const cameraSettleScanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleScanBoardFenRef = useRef<(isAuto?: boolean) => Promise<void>>(async () => {});
 
   // Stockfish UCI State (Elo-driven automatic Search Depth — Always Runs Locally)
   const [playerElo, setPlayerElo] = useState<number>(1600);
@@ -301,13 +350,28 @@ export default function App() {
 
   const stopMediaTracks = useCallback(() => {
     if (mediaStreamRef.current) {
-      for (const track of mediaStreamRef.current.getTracks()) {
-        track.stop();
+      try {
+        for (const track of mediaStreamRef.current.getTracks()) {
+          try {
+            track.onended = null;
+            track.stop();
+          } catch {
+            // ignore already-stopped tracks
+          }
+        }
+      } catch {
+        // ignore track enumeration errors
       }
       mediaStreamRef.current = null;
     }
     if (videoRef.current) {
-      videoRef.current.srcObject = null;
+      try {
+        videoRef.current.onloadedmetadata = null;
+        videoRef.current.onerror = null;
+        videoRef.current.srcObject = null;
+      } catch {
+        // ignore video element cleanup errors
+      }
     }
   }, []);
 
@@ -470,6 +534,8 @@ export default function App() {
         setActiveEngineSource(result.backend === 'asm' ? 'local-asm' : 'local-wasm');
       }
       return result;
+    } catch {
+      return null;
     } finally {
       setIsVerifyingEngine(false);
     }
@@ -611,8 +677,59 @@ export default function App() {
     [autoSpeak, meta.locale, moveSoundEnabled, runStockfishAnalysis, searchDepth, voiceCoachEnabled]
   );
 
+  const waitForReadyVideoFrame = useCallback(
+    (timeoutMs = 4500): Promise<{ width: number; height: number } | null> => {
+      return new Promise((resolve) => {
+        const vid = videoRef.current;
+        if (!vid) {
+          resolve(null);
+          return;
+        }
+        if (vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
+          resolve({ width: vid.videoWidth, height: vid.videoHeight });
+          return;
+        }
+
+        let settled = false;
+        let pollId: ReturnType<typeof globalThis.setInterval> | undefined;
+        let timerId: ReturnType<typeof globalThis.setTimeout> | undefined;
+
+        const finish = (dims: { width: number; height: number } | null) => {
+          if (settled) return;
+          settled = true;
+          vid.removeEventListener('loadeddata', onFrameEvent);
+          vid.removeEventListener('canplay', onFrameEvent);
+          vid.removeEventListener('playing', onFrameEvent);
+          if (pollId !== undefined) globalThis.clearInterval(pollId);
+          if (timerId !== undefined) globalThis.clearTimeout(timerId);
+          resolve(dims);
+        };
+
+        const onFrameEvent = () => {
+          if (vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
+            finish({ width: vid.videoWidth, height: vid.videoHeight });
+          }
+        };
+
+        vid.addEventListener('loadeddata', onFrameEvent);
+        vid.addEventListener('canplay', onFrameEvent);
+        vid.addEventListener('playing', onFrameEvent);
+        pollId = globalThis.setInterval(onFrameEvent, 80);
+        timerId = globalThis.setTimeout(() => {
+          if (vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
+            finish({ width: vid.videoWidth, height: vid.videoHeight });
+          } else {
+            finish(null);
+          }
+        }, timeoutMs);
+      });
+    },
+    []
+  );
+
   // Start Camera stream
-  const startCameraStream = useCallback(async () => {
+  const startCameraStream = useCallback(async (): Promise<boolean> => {
+    streamErrorRef.current = null;
     setStreamError(null);
     stopMediaTracks();
 
@@ -622,13 +739,23 @@ export default function App() {
       }
 
       const acquireCameraStream = async (): Promise<MediaStream> => {
+        const preferredFps = Math.min(Math.max(config.targetFps, 30), 60);
         const attempts: MediaStreamConstraints[] = [
+          {
+            video: {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1920, min: 640 },
+              height: { ideal: 1080, min: 480 },
+              frameRate: { ideal: preferredFps, max: 60 },
+            },
+            audio: false,
+          },
           {
             video: {
               facingMode: { ideal: 'environment' },
               width: { ideal: 1280 },
               height: { ideal: 720 },
-              frameRate: { ideal: Math.min(config.targetFps, 30), max: 60 },
+              frameRate: { ideal: 30, max: 60 },
             },
             audio: false,
           },
@@ -648,13 +775,25 @@ export default function App() {
             return await navigator.mediaDevices.getUserMedia(constraints);
           } catch (err) {
             lastErr = err;
-            const name = (err as { name?: string })?.name ?? '';
+            const name =
+              typeof err === 'object' && err !== null && 'name' in err
+                ? String((err as { name?: unknown }).name ?? '')
+                : '';
             if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-              throw err;
+              throw err instanceof Error ? err : new Error(t.cameraDenied);
             }
           }
         }
-        throw lastErr;
+        if (lastErr instanceof Error) {
+          throw lastErr;
+        }
+        const fallbackMsg =
+          typeof lastErr === 'object' && lastErr !== null && 'message' in lastErr
+            ? String((lastErr as { message?: unknown }).message ?? '')
+            : typeof lastErr === 'string'
+            ? lastErr
+            : t.cameraAccessFailed;
+        throw new Error(fallbackMsg || t.cameraAccessFailed);
       };
 
       const stream = await acquireCameraStream();
@@ -663,31 +802,68 @@ export default function App() {
       if (videoRef.current) {
         const vid = videoRef.current;
         vid.srcObject = stream;
-        vid.onloadedmetadata = () => {
+        const syncVideoStageGeometry = () => {
           if (vid.videoWidth > 0 && vid.videoHeight > 0) {
-            setRoi(computeFitRoi(vid.videoWidth, vid.videoHeight, 1));
+            const nextAspect = resolveStageAspectBucket(vid.videoWidth, vid.videoHeight);
+            setStageAspectState(nextAspect);
+            setRoi(computeFitRoi(vid.videoWidth, vid.videoHeight, nextAspect.ratio, 0.96));
             pipelineRef.current?.resetBaseline();
           }
         };
+        vid.onloadedmetadata = syncVideoStageGeometry;
+        vid.onerror = () => {
+          streamErrorRef.current = t.cameraAccessFailed;
+          setStreamError(t.cameraAccessFailed);
+          setIsCameraReady(false);
+        };
         await vid.play().catch(() => undefined);
-        if (vid.videoWidth > 0 && vid.videoHeight > 0) {
-          setRoi(computeFitRoi(vid.videoWidth, vid.videoHeight, 1));
-        }
+        syncVideoStageGeometry();
       }
 
       const videoTrack = stream.getVideoTracks()[0];
       if (videoTrack) {
+        if ('contentHint' in videoTrack) {
+          try {
+            videoTrack.contentHint = 'detail';
+          } catch {
+            // ignore read-only contentHint
+          }
+        }
+        if (typeof videoTrack.applyConstraints === 'function') {
+          try {
+            await videoTrack.applyConstraints({
+              advanced: [
+                { focusMode: 'continuous' } as MediaTrackConstraintSet,
+                { exposureMode: 'continuous' } as MediaTrackConstraintSet,
+                { whiteBalanceMode: 'continuous' } as MediaTrackConstraintSet,
+              ],
+            });
+          } catch {
+            // Ignore unsupported camera focus/exposure constraints
+          }
+        }
         videoTrack.onended = () => {
-          setIsStreaming(false);
+          setIsCameraReady(false);
           stopMediaTracks();
         };
       }
 
       pipelineRef.current?.resetBaseline();
-      setIsStreaming(true);
+      setIsCameraReady(true);
+      return true;
     } catch (err) {
-      const errName = (err as { name?: string })?.name ?? '';
-      const rawMsg = err instanceof Error ? err.message : '';
+      const errName =
+        typeof err === 'object' && err !== null && 'name' in err
+          ? String((err as { name?: unknown }).name ?? '')
+          : '';
+      const rawMsg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null && 'message' in err
+          ? String((err as { message?: unknown }).message ?? '')
+          : typeof err === 'string'
+          ? err
+          : '';
       const isDenied =
         errName === 'NotAllowedError' ||
         errName === 'PermissionDeniedError' ||
@@ -699,8 +875,10 @@ export default function App() {
         : errName === 'NotReadableError'
         ? t.cameraInUse
         : rawMsg || t.cameraAccessFailed;
+      streamErrorRef.current = friendlyMsg;
       setStreamError(friendlyMsg);
-      setIsStreaming(false);
+      setIsCameraReady(false);
+      return false;
     }
   }, [config.targetFps, stopMediaTracks, t]);
 
@@ -711,55 +889,54 @@ export default function App() {
     );
   }, [roi, config.resolution, config.orientation]);
 
-  // Switch capture source
+  // Switch capture source (manual capture & analyze only — no live monitoring or auto-polling)
   const handleSelectSource = useCallback(
     async (nextSource: CaptureSource) => {
-      setStreamError(null);
-      setScanError(null);
-      setSource(nextSource);
-      pipelineRef.current?.resetBaseline();
+      try {
+        streamErrorRef.current = null;
+        setStreamError(null);
+        setScanError(null);
+        setFrozenCapture(null);
+        frozenWarpedImageDataRef.current = null;
+        setSource(nextSource);
+        pipelineRef.current?.resetBaseline();
 
-      if (nextSource === 'virtual') {
-        stopMediaTracks();
-        setOpponentMoveOnly(false);
-        setRoi(DEFAULT_VIRTUAL_ROI);
-        setIsStreaming(true);
-      } else if (nextSource === 'camera') {
-        // Track both sides automatically on physical camera boards unless user restricts to opponent-only
-        setOpponentMoveOnly(false);
-        setRoi([
-          { x: 0.18, y: 0.18 },
-          { x: 0.82, y: 0.18 },
-          { x: 0.82, y: 0.82 },
-          { x: 0.18, y: 0.82 },
-        ]);
-        if (isOnline && resolveVisionSnapshotUrl(visionApiUrl, externalServerUrl)) {
-          setAutoScanPieces(true);
+        if (nextSource === 'virtual') {
+          virtualTouchedRef.current = true;
+          stopMediaTracks();
+          setIsCameraReady(false);
+          setStageAspectState({ bucket: 'square', ratio: 1 });
+          setRoi(DEFAULT_VIRTUAL_ROI);
+        } else if (nextSource === 'camera') {
+          const defaultCamAspect: StageAspectState = { bucket: '16:9', ratio: 16 / 9 };
+          setStageAspectState(defaultCamAspect);
+          setRoi(computeFitRoi(1920, 1080, defaultCamAspect.ratio, 0.96));
+          await startCameraStream();
+        } else {
+          stopMediaTracks();
+          setIsCameraReady(false);
         }
-        await startCameraStream();
-      } else {
-        stopMediaTracks();
-        setIsStreaming(false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : t.cameraAccessFailed;
+        streamErrorRef.current = msg;
+        setStreamError(msg);
+        setIsCameraReady(false);
       }
     },
-    [externalServerUrl, isOnline, startCameraStream, stopMediaTracks, visionApiUrl]
+    [startCameraStream, stopMediaTracks, t.cameraAccessFailed]
   );
 
   // Cleanup on unmount
   useEffect(() => {
     return () => {
-      if (cameraSettleScanTimerRef.current !== null) {
-        globalThis.clearTimeout(cameraSettleScanTimerRef.current);
-        cameraSettleScanTimerRef.current = null;
-      }
       stopMediaTracks();
       stopAudioPlayback();
     };
   }, [stopMediaTracks, stopAudioPlayback]);
 
-  // Render static virtual board preview when live monitoring is paused
+  // Render static virtual board preview on demand when preset, orientation, or viewMode changes
   useEffect(() => {
-    if (isStreaming || source !== 'virtual') return;
+    if (source !== 'virtual') return;
     const vCanvas = virtualCanvasRef.current;
     if (!vCanvas) return;
     renderVirtualBoardToCanvas(
@@ -769,119 +946,32 @@ export default function App() {
       virtualLastMove,
       simulateLightingNoise
     );
-  }, [isStreaming, source, config.orientation, virtualLastMove, simulateLightingNoise]);
-
-  // Main Real-Time OpenCV Processing Loop using requestAnimationFrame for smooth 60 FPS pacing
-  useEffect(() => {
-    if (!isStreaming || source === 'image') return;
-
-    let rafId = 0;
-    let lastProcessedTime = 0;
-    let lastUiSyncTime = 0;
-    const minFrameGapMs = config.targetFps >= 60 ? 0 : 1000 / config.targetFps;
-
-    const tick = (now: number) => {
-      rafId = globalThis.requestAnimationFrame(tick);
-
-      if (minFrameGapMs > 0 && now - lastProcessedTime < minFrameGapMs - 1.5) {
-        return;
-      }
-      lastProcessedTime = now;
-
-      const pipeline = pipelineRef.current;
-      if (!pipeline) return;
-
-      let srcElem: HTMLVideoElement | HTMLCanvasElement | HTMLImageElement | null = null;
-      let srcW = 0;
-      let srcH = 0;
-
-      if (source === 'virtual') {
-        const vCanvas = virtualCanvasRef.current;
-        if (!vCanvas) return;
-        renderVirtualBoardToCanvas(
-          vCanvas,
-          virtualChessRef.current.fen(),
-          config.orientation,
-          virtualLastMove,
-          simulateLightingNoise
-        );
-        srcElem = vCanvas;
-        srcW = vCanvas.width;
-        srcH = vCanvas.height;
-      } else if (source === 'camera') {
-        const vid = videoRef.current;
-        if (!vid || vid.readyState < 2 || vid.videoWidth === 0) return;
-        srcElem = vid;
-        srcW = vid.videoWidth;
-        srcH = vid.videoHeight;
-      } else if (source === 'image') {
-        const img = uploadedImgRef.current;
-        if (!img || !img.complete || img.naturalWidth === 0) return;
-        srcElem = img;
-        srcW = img.naturalWidth;
-        srcH = img.naturalHeight;
-      }
-
-      if (!srcElem || srcW === 0 || srcH === 0) return;
-
-      const result = pipeline.processFrame(
-        srcElem,
-        srcW,
-        srcH,
+    const pipeline = pipelineRef.current;
+    if (pipeline && viewMode !== 'original') {
+      const res = pipeline.processFrame(
+        vCanvas,
+        vCanvas.width,
+        vCanvas.height,
         roi,
         config,
         viewMode,
         processedCanvasRef.current,
         chessRef.current.fen(),
-        opponentMoveOnly
+        false,
+        stageAspectState.ratio
       );
+      setTelemetry(res.telemetry);
+      setSquareMetrics(res.squareMetrics);
+      setSquareCoordinates(res.squareCoordinates);
+      setMaxDelta(res.maxDelta);
+    }
+  }, [source, roi, config, viewMode, virtualLastMove, simulateLightingNoise, stageAspectState.ratio]);
 
-      // Throttle React telemetry & 8x8 matrix UI re-renders (~15Hz) so 60 FPS vision loop stays zero-jank
-      if (now - lastUiSyncTime >= 68) {
-        lastUiSyncTime = now;
-        setTelemetry(result.telemetry);
-        setTelemetryHistory((prev) => [...prev.slice(-39), result.telemetry]);
-        setSquareMetrics(result.squareMetrics);
-        setSquareCoordinates(result.squareCoordinates);
-        setMaxDelta(result.maxDelta);
-      }
-
-      if (result.candidateMove) {
-        const { uci, san, confidence } = result.candidateMove;
-        setLastDetectedInfo(t.detectedMoveStatus(san, uci, confidence));
-        commitSynchronizedMove(uci, 'vision');
-      } else if (
-        source === 'camera' &&
-        autoScanPiecesRef.current &&
-        result.changedSquaresCount >= 2 &&
-        result.motionSettled &&
-        !isScanningFenRef.current &&
-        cameraSettleScanTimerRef.current === null
-      ) {
-        cameraSettleScanTimerRef.current = globalThis.setTimeout(() => {
-          cameraSettleScanTimerRef.current = null;
-          void handleScanBoardFenRef.current(true);
-        }, 900);
-      }
-    };
-
-    rafId = globalThis.requestAnimationFrame(tick);
-    return () => globalThis.cancelAnimationFrame(rafId);
-  }, [
-    isStreaming,
-    source,
-    roi,
-    config,
-    viewMode,
-    virtualLastMove,
-    simulateLightingNoise,
-    opponentMoveOnly,
-    commitSynchronizedMove,
-    t,
-  ]);
+  // Continuous live monitoring loop removed: capture and analysis run exclusively on demand.
 
   // Step through preset game inside the Virtual Stream (pixels change -> OpenCV detects the move!)
   const handleStepVirtualMove = () => {
+    virtualTouchedRef.current = true;
     unlockAudioContext();
     const preset = SAMPLE_GAMES.find((g) => g.id === selectedPresetId) ?? SAMPLE_GAMES[0];
     if (presetStepIndex >= preset.moves.length) return;
@@ -929,6 +1019,7 @@ export default function App() {
     setMoveHistory([]);
     setLastDetectedInfo(null);
     setScanError(null);
+    setFrozenCapture(null);
     setExplanationText(null);
     stopAudioPlayback();
     pipelineRef.current?.resetBaseline();
@@ -936,6 +1027,7 @@ export default function App() {
   };
 
   const handleSelectPreset = (id: string) => {
+    virtualTouchedRef.current = true;
     setSelectedPresetId(id);
     handleResetAll();
   };
@@ -987,6 +1079,292 @@ export default function App() {
 
   const resolvedVisionEndpoint = resolveVisionSnapshotUrl(visionApiUrl, externalServerUrl);
 
+  const resolveActiveSourceFrame = useCallback((): {
+    srcElem: HTMLVideoElement | HTMLCanvasElement | HTMLImageElement | null;
+    srcW: number;
+    srcH: number;
+  } => {
+    if (source === 'virtual') {
+      const vCanvas = virtualCanvasRef.current;
+      if (vCanvas && vCanvas.width > 0) {
+        renderVirtualBoardToCanvas(
+          vCanvas,
+          virtualChessRef.current.fen(),
+          config.orientation,
+          virtualLastMove,
+          simulateLightingNoise
+        );
+        return { srcElem: vCanvas, srcW: vCanvas.width, srcH: vCanvas.height };
+      }
+    } else if (source === 'camera') {
+      const vid = videoRef.current;
+      if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+        return { srcElem: vid, srcW: vid.videoWidth, srcH: vid.videoHeight };
+      }
+    } else if (source === 'image') {
+      const img = uploadedImgRef.current;
+      if (img && img.complete && img.naturalWidth > 0) {
+        return { srcElem: img, srcW: img.naturalWidth, srcH: img.naturalHeight };
+      }
+    }
+    return { srcElem: null, srcW: 0, srcH: 0 };
+  }, [config.orientation, simulateLightingNoise, source, virtualLastMove]);
+
+  const handleCaptureFrame = useCallback(async () => {
+    if (isCapturingFrameRef.current || isScanningFenRef.current) return;
+    isCapturingFrameRef.current = true;
+    setIsCapturingFrame(true);
+    setScanError(null);
+
+    try {
+      unlockAudioContext();
+      const pipeline = pipelineRef.current;
+      if (!pipeline) return;
+
+      let activeRoi = roi;
+      let activeAspectRatio = stageAspectState.ratio;
+      let useCameraFrame = source === 'camera';
+
+      // If still on default virtual source without explicit virtual interaction, start the camera automatically.
+      const shouldAutoBootCamera =
+        (source === 'virtual' &&
+          !virtualTouchedRef.current &&
+          presetStepIndex === 0 &&
+          !virtualLastMove) ||
+        (source === 'camera' &&
+          (!isCameraReady ||
+            !videoRef.current ||
+            videoRef.current.readyState < 2 ||
+            videoRef.current.videoWidth === 0));
+
+      let cameraJustBooted = false;
+      if (shouldAutoBootCamera) {
+        if (source !== 'camera') {
+          setSource('camera');
+          useCameraFrame = true;
+          const defaultCamAspect: StageAspectState = { bucket: '16:9', ratio: 16 / 9 };
+          activeAspectRatio = defaultCamAspect.ratio;
+          activeRoi = computeFitRoi(1920, 1080, defaultCamAspect.ratio, 0.96);
+          setStageAspectState(defaultCamAspect);
+          setRoi(activeRoi);
+        }
+
+        const started = await startCameraStream();
+        if (!started) {
+          setScanError(streamErrorRef.current || t.cameraAccessFailed);
+          return;
+        }
+        cameraJustBooted = true;
+      }
+
+      let srcElem: HTMLVideoElement | HTMLCanvasElement | HTMLImageElement | null = null;
+      let srcW = 0;
+      let srcH = 0;
+
+      if (useCameraFrame) {
+        const readyDims = await waitForReadyVideoFrame(4500);
+        const vid = videoRef.current;
+        if (!readyDims || !vid || vid.readyState < 2 || vid.videoWidth === 0) {
+          setScanError(t.noActiveFrameError);
+          return;
+        }
+        srcElem = vid;
+        srcW = readyDims.width;
+        srcH = readyDims.height;
+
+        if (cameraJustBooted) {
+          const nextAspect = resolveStageAspectBucket(srcW, srcH);
+          activeAspectRatio = nextAspect.ratio;
+          activeRoi = computeFitRoi(srcW, srcH, nextAspect.ratio, 0.96);
+          setStageAspectState(nextAspect);
+          setRoi(activeRoi);
+        }
+      } else {
+        const resolved = resolveActiveSourceFrame();
+        srcElem = resolved.srcElem;
+        srcW = resolved.srcW;
+        srcH = resolved.srcH;
+      }
+
+      if (!srcElem || srcW === 0 || srcH === 0) {
+        setScanError(t.noActiveFrameError);
+        return;
+      }
+
+      const processRes = pipeline.processFrame(
+        srcElem,
+        srcW,
+        srcH,
+        activeRoi,
+        config,
+        viewMode,
+        processedCanvasRef.current,
+        chessRef.current.fen(),
+        false,
+        activeAspectRatio
+      );
+      setTelemetry(processRes.telemetry);
+      setTelemetryHistory((prev) => [...prev.slice(-39), processRes.telemetry]);
+      setSquareMetrics(processRes.squareMetrics);
+      setSquareCoordinates(processRes.squareCoordinates);
+      setMaxDelta(processRes.maxDelta);
+
+      const dataUrl = pipeline.captureRoiDataUrl(
+        srcElem,
+        srcW,
+        srcH,
+        activeRoi,
+        config.orientation,
+        960,
+        true,
+        activeAspectRatio
+      );
+      if (!dataUrl) {
+        setScanError(t.roiCaptureError);
+        return;
+      }
+
+      const capturedAt = new Date().toLocaleTimeString(meta.locale, {
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+
+      const warpedImgData = pipeline.captureWarpedRoiImageData(
+        srcElem,
+        srcW,
+        srcH,
+        activeRoi,
+        512,
+        activeAspectRatio
+      );
+      frozenWarpedImageDataRef.current = warpedImgData;
+      setFrozenCapture({ imageUrl: dataUrl, capturedAt });
+
+      // Perform immediate on-device 64-square visual analysis to update the second digital board without spending cloud quota
+      const localVisualMatch = warpedImgData
+        ? matchBoardFromWarpedRgba(warpedImgData, config.orientation, chessRef.current.fen())
+        : null;
+
+      let matchedFen: string | null = null;
+      let detectedMove: { from?: string; to?: string; san: string; uci: string } | null = null;
+      let flippedForBlack = config.orientation === 'black';
+
+      if (localVisualMatch) {
+        try {
+          const canonicalFen = new Chess(localVisualMatch.fen).fen();
+          const applied = applyCustomFen(canonicalFen, true);
+          if (applied) {
+            matchedFen = canonicalFen;
+            detectedMove = localVisualMatch.detectedMove;
+            flippedForBlack = localVisualMatch.flippedForBlack;
+
+            if (detectedMove?.from && detectedMove?.to) {
+              setLastMove({
+                from: detectedMove.from,
+                to: detectedMove.to,
+                san: detectedMove.san,
+                uci: detectedMove.uci,
+                source: 'vision',
+                detectedAt: Date.now(),
+              });
+              setMoveHistory([
+                {
+                  ply: chessRef.current.history().length || 1,
+                  san: detectedMove.san,
+                  uci: detectedMove.uci,
+                  fen: canonicalFen,
+                  source: 'vision',
+                  timestamp: capturedAt,
+                },
+              ]);
+            }
+
+            const turnLabel = localVisualMatch.turn === 'b' ? t.blackName : t.whiteName;
+            setLastDetectedInfo(
+              t.localVisualMatchedSummary(
+                localVisualMatch.confidence,
+                turnLabel,
+                detectedMove?.san ?? null
+              )
+            );
+          }
+        } catch {
+          matchedFen = null;
+        }
+      }
+
+      if (!matchedFen) {
+        setLastDetectedInfo(t.capturedReadyBadge);
+      }
+
+      setCapturedPreview({
+        imageUrl: dataUrl,
+        capturedAt,
+        orientation: config.orientation,
+        flippedForBlack,
+        detectedOpponentMove: detectedMove,
+        bestMoveSan: null,
+        bestMoveUci: null,
+        evaluationLabel: null,
+        fen: matchedFen ?? chessRef.current.fen(),
+      });
+
+      if (moveSoundEnabled) {
+        playMoveTapSound(false);
+      }
+
+      if (matchedFen) {
+        const uciResult = await runStockfishAnalysis(matchedFen, searchDepth, detectedMove);
+        if (uciResult) {
+          setCapturedPreview({
+            imageUrl: dataUrl,
+            capturedAt,
+            orientation: config.orientation,
+            flippedForBlack,
+            detectedOpponentMove: detectedMove,
+            bestMoveSan: uciResult.bestMoveSan ?? null,
+            bestMoveUci: uciResult.bestMove ?? null,
+            evaluationLabel: uciResult.evaluationLabel ?? null,
+            fen: matchedFen,
+          });
+        }
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null && 'message' in err
+          ? String((err as { message?: unknown }).message ?? '')
+          : typeof err === 'string'
+          ? err
+          : '';
+      setScanError(msg || t.roiCaptureError);
+    } finally {
+      isCapturingFrameRef.current = false;
+      setIsCapturingFrame(false);
+    }
+  }, [
+    applyCustomFen,
+    config,
+    isCameraReady,
+    meta.locale,
+    moveSoundEnabled,
+    presetStepIndex,
+    resolveActiveSourceFrame,
+    roi,
+    runStockfishAnalysis,
+    searchDepth,
+    source,
+    stageAspectState.ratio,
+    startCameraStream,
+    t,
+    viewMode,
+    virtualLastMove,
+    waitForReadyVideoFrame,
+  ]);
+
   const handleScanBoardFen = useCallback(
     async (isAuto = false) => {
       if (isScanningFenRef.current) return;
@@ -997,51 +1375,79 @@ export default function App() {
       const pipeline = pipelineRef.current;
       if (!pipeline) return;
 
-      let srcElem: HTMLVideoElement | HTMLCanvasElement | HTMLImageElement | null = null;
-      let srcW = 0;
-      let srcH = 0;
+      let dataUrl: string | null = null;
+      let capturedAt: string;
+      let warpedImgData: ImageData | null = null;
 
-      if (source === 'virtual') {
-        const vCanvas = virtualCanvasRef.current;
-        if (vCanvas) {
-          srcElem = vCanvas;
-          srcW = vCanvas.width;
-          srcH = vCanvas.height;
+      if (!isAuto && frozenCapture?.imageUrl) {
+        dataUrl = frozenCapture.imageUrl;
+        capturedAt = frozenCapture.capturedAt;
+        warpedImgData = frozenWarpedImageDataRef.current;
+        frozenWarpedImageDataRef.current = null;
+        setFrozenCapture(null);
+      } else {
+        const { srcElem, srcW, srcH } = resolveActiveSourceFrame();
+        if (!srcElem || srcW === 0 || srcH === 0) {
+          if (!isAuto) setScanError(t.noActiveFrameError);
+          return;
         }
-      } else if (source === 'camera') {
-        const vid = videoRef.current;
-        if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
-          srcElem = vid;
-          srcW = vid.videoWidth;
-          srcH = vid.videoHeight;
+
+        if (!isAuto) {
+          const processRes = pipeline.processFrame(
+            srcElem,
+            srcW,
+            srcH,
+            roi,
+            config,
+            viewMode,
+            processedCanvasRef.current,
+            chessRef.current.fen(),
+            false,
+            stageAspectState.ratio
+          );
+          setTelemetry(processRes.telemetry);
+          setSquareMetrics(processRes.squareMetrics);
+          setSquareCoordinates(processRes.squareCoordinates);
+          setMaxDelta(processRes.maxDelta);
         }
-      } else if (source === 'image') {
-        const img = uploadedImgRef.current;
-        if (img && img.complete && img.naturalWidth > 0) {
-          srcElem = img;
-          srcW = img.naturalWidth;
-          srcH = img.naturalHeight;
+
+        warpedImgData = pipeline.captureWarpedRoiImageData(
+          srcElem,
+          srcW,
+          srcH,
+          roi,
+          512,
+          stageAspectState.ratio
+        );
+
+        // Capture raw screen-space ROI (bottom half = player area; Black flip happens programmatically on the 8x8 matrix)
+        dataUrl = pipeline.captureRoiDataUrl(
+          srcElem,
+          srcW,
+          srcH,
+          roi,
+          config.orientation,
+          960,
+          true,
+          stageAspectState.ratio
+        );
+        if (!dataUrl) {
+          if (!isAuto) setScanError(t.roiCaptureError);
+          return;
         }
+
+        capturedAt = new Date().toLocaleTimeString(meta.locale, {
+          hour12: false,
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
       }
 
-      if (!srcElem || srcW === 0 || srcH === 0) {
-        if (!isAuto) setScanError(t.noActiveFrameError);
-        return;
-      }
-
-      // Capture raw screen-space ROI (bottom half = player area; Black flip happens programmatically on the 8x8 matrix)
-      const dataUrl = pipeline.captureRoiDataUrl(srcElem, srcW, srcH, roi, config.orientation, 640, true);
-      if (!dataUrl) {
-        if (!isAuto) setScanError(t.roiCaptureError);
-        return;
-      }
-
-      const capturedAt = new Date().toLocaleTimeString(meta.locale, {
-        hour12: false,
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
+      // Run client-side 64-square pixel visual matching immediately (guides AI + provides exact offline fallback)
+      const localVisualMatch = warpedImgData
+        ? matchBoardFromWarpedRgba(warpedImgData, config.orientation, chessRef.current.fen())
+        : null;
 
       if (!isAuto) {
         setCapturedPreview({
@@ -1057,93 +1463,13 @@ export default function App() {
         });
       }
 
-      const boardFenUrl = resolveVisionSnapshotUrl(visionApiUrl, externalServerUrl);
-      if (!isOnline || !boardFenUrl) {
-        setScanError(t.aiScanCloudRequired);
-        return;
-      }
-
-      isScanningFenRef.current = true;
-      setIsScanningFen(true);
-      try {
-        const authHeaders = await getAuthorizedClientHeaders(externalServerUrl, externalServerId);
-        const res = await fetch(boardFenUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...authHeaders,
-          },
-          body: JSON.stringify({
-            imageBase64: dataUrl,
-            mimeType: 'image/jpeg',
-            playerColor: config.orientation,
-            currentFen: chessRef.current.fen(),
-          }),
-        });
-        const data = await parseJsonResponse<{
-          fen?: string;
-          boardFen?: string;
-          ranks?: string[];
-          turn?: 'w' | 'b';
-          screenMatrix?: BoardMatrix8x8;
-          boardMatrix?: BoardMatrix8x8;
-          flippedForBlack?: boolean;
-        }>(res, t.aiScanReadFailed, t);
-
-        let resolvedFen = (data.fen ?? data.boardFen ?? '').trim();
-        let resolvedTurn: 'w' | 'b' =
-          data.turn === 'b' ? 'b' : data.turn === 'w' ? 'w' : config.orientation === 'black' ? 'b' : 'w';
-        let flippedForBlack = config.orientation === 'black';
-        let detectedOpponentMove: { from?: string; to?: string; san: string; uci: string } | null = null;
-
-        let candidateMatrix: BoardMatrix8x8 | null = null;
-        if (Array.isArray(data.screenMatrix) && data.screenMatrix.length === 8) {
-          candidateMatrix = data.screenMatrix;
-        } else if (Array.isArray(data.boardMatrix) && data.boardMatrix.length === 8) {
-          candidateMatrix = data.boardMatrix;
-        } else if (Array.isArray(data.ranks) && data.ranks.length === 8) {
-          candidateMatrix = rowsToBoardMatrix(data.ranks);
-        }
-
-        if (candidateMatrix) {
-          const matrixResult = analyzeBoardMatrixPerspective(
-            candidateMatrix,
-            config.orientation,
-            chessRef.current.fen()
-          );
-          resolvedFen = matrixResult.fen;
-          resolvedTurn = matrixResult.turn;
-          flippedForBlack = matrixResult.flippedForBlack;
-          if (matrixResult.detectedOpponentMove) {
-            detectedOpponentMove = {
-              from: matrixResult.detectedOpponentMove.from,
-              to: matrixResult.detectedOpponentMove.to,
-              san: matrixResult.detectedOpponentMove.san,
-              uci: matrixResult.detectedOpponentMove.uci,
-            };
-          }
-        } else if (resolvedFen) {
-          // Support external endpoints returning piece-placement only (1 field) or partial FEN
-          const fenFields = resolvedFen.split(/\s+/);
-          if (fenFields.length === 1) {
-            resolvedFen = `${fenFields[0]} ${resolvedTurn} - - 0 1`;
-          } else if (fenFields.length < 4) {
-            resolvedFen = `${fenFields[0]} ${fenFields[1] ?? resolvedTurn} ${fenFields[2] ?? '-'} - 0 1`;
-          }
-        }
-
-        if (!resolvedFen) {
-          throw new Error(t.aiScanReadFailed);
-        }
-
-        // Normalize via chess.js to validate and compare placement
-        let canonicalFen: string;
-        try {
-          canonicalFen = new Chess(resolvedFen).fen();
-        } catch {
-          throw new Error(t.illegalBoardPosition);
-        }
-
+      const applyResolvedScanResult = async (
+        canonicalFen: string,
+        resolvedTurn: 'w' | 'b',
+        flippedForBlack: boolean,
+        detectedOpponentMove: { from?: string; to?: string; san: string; uci: string } | null,
+        summaryText: string
+      ) => {
         const nextPlacement = canonicalFen.split(' ')[0];
         const currentPlacement = chessRef.current.fen().split(' ')[0];
         const placementChanged = nextPlacement !== currentPlacement;
@@ -1172,16 +1498,8 @@ export default function App() {
           playMoveTapSound(false);
         }
 
-        const perspectiveLabel = flippedForBlack ? t.perspectiveBlackFlipped : t.perspectiveWhiteBottom;
-        setLastDetectedInfo(
-          t.scanReadSummary(
-            perspectiveLabel,
-            detectedOpponentMove?.san ?? null,
-            resolvedTurn === 'b' ? t.blackName : t.whiteName
-          )
-        );
+        setLastDetectedInfo(summaryText);
 
-        // Immediately run LOCAL Stockfish WebAssembly UCI analysis for the newly placed position
         const uciResult = await runStockfishAnalysis(
           canonicalFen,
           searchDepth,
@@ -1199,7 +1517,158 @@ export default function App() {
           evaluationLabel: uciResult?.evaluationLabel ?? null,
           fen: canonicalFen,
         });
+        void resolvedTurn;
+      };
+
+      const boardFenUrl = resolveVisionSnapshotUrl(visionApiUrl, externalServerUrl);
+      if (!isOnline || !boardFenUrl) {
+        if (localVisualMatch) {
+          try {
+            const canonicalFen = new Chess(localVisualMatch.fen).fen();
+            const turnLabel = localVisualMatch.turn === 'b' ? t.blackName : t.whiteName;
+            await applyResolvedScanResult(
+              canonicalFen,
+              localVisualMatch.turn,
+              localVisualMatch.flippedForBlack,
+              localVisualMatch.detectedMove,
+              t.localVisualMatchedSummary(
+                localVisualMatch.confidence,
+                turnLabel,
+                localVisualMatch.detectedMove?.san ?? null
+              )
+            );
+            return;
+          } catch {
+            // Fall through to cloud required message if invalid
+          }
+        }
+        setScanError(t.aiScanCloudRequired);
+        return;
+      }
+
+      isScanningFenRef.current = true;
+      setIsScanningFen(true);
+      try {
+        const authHeaders = await getAuthorizedClientHeaders(externalServerUrl, externalServerId);
+        const res = await fetch(boardFenUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders,
+          },
+          body: JSON.stringify({
+            imageBase64: dataUrl,
+            mimeType: 'image/jpeg',
+            playerColor: config.orientation,
+            currentFen: chessRef.current.fen(),
+            visualHintRows: localVisualMatch?.visualHintRows,
+          }),
+        });
+        const data = await parseJsonResponse<{
+          fen?: string;
+          boardFen?: string;
+          ranks?: string[];
+          turn?: 'w' | 'b';
+          screenMatrix?: BoardMatrix8x8;
+          boardMatrix?: BoardMatrix8x8;
+          flippedForBlack?: boolean;
+        }>(res, t.aiScanReadFailed, t);
+
+        let resolvedFen = (data.fen ?? data.boardFen ?? '').trim();
+        let resolvedTurn: 'w' | 'b' =
+          data.turn === 'b' ? 'b' : data.turn === 'w' ? 'w' : config.orientation === 'black' ? 'b' : 'w';
+        let flippedForBlack = config.orientation === 'black';
+        let detectedOpponentMove: { from?: string; to?: string; san: string; uci: string } | null = null;
+        let visualAgreementPct: number | null = null;
+
+        let candidateMatrix: BoardMatrix8x8 | null = null;
+        if (Array.isArray(data.screenMatrix) && data.screenMatrix.length === 8) {
+          candidateMatrix = data.screenMatrix;
+        } else if (Array.isArray(data.boardMatrix) && data.boardMatrix.length === 8) {
+          candidateMatrix = data.boardMatrix;
+        } else if (Array.isArray(data.ranks) && data.ranks.length === 8) {
+          candidateMatrix = rowsToBoardMatrix(data.ranks);
+        }
+
+        if (candidateMatrix) {
+          const verified = verifyAiMatrixWithVisuals(
+            candidateMatrix,
+            localVisualMatch,
+            config.orientation,
+            chessRef.current.fen()
+          );
+          resolvedFen = verified.fen;
+          resolvedTurn = verified.turn;
+          flippedForBlack = verified.flippedForBlack;
+          visualAgreementPct = verified.visualAgreementPct;
+          if (verified.detectedOpponentMove) {
+            detectedOpponentMove = verified.detectedOpponentMove;
+          }
+        } else if (resolvedFen) {
+          const fenFields = resolvedFen.split(/\s+/);
+          if (fenFields.length === 1) {
+            resolvedFen = `${fenFields[0]} ${resolvedTurn} - - 0 1`;
+          } else if (fenFields.length < 4) {
+            resolvedFen = `${fenFields[0]} ${fenFields[1] ?? resolvedTurn} ${fenFields[2] ?? '-'} - 0 1`;
+          }
+          // Preserve unused import cleanly for strict TS
+          void analyzeBoardMatrixPerspective;
+        }
+
+        if (!resolvedFen) {
+          throw new Error(t.aiScanReadFailed);
+        }
+
+        let canonicalFen: string;
+        try {
+          canonicalFen = new Chess(resolvedFen).fen();
+        } catch {
+          throw new Error(t.illegalBoardPosition);
+        }
+
+        const turnLabel = resolvedTurn === 'b' ? t.blackName : t.whiteName;
+        const perspectiveLabel = flippedForBlack ? t.perspectiveBlackFlipped : t.perspectiveWhiteBottom;
+        const summary =
+          visualAgreementPct !== null
+            ? t.hybridVisualMatchedSummary(
+                visualAgreementPct,
+                turnLabel,
+                detectedOpponentMove?.san ?? null
+              )
+            : t.scanReadSummary(
+                perspectiveLabel,
+                detectedOpponentMove?.san ?? null,
+                turnLabel
+              );
+
+        await applyResolvedScanResult(
+          canonicalFen,
+          resolvedTurn,
+          flippedForBlack,
+          detectedOpponentMove,
+          summary
+        );
       } catch (err) {
+        if (localVisualMatch) {
+          try {
+            const canonicalFen = new Chess(localVisualMatch.fen).fen();
+            const turnLabel = localVisualMatch.turn === 'b' ? t.blackName : t.whiteName;
+            await applyResolvedScanResult(
+              canonicalFen,
+              localVisualMatch.turn,
+              localVisualMatch.flippedForBlack,
+              localVisualMatch.detectedMove,
+              t.localVisualMatchedSummary(
+                localVisualMatch.confidence,
+                turnLabel,
+                localVisualMatch.detectedMove?.san ?? null
+              )
+            );
+            return;
+          } catch {
+            // Fall through to showing error if local match was also invalid
+          }
+        }
         if (!isAuto) {
           setScanError(err instanceof Error ? err.message : t.aiScanGenericFailed);
         }
@@ -1210,50 +1679,23 @@ export default function App() {
     },
     [
       applyCustomFen,
-      config.orientation,
+      config,
       externalServerId,
       externalServerUrl,
+      frozenCapture,
       isOnline,
       meta.locale,
       moveSoundEnabled,
+      resolveActiveSourceFrame,
       roi,
       runStockfishAnalysis,
       searchDepth,
-      source,
+      stageAspectState.ratio,
       t,
+      viewMode,
       visionApiUrl,
     ]
   );
-
-  useEffect(() => {
-    autoScanPiecesRef.current = autoScanPieces;
-    handleScanBoardFenRef.current = handleScanBoardFen;
-  }, [autoScanPieces, handleScanBoardFen]);
-
-  // Automatic external API snapshot scanning & piece placement loop
-  useEffect(() => {
-    if (!autoScanPieces || !isOnline || !resolvedVisionEndpoint) return;
-    if (source === 'image') {
-      void handleScanBoardFen(true);
-      return;
-    }
-    if (!isStreaming) return;
-
-    const initialTimer = globalThis.setTimeout(() => {
-      void handleScanBoardFen(true);
-    }, 650);
-    const intervalId = globalThis.setInterval(() => {
-      void handleScanBoardFen(true);
-    }, 5500);
-    return () => {
-      globalThis.clearTimeout(initialTimer);
-      globalThis.clearInterval(intervalId);
-      if (cameraSettleScanTimerRef.current !== null) {
-        globalThis.clearTimeout(cameraSettleScanTimerRef.current);
-        cameraSettleScanTimerRef.current = null;
-      }
-    };
-  }, [autoScanPieces, isOnline, isStreaming, resolvedVisionEndpoint, source, handleScanBoardFen]);
 
   // Re-process static uploaded image only when image, ROI, config, or viewMode changes
   useEffect(() => {
@@ -1270,52 +1712,48 @@ export default function App() {
       config,
       viewMode,
       processedCanvasRef.current,
-      chessRef.current.fen()
+      chessRef.current.fen(),
+      false,
+      stageAspectState.ratio
     );
     setTelemetry(res.telemetry);
     setSquareMetrics(res.squareMetrics);
     setSquareCoordinates(res.squareCoordinates);
     setMaxDelta(res.maxDelta);
-  }, [source, uploadedImageTick, roi, config, viewMode]);
+  }, [source, uploadedImageTick, roi, config, viewMode, stageAspectState.ratio]);
 
   const handleUploadImageFile = (file: File) => {
     stopMediaTracks();
     setScanError(null);
+    setFrozenCapture(null);
+    frozenWarpedImageDataRef.current = null;
     setSource('image');
-    setIsStreaming(false);
+    setIsCameraReady(false);
     const reader = new FileReader();
+    reader.onerror = () => {
+      setScanError(t.roiCaptureError);
+    };
     reader.onload = () => {
       if (uploadedImgRef.current && typeof reader.result === 'string') {
         const img = uploadedImgRef.current;
+        img.onerror = () => {
+          setScanError(t.roiCaptureError);
+        };
         img.onload = () => {
+          const pipeline = pipelineRef.current;
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            setRoi(computeFitRoi(img.naturalWidth, img.naturalHeight, 1));
+            const nextAspect = resolveStageAspectBucket(img.naturalWidth, img.naturalHeight);
+            setStageAspectState(nextAspect);
+            setRoi(computeFitRoi(img.naturalWidth, img.naturalHeight, nextAspect.ratio, 0.96));
           }
-          pipelineRef.current?.resetBaseline();
-          setUploadedImageTick((t) => t + 1);
+          pipeline?.resetBaseline();
+          setUploadedImageTick((tick) => tick + 1);
+          setLastDetectedInfo(t.manualModeStatus);
         };
         img.src = reader.result;
       }
     };
     reader.readAsDataURL(file);
-  };
-
-  const handleToggleStream = () => {
-    unlockAudioContext();
-    if (isStreaming) {
-      setIsStreaming(false);
-      if (source === 'camera') {
-        stopMediaTracks();
-      }
-    } else if (source === 'camera') {
-      void startCameraStream();
-    } else {
-      if (source === 'image') {
-        setSource('virtual');
-      }
-      pipelineRef.current?.resetBaseline();
-      setIsStreaming(true);
-    }
   };
 
   const handleClearAppCache = useCallback(async () => {
@@ -1436,7 +1874,11 @@ export default function App() {
       {/* Main Workspace Container (offset below empty fixed black top bar) */}
       <main
         className={`relative z-10 flex-1 w-full mx-auto px-2 sm:px-6 pt-16 sm:pt-18 pb-4 sm:pb-6 space-y-4 sm:space-y-6 ${
-          activeWorkspaceTab === 'online' ? 'max-w-[1540px]' : 'max-w-[1440px]'
+          activeWorkspaceTab === 'online' ||
+          activeWorkspaceTab === 'analyzer' ||
+          activeWorkspaceTab === 'coach'
+            ? 'max-w-[1720px]'
+            : 'max-w-[1440px]'
         }`}
       >
         {/* Unified Brand, Control & Protection Bar Directly Below Empty Black Top Bar */}
@@ -1470,23 +1912,14 @@ export default function App() {
                   bestMoveLabel: analysis?.bestMoveSan || analysis?.bestMove || null,
                   evalLabel: analysis?.evaluationLabel || null,
                   activeTab: activeWorkspaceTab,
+                  source,
+                  viewMode,
+                  isStreaming: false,
                   videoEl: videoRef.current,
                   processedCanvas: processedCanvasRef.current,
                   virtualCanvas: virtualCanvasRef.current,
                 }}
               />
-              <button
-                type="button"
-                onClick={handleToggleStream}
-                aria-pressed={isStreaming}
-                className={`px-2.5 py-1.5 sm:px-3.5 sm:py-1.5 text-[11px] sm:text-xs font-bold rounded-lg transition-all duration-150 active:scale-[0.985] whitespace-nowrap shrink-0 shadow-sm cursor-pointer ${
-                  isStreaming
-                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                    : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
-                }`}
-              >
-                {isStreaming ? t.stopMonitoring : t.startMonitoring}
-              </button>
             </div>
           </div>
 
@@ -1622,15 +2055,12 @@ export default function App() {
               </nav>
 
               <div className="flex flex-wrap items-center gap-2 text-[11px] sm:text-xs text-slate-200">
-                <span>
-                  {t.streamStatusLabel}{' '}
-                  <strong className={isStreaming ? 'text-emerald-300 font-bold' : 'text-slate-100 font-semibold'}>
-                    {isStreaming ? t.streamActive : t.streamPaused}
-                  </strong>
+                <span className="font-mono font-semibold tabular-nums text-cyan-200">
+                  {t.manualModeStatus}
                 </span>
                 <span aria-hidden="true" className="text-slate-600">·</span>
                 <span className="font-mono font-semibold tabular-nums text-white" dir="ltr">
-                  {config.resolution}px @ {config.targetFps} FPS
+                  {config.resolution}px
                 </span>
                 <span aria-hidden="true" className="text-slate-600">·</span>
                 <span className="font-mono font-semibold tabular-nums text-white" dir="ltr">
@@ -1804,10 +2234,13 @@ export default function App() {
         {/* Primary 3-Zone Workspace Grid */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 sm:gap-5 items-start">
           {/* Column 1: Live OpenCV Vision Capture Stage */}
-          <div id="vision-stage" className="xl:col-span-5">
+          <div
+            id="vision-stage"
+            className={isExpandedVisionFrame ? 'xl:col-span-12' : 'xl:col-span-5'}
+          >
             <LiveVisionStage
               source={source}
-              isStreaming={isStreaming}
+              isCameraReady={isCameraReady}
               viewMode={viewMode}
               roi={roi}
               orientation={config.orientation}
@@ -1825,8 +2258,9 @@ export default function App() {
               selectedPresetId={selectedPresetId}
               presetStepIndex={presetStepIndex}
               simulateLightingNoise={simulateLightingNoise}
+              viewportAspectBucket={stageAspectState.bucket}
+              isExpandedFrame={isExpandedVisionFrame}
               onSelectSource={handleSelectSource}
-              onToggleStream={handleToggleStream}
               onChangeViewMode={setViewMode}
               onUpdateRoi={setRoi}
               onResetRoi={() => {
@@ -1838,7 +2272,12 @@ export default function App() {
                   videoRef.current.videoWidth > 0
                 ) {
                   setRoi(
-                    computeFitRoi(videoRef.current.videoWidth, videoRef.current.videoHeight, 1)
+                    computeFitRoi(
+                      videoRef.current.videoWidth,
+                      videoRef.current.videoHeight,
+                      stageAspectState.ratio,
+                      0.96
+                    )
                   );
                 } else if (
                   source === 'image' &&
@@ -1849,40 +2288,92 @@ export default function App() {
                     computeFitRoi(
                       uploadedImgRef.current.naturalWidth,
                       uploadedImgRef.current.naturalHeight,
-                      1
+                      stageAspectState.ratio,
+                      0.96
                     )
                   );
                 } else {
                   setRoi([
-                    { x: 0.22, y: 0.22 },
-                    { x: 0.78, y: 0.22 },
-                    { x: 0.78, y: 0.78 },
-                    { x: 0.22, y: 0.78 },
+                    { x: 0.04, y: 0.04 },
+                    { x: 0.96, y: 0.04 },
+                    { x: 0.96, y: 0.96 },
+                    { x: 0.04, y: 0.96 },
                   ]);
                 }
                 pipelineRef.current?.captureBaselineNextFrame();
               }}
-              onCalibrateBaseline={() => {
+              onExpandFullRoi={() => {
+                if (source === 'virtual') {
+                  setRoi(DEFAULT_VIRTUAL_ROI);
+                } else if (
+                  source === 'camera' &&
+                  videoRef.current &&
+                  videoRef.current.videoWidth > 0
+                ) {
+                  setRoi(
+                    computeFullRenderedRoi(
+                      videoRef.current.videoWidth,
+                      videoRef.current.videoHeight,
+                      stageAspectState.ratio,
+                      0.99
+                    )
+                  );
+                } else if (
+                  source === 'image' &&
+                  uploadedImgRef.current &&
+                  uploadedImgRef.current.naturalWidth > 0
+                ) {
+                  setRoi(
+                    computeFullRenderedRoi(
+                      uploadedImgRef.current.naturalWidth,
+                      uploadedImgRef.current.naturalHeight,
+                      stageAspectState.ratio,
+                      0.99
+                    )
+                  );
+                } else {
+                  setRoi([
+                    { x: 0.01, y: 0.01 },
+                    { x: 0.99, y: 0.01 },
+                    { x: 0.99, y: 0.99 },
+                    { x: 0.01, y: 0.99 },
+                  ]);
+                }
                 pipelineRef.current?.captureBaselineNextFrame();
-                setLastDetectedInfo(t.baselineCalibratedStatus);
               }}
+              onToggleExpandFrame={() => setIsExpandedVisionFrame((v) => !v)}
               onUploadImageFile={handleUploadImageFile}
               onSelectPreset={handleSelectPreset}
               onStepVirtualMove={handleStepVirtualMove}
               onResetVirtualGame={handleResetAll}
-              onToggleLightingNoise={() => setSimulateLightingNoise((v) => !v)}
+              onToggleLightingNoise={() => {
+                virtualTouchedRef.current = true;
+                setSimulateLightingNoise((v) => !v);
+              }}
               moveSoundEnabled={moveSoundEnabled}
               onToggleMoveSound={() => {
                 unlockAudioContext();
                 setMoveSoundEnabled((v) => !v);
               }}
               isScanningFen={isScanningFen}
+              isCapturingFrame={isCapturingFrame}
+              scanError={scanError}
+              frozenCapture={frozenCapture}
+              onCaptureFrame={() => void handleCaptureFrame()}
+              onClearFrozenCapture={() => {
+                frozenWarpedImageDataRef.current = null;
+                setFrozenCapture(null);
+              }}
               onScanBoardFen={() => void handleScanBoardFen()}
+              onApplyBestMove={(uci) => commitSynchronizedMove(uci, 'manual')}
             />
           </div>
 
           {/* Column 2: Synchronized Digital Board + Capture Preview & UCI Best Move Panel Underneath */}
-          <div id="board-stage" className="xl:col-span-4 space-y-3.5 sm:space-y-5">
+          <div
+            id="board-stage"
+            className={`${isExpandedVisionFrame ? 'xl:col-span-6' : 'xl:col-span-4'} space-y-3.5 sm:space-y-5`}
+          >
             <DigitalBoard
               fen={fen}
               orientation={config.orientation}
@@ -1892,6 +2383,7 @@ export default function App() {
               onManualMove={(from, to, promotion) =>
                 commitSynchronizedMove(`${from}${to}${promotion ?? ''}`, 'manual')
               }
+              onApplyBestMove={(uci) => commitSynchronizedMove(uci, 'manual')}
               onFlipOrientation={() => {
                 pipelineRef.current?.captureBaselineNextFrame();
                 setConfig((prev) => ({
@@ -1907,11 +2399,7 @@ export default function App() {
             />
 
             <CapturePreviewPanel
-              isScanningFen={isScanningFen}
               scanError={scanError}
-              onScanBoardFen={() => void handleScanBoardFen(false)}
-              autoScanPieces={autoScanPieces}
-              onToggleAutoScanPieces={() => setAutoScanPieces((v) => !v)}
               visionApiUrl={visionApiUrl}
               resolvedVisionEndpoint={resolvedVisionEndpoint}
               onSaveVisionApiUrl={handleSaveVisionApiUrl}
@@ -1920,8 +2408,6 @@ export default function App() {
                 pipelineRef.current?.captureBaselineNextFrame();
                 setConfig((prev) => ({ ...prev, orientation: nextOrientation }));
               }}
-              opponentMoveOnly={opponentMoveOnly}
-              onToggleOpponentMoveOnly={() => setOpponentMoveOnly((v) => !v)}
               capturedPreview={capturedPreview}
               isAnalyzingBestMove={isAnalyzing}
               onClearCapturedPreview={() => setCapturedPreview(null)}
@@ -1932,7 +2418,7 @@ export default function App() {
           </div>
 
           {/* Column 3: Stockfish UCI Engine + Gemini Voice Coach + Move History */}
-          <div className="xl:col-span-3">
+          <div className={isExpandedVisionFrame ? 'xl:col-span-6' : 'xl:col-span-3'}>
             <AnalysisAndVoicePanel
               analysis={analysis}
               isAnalyzing={isAnalyzing}

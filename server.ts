@@ -259,15 +259,69 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
-  const verifyFirebaseIdToken = async (idToken: string): Promise<{ uid: string } | null> => {
+  type FirebaseTokenVerifyResult =
+    | { ok: true; uid: string }
+    | { ok: false; errorCode: string; retryable: boolean; message: string };
+
+  const verifyFirebaseIdTokenDetailed = async (
+    idToken: string
+  ): Promise<FirebaseTokenVerifyResult> => {
     const cleaned = idToken.trim();
-    if (!cleaned || cleaned.length > 8192) return null;
+    if (!cleaned || cleaned.length > 8192) {
+      return {
+        ok: false,
+        errorCode: 'FIREBASE_TOKEN_INVALID',
+        retryable: false,
+        message: 'رمز جلسة Firebase غير صالح أو مفقود.',
+      };
+    }
     try {
       const decoded = await getFirebaseAdminAuth().verifyIdToken(cleaned);
-      return decoded?.uid ? { uid: decoded.uid } : null;
-    } catch {
-      return null;
+      if (decoded?.uid) {
+        return { ok: true, uid: decoded.uid };
+      }
+      return {
+        ok: false,
+        errorCode: 'FIREBASE_TOKEN_INVALID',
+        retryable: false,
+        message: 'رمز جلسة Firebase لا يحتوي على معرّف مستخدم.',
+      };
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+          ? (err as { code: string }).code
+          : '';
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const lower = `${code} ${rawMsg}`.toLowerCase();
+      const isTransient =
+        lower.includes('network') ||
+        lower.includes('timeout') ||
+        lower.includes('etimedout') ||
+        lower.includes('econnreset') ||
+        lower.includes('enotfound') ||
+        lower.includes('eai_again') ||
+        lower.includes('fetch') ||
+        lower.includes('certificate') ||
+        code === 'auth/internal-error';
+      console.warn('[FirebaseIdToken] verifyIdToken failed:', {
+        code: code || 'unknown',
+        retryable: isTransient,
+        message: rawMsg.slice(0, 180),
+      });
+      return {
+        ok: false,
+        errorCode: isTransient ? 'AUTH_SERVICE_UNAVAILABLE' : 'FIREBASE_TOKEN_INVALID',
+        retryable: isTransient,
+        message: isTransient
+          ? 'خدمة التحقق من الجلسة غير متاحة مؤقتاً، يُرجى إعادة المحاولة.'
+          : 'رمز جلسة Firebase غير صالح أو منتهي الصلاحية.',
+      };
     }
+  };
+
+  const verifyFirebaseIdToken = async (idToken: string): Promise<{ uid: string } | null> => {
+    const res = await verifyFirebaseIdTokenDetailed(idToken);
+    return res.ok ? { uid: res.uid } : null;
   };
 
   const onlineChessHub = new OnlineChessHub(getExpectedServerId, verifyFirebaseIdToken);
@@ -602,6 +656,7 @@ async function startServer() {
       ok: fs.existsSync(active.nodeEnginePath),
       appVersion: SERVER_APP_VERSION,
       serverId: getExpectedServerId(),
+      serverTime: Date.now(),
       engine: active.wasmScript.replace(/\.js$/i, ''),
       installedVersion: active.installedVersion,
       installedSource: active.installedSource,
@@ -784,13 +839,21 @@ async function startServer() {
         imageBase64,
         mimeType = 'image/jpeg',
         playerColor = 'white',
+        visualHintRows,
       } = req.body as {
         imageBase64?: string;
         mimeType?: string;
         playerColor?: 'white' | 'black';
+        visualHintRows?: string[];
       };
 
       const isBlackPerspective = playerColor === 'black';
+      const sanitizedHintRows =
+        Array.isArray(visualHintRows) &&
+        visualHintRows.length === 8 &&
+        visualHintRows.every((r) => typeof r === 'string' && r.length === 8)
+          ? visualHintRows
+          : null;
 
       if (!imageBase64 || typeof imageBase64 !== 'string') {
         res.status(400).json({ error: 'بيانات الصورة مطلوبة لقراءة وضعية الرقعة.' });
@@ -823,6 +886,12 @@ async function startServer() {
                 'Use standard FEN piece letters: uppercase PNBRQK for White pieces (lighter color), lowercase pnbrqk for Black pieces (darker color), and digits 1-8 for consecutive empty squares in each row (or "." per empty square).',
                 'Return "ranks" as an array of exactly 8 strings (top visual row down to bottom visual row), where each row sums to exactly 8 squares.',
                 `The player is playing as ${isBlackPerspective ? 'Black ("b")' : 'White ("w")'} from the bottom half. Ignore random hand shadows or borders.`,
+                ...(sanitizedHintRows
+                  ? [
+                      'Reference OpenCV pixel occupancy scan in exact screen order (W=white piece, B=black piece, .=empty) to avoid skipping/shifting pieces or hallucinating pieces on empty squares — verify visually for exact piece type (P/N/B/R/Q/K):',
+                      sanitizedHintRows.join(' / '),
+                    ]
+                  : []),
                 'Set "turn" to whose move it appears to be ("w" or "b"), preferring the player side if the opponent just moved.',
               ].join('\n'),
             },
@@ -1230,9 +1299,13 @@ async function startServer() {
           res.status(401).json({ error: 'تسجيل الدخول عبر Firebase مطلوب لتحديث ملف اللاعب.' });
           return;
         }
-        const verified = await verifyFirebaseIdToken(fbIdToken);
-        if (!verified) {
-          res.status(401).json({ error: 'رمز جلسة Firebase غير صالح أو منتهي الصلاحية.' });
+        const verified = await verifyFirebaseIdTokenDetailed(fbIdToken);
+        if (!verified.ok) {
+          res.status(verified.retryable ? 503 : 401).json({
+            error: verified.message,
+            code: verified.errorCode,
+            retryable: verified.retryable,
+          });
           return;
         }
         authenticatedUid = verified.uid;
@@ -1275,6 +1348,7 @@ async function startServer() {
       : 'firebase-https';
 
     res.json({
+      serverTime: Date.now(),
       runtimeProvider: runtime.provider,
       runtimeRegion: runtime.region,
       nodes: [
@@ -1330,7 +1404,10 @@ async function startServer() {
             : 'q';
 
         if (!rawFen || !/^[a-h][1-8]$/.test(from) || !/^[a-h][1-8]$/.test(to)) {
-          res.status(400).json({ error: 'إحداثيات النقلة أو وضعية الرقعة غير صالحة.' });
+          res.status(400).json({
+            error: 'إحداثيات النقلة أو وضعية الرقعة غير صالحة.',
+            code: 'INVALID_COORDINATES',
+          });
           return;
         }
 
@@ -1338,7 +1415,10 @@ async function startServer() {
         try {
           chess = new Chess(rawFen);
         } catch {
-          res.status(400).json({ error: 'وضعية FEN غير صالحة.' });
+          res.status(400).json({
+            error: 'وضعية FEN غير صالحة.',
+            code: 'INVALID_FEN',
+          });
           return;
         }
 
@@ -1351,41 +1431,67 @@ async function startServer() {
           !isValidParticipantUid(blackUid) ||
           whiteUid === blackUid
         ) {
-          res.status(400).json({ error: 'بيانات لاعبي الغرفة (whiteUid/blackUid) مطلوبة وغير صالحة.' });
+          res.status(400).json({
+            error: 'بيانات لاعبي الغرفة (whiteUid/blackUid) مطلوبة وغير صالحة.',
+            code: 'INVALID_PARTICIPANTS',
+          });
           return;
         }
 
         const fbIdToken = extractHeaderValue(req, 'x-firebase-id-token');
         if (!hasValidServerApiKey(req)) {
           if (!fbIdToken) {
-            res.status(401).json({ error: 'تسجيل الدخول عبر Firebase مطلوب للتحقق من النقلة.' });
+            res.status(401).json({
+              error: 'تسجيل الدخول عبر Firebase مطلوب للتحقق من النقلة.',
+              code: 'FIREBASE_TOKEN_MISSING',
+            });
             return;
           }
-          const decoded = await verifyFirebaseIdToken(fbIdToken);
-          if (!decoded) {
-            res.status(401).json({ error: 'رمز جلسة Firebase غير صالح أو منتهي الصلاحية.' });
+          const decoded = await verifyFirebaseIdTokenDetailed(fbIdToken);
+          if (!decoded.ok) {
+            res.status(decoded.retryable ? 503 : 401).json({
+              error: decoded.message,
+              code: decoded.errorCode,
+              retryable: decoded.retryable,
+            });
             return;
           }
           if (currentTurn === 'w' && decoded.uid !== whiteUid) {
-            res.status(403).json({ error: 'غير مصرح بتحريك قطع الأبيض في هذا الدور.' });
+            res.status(403).json({
+              error: 'غير مصرح بتحريك قطع الأبيض في هذا الدور.',
+              code: 'NOT_YOUR_TURN',
+            });
             return;
           }
           if (currentTurn === 'b' && decoded.uid !== blackUid) {
-            res.status(403).json({ error: 'غير مصرح بتحريك قطع الأسود في هذا الدور.' });
+            res.status(403).json({
+              error: 'غير مصرح بتحريك قطع الأسود في هذا الدور.',
+              code: 'NOT_YOUR_TURN',
+            });
             return;
           }
         } else if (fbIdToken) {
-          const decoded = await verifyFirebaseIdToken(fbIdToken);
-          if (!decoded) {
-            res.status(401).json({ error: 'رمز جلسة Firebase غير صالح أو منتهي الصلاحية.' });
+          const decoded = await verifyFirebaseIdTokenDetailed(fbIdToken);
+          if (!decoded.ok) {
+            res.status(decoded.retryable ? 503 : 401).json({
+              error: decoded.message,
+              code: decoded.errorCode,
+              retryable: decoded.retryable,
+            });
             return;
           }
           if (currentTurn === 'w' && decoded.uid !== whiteUid) {
-            res.status(403).json({ error: 'غير مصرح بتحريك قطع الأبيض في هذا الدور.' });
+            res.status(403).json({
+              error: 'غير مصرح بتحريك قطع الأبيض في هذا الدور.',
+              code: 'NOT_YOUR_TURN',
+            });
             return;
           }
           if (currentTurn === 'b' && decoded.uid !== blackUid) {
-            res.status(403).json({ error: 'غير مصرح بتحريك قطع الأسود في هذا الدور.' });
+            res.status(403).json({
+              error: 'غير مصرح بتحريك قطع الأسود في هذا الدور.',
+              code: 'NOT_YOUR_TURN',
+            });
             return;
           }
         }
@@ -1398,7 +1504,10 @@ async function startServer() {
         }
 
         if (!moveResult) {
-          res.status(422).json({ error: 'نقلة شطرنج غير قانونية — تم رفضها من الخادم.' });
+          res.status(422).json({
+            error: 'نقلة شطرنج غير قانونية — تم رفضها من الخادم.',
+            code: 'ILLEGAL_MOVE',
+          });
           return;
         }
 

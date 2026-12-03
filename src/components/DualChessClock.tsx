@@ -140,6 +140,12 @@ export function useSystemDualChessClock({
     });
   }, [isGameOver, timedOutSide]);
 
+  const pauseClock = useCallback(() => {
+    setIsRunning(false);
+    userPausedRef.current = true;
+    lastTickAtRef.current = Date.now();
+  }, []);
+
   // Stop ticking if the chess position ended via checkmate/draw
   useEffect(() => {
     if (isGameOver && isRunning) {
@@ -283,6 +289,7 @@ export function useSystemDualChessClock({
     setSoundEnabled,
     timedOutSide,
     toggleRunning,
+    pauseClock,
     resetClock,
     selectPreset: (id: ChessClockPresetId) => resetClock(id),
   };

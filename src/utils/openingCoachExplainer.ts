@@ -1,4 +1,4 @@
-import type { Move } from 'chess.js';
+import { Chess, type Move } from 'chess.js';
 import type { SupportedLanguage } from '../i18n/translations.ts';
 import type { StockfishAnalysisResult } from '../types/chess.ts';
 
@@ -308,3 +308,439 @@ export function buildWrittenMoveExplanation({
 
   return parts.join(' ');
 }
+
+export interface DetailedPositionExplanation {
+  headline: string;
+  theoryParagraph: string;
+  positionAnalysisParagraph: string;
+  tacticalOutlookNote: string;
+  materialLabel: string;
+  centerControlSummary: string;
+  developmentSummary: string;
+  kingSafetySummary: string;
+}
+
+const PIECE_VALUES: Record<'p' | 'n' | 'b' | 'r' | 'q' | 'k', number> = {
+  p: 1,
+  n: 3,
+  b: 3,
+  r: 5,
+  q: 9,
+  k: 0,
+};
+
+const CENTRAL_SQUARES = ['d4', 'e4', 'd5', 'e5'] as const;
+const EXTENDED_CENTRAL_SQUARES = ['c3', 'c4', 'c5', 'c6', 'f3', 'f4', 'f5', 'f6'] as const;
+const FILES_LIST = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const;
+const RANKS_LIST = ['8', '7', '6', '5', '4', '3', '2', '1'] as const;
+
+interface BoardSnapshotStats {
+  whiteMaterial: number;
+  blackMaterial: number;
+  whiteCenterOcc: string[];
+  blackCenterOcc: string[];
+  whiteExtOcc: string[];
+  blackExtOcc: string[];
+  whiteDevelopedMinors: number;
+  blackDevelopedMinors: number;
+  whiteKingSquare: string;
+  blackKingSquare: string;
+  whiteCastled: boolean;
+  blackCastled: boolean;
+  inCheck: boolean;
+  isCheckmate: boolean;
+  isDraw: boolean;
+  turn: 'w' | 'b';
+  legalMovesCount: number;
+}
+
+function inspectChessPosition(fen: string): BoardSnapshotStats {
+  const chess = new Chess(fen);
+  const grid = chess.board();
+  let whiteMaterial = 0;
+  let blackMaterial = 0;
+  const whiteCenterOcc: string[] = [];
+  const blackCenterOcc: string[] = [];
+  const whiteExtOcc: string[] = [];
+  const blackExtOcc: string[] = [];
+  let whiteDevelopedMinors = 0;
+  let blackDevelopedMinors = 0;
+  let whiteKingSquare = 'e1';
+  let blackKingSquare = 'e8';
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const cell = grid[r][c];
+      if (!cell) continue;
+      const sq = `${FILES_LIST[c]}${RANKS_LIST[r]}`;
+      const val = PIECE_VALUES[cell.type];
+      if (cell.color === 'w') {
+        whiteMaterial += val;
+        if ((CENTRAL_SQUARES as readonly string[]).includes(sq)) whiteCenterOcc.push(sq);
+        if ((EXTENDED_CENTRAL_SQUARES as readonly string[]).includes(sq)) whiteExtOcc.push(sq);
+        if ((cell.type === 'n' || cell.type === 'b') && RANKS_LIST[r] !== '1') {
+          whiteDevelopedMinors++;
+        }
+        if (cell.type === 'k') whiteKingSquare = sq;
+      } else {
+        blackMaterial += val;
+        if ((CENTRAL_SQUARES as readonly string[]).includes(sq)) blackCenterOcc.push(sq);
+        if ((EXTENDED_CENTRAL_SQUARES as readonly string[]).includes(sq)) blackExtOcc.push(sq);
+        if ((cell.type === 'n' || cell.type === 'b') && RANKS_LIST[r] !== '8') {
+          blackDevelopedMinors++;
+        }
+        if (cell.type === 'k') blackKingSquare = sq;
+      }
+    }
+  }
+
+  const castlingField = fen.split(' ')[2] ?? '-';
+  const whiteHasCastlingRight = castlingField.includes('K') || castlingField.includes('Q');
+  const blackHasCastlingRight = castlingField.includes('k') || castlingField.includes('q');
+  const whiteCastled =
+    !whiteHasCastlingRight && (whiteKingSquare === 'g1' || whiteKingSquare === 'c1');
+  const blackCastled =
+    !blackHasCastlingRight && (blackKingSquare === 'g8' || blackKingSquare === 'c8');
+
+  return {
+    whiteMaterial,
+    blackMaterial,
+    whiteCenterOcc,
+    blackCenterOcc,
+    whiteExtOcc,
+    blackExtOcc,
+    whiteDevelopedMinors,
+    blackDevelopedMinors,
+    whiteKingSquare,
+    blackKingSquare,
+    whiteCastled,
+    blackCastled,
+    inCheck: chess.inCheck(),
+    isCheckmate: chess.isCheckmate(),
+    isDraw: chess.isDraw(),
+    turn: chess.turn(),
+    legalMovesCount: chess.moves().length,
+  };
+}
+
+export interface BuildDetailedOpeningPositionParams {
+  language: SupportedLanguage;
+  openingName: string;
+  openingSummary: string;
+  whitePlan: string;
+  blackPlan: string;
+  ply: number;
+  totalPlies: number;
+  fen: string;
+  moveSan: string | null;
+  fromSquare: string | null;
+  toSquare: string | null;
+  theoryNote: string;
+  nextExpectedSan: string | null;
+  evalLabel?: string | null;
+}
+
+export function buildDetailedOpeningPositionExplanation({
+  language,
+  openingName,
+  openingSummary,
+  whitePlan,
+  blackPlan,
+  ply,
+  totalPlies,
+  fen,
+  moveSan,
+  fromSquare,
+  toSquare,
+  theoryNote,
+  nextExpectedSan,
+  evalLabel,
+}: BuildDetailedOpeningPositionParams): DetailedPositionExplanation {
+  const stats = inspectChessPosition(fen);
+  const diff = stats.whiteMaterial - stats.blackMaterial;
+  const moverIsWhite = ply % 2 === 1;
+  const moveNumber = Math.max(1, Math.ceil(ply / 2));
+  const moveLabel =
+    ply === 0 || !moveSan ? null : `${moveNumber}${moverIsWhite ? '.' : '...'} ${moveSan}`;
+  const isFinal = ply >= totalPlies;
+
+  if (language === 'ar') {
+    const materialLabel =
+      diff === 0
+        ? 'توازن مادي متكافئ'
+        : diff > 0
+        ? `تفوق مادي للأبيض (+${diff})`
+        : `تفوق مادي للأسود (+${Math.abs(diff)})`;
+
+    const wCenterText =
+      stats.whiteCenterOcc.length > 0
+        ? `الأبيض يشغل ${stats.whiteCenterOcc.join('، ')}`
+        : stats.whiteExtOcc.length > 0
+        ? `الأبيض يراقب الوسط من ${stats.whiteExtOcc.slice(0, 3).join('، ')}`
+        : 'الأبيض لم يدخل قلب الوسط بعد';
+    const bCenterText =
+      stats.blackCenterOcc.length > 0
+        ? `والأسود يواجه في ${stats.blackCenterOcc.join('، ')}`
+        : stats.blackExtOcc.length > 0
+        ? `والأسود يضغط من الأجنحة (${stats.blackExtOcc.slice(0, 3).join('، ')})`
+        : 'والأسود يتحضر للدفاع عن الوسط';
+    const centerControlSummary = `${wCenterText}، ${bCenterText}.`;
+
+    const developmentSummary = `نشر القطع الخفيفة: الأبيض طوّر ${stats.whiteDevelopedMinors} من أصل 4 قطع، والأسود طوّر ${stats.blackDevelopedMinors} من أصل 4 قطع.`;
+
+    const wKingState = stats.whiteCastled
+      ? `ملك الأبيض مؤمّن بالتبييت على ${stats.whiteKingSquare}`
+      : `ملك الأبيض على ${stats.whiteKingSquare} (لم يبيّت بعد)`;
+    const bKingState = stats.blackCastled
+      ? `وملك الأسود مؤمّن بالتبييت على ${stats.blackKingSquare}`
+      : `وملك الأسود على ${stats.blackKingSquare} (لم يبيّت بعد)`;
+    const kingSafetySummary = `${wKingState}، ${bKingState}.${stats.inCheck ? ' تنبيه: الملك مهدد بكش مباشر الآن!' : ''}`;
+
+    const headline =
+      ply === 0
+        ? `الوضعية الابتدائية — ${openingName}`
+        : `الوضعية ${ply} من ${totalPlies}: ${moveLabel}${fromSquare && toSquare ? ` (${fromSquare} → ${toSquare})` : ''}`;
+
+    const theoryParagraph =
+      ply === 0
+        ? `${openingSummary} في هذه الوضعية الابتدائية يمتلك كلا الجانبين جيشاً كاملاً، ويبدأ الأبيض بالمبادرة لتحديد إيقاع اللعب وبناء هيكل الافتتاح.`
+        : `${moverIsWhite ? 'الأبيض' : 'الأسود'} نفّذ نقلة ${moveSan ?? ''}${
+            fromSquare && toSquare ? ` من مربع ${fromSquare} إلى مربع ${toSquare}` : ''
+          }. ${theoryNote} تمنح هذه النقلة ${
+            moverIsWhite ? 'الأبيض' : 'الأسود'
+          } توجيهاً استراتيجياً متناسقاً مع فكرة ${openingName}.`;
+
+    const positionAnalysisParagraph = `قراءة الوضعية الحالية على الرقعة: ${centerControlSummary} ${developmentSummary} ${kingSafetySummary} التوازن المادي: ${materialLabel}${
+      evalLabel ? ` (تقييم المحرك الحالي: ${evalLabel})` : ''
+    }.`;
+
+    const tacticalOutlookNote = isFinal
+      ? `اكتمل الخط الرئيسي لافتتاحية «${openingName}» عند هذه الوضعية. خطة الأبيض المستمرة: ${whitePlan} خطة الأسود المضادة: ${blackPlan} يمكنك الآن إكمال المباراة ضد المدرب من هذا الموقف لتطبيق الأفكار عملياً.`
+      : nextExpectedSan
+      ? `الخطوة التالية في التسلسل هي ${nextExpectedSan} (${
+          stats.turn === 'w' ? 'دور الأبيض' : 'دور الأسود'
+        }؛ متاح حالياً ${stats.legalMovesCount} نقلة قانونية)، وتهدف إلى تعميق الضغط التكتيكي وتنسيق القطع نحو وسط الرقعة.`
+      : `الدور الآن على ${stats.turn === 'w' ? 'الأبيض' : 'الأسود'}.`;
+
+    return {
+      headline,
+      theoryParagraph,
+      positionAnalysisParagraph,
+      tacticalOutlookNote,
+      materialLabel,
+      centerControlSummary,
+      developmentSummary,
+      kingSafetySummary,
+    };
+  }
+
+  if (language === 'fr') {
+    const materialLabel =
+      diff === 0
+        ? 'Équilibre matériel'
+        : diff > 0
+        ? `Avantage matériel Blancs (+${diff})`
+        : `Avantage matériel Noirs (+${Math.abs(diff)})`;
+    const centerControlSummary = `Centre : Blancs sur ${
+      stats.whiteCenterOcc.join(', ') || 'case périphérique'
+    } · Noirs sur ${stats.blackCenterOcc.join(', ') || 'case périphérique'}.`;
+    const developmentSummary = `Pièces mineures développées : Blancs ${stats.whiteDevelopedMinors}/4, Noirs ${stats.blackDevelopedMinors}/4.`;
+    const kingSafetySummary = `Roi blanc en ${stats.whiteKingSquare} (${
+      stats.whiteCastled ? 'roqué' : 'non roqué'
+    }), Roi noir en ${stats.blackKingSquare} (${stats.blackCastled ? 'roqué' : 'non roqué'}).`;
+
+    return {
+      headline:
+        ply === 0 ? `Position initiale — ${openingName}` : `Position ${ply}/${totalPlies} : ${moveLabel}`,
+      theoryParagraph:
+        ply === 0
+          ? `${openingSummary} Les deux camps démarrent avec une structure intacte ; les Blancs ont le trait.`
+          : `${moverIsWhite ? 'Les Blancs' : 'Les Noirs'} jouent ${moveSan ?? ''}${
+              fromSquare && toSquare ? ` (${fromSquare} → ${toSquare})` : ''
+            }. ${theoryNote}`,
+      positionAnalysisParagraph: `${centerControlSummary} ${developmentSummary} ${kingSafetySummary} Matériel : ${materialLabel}${
+        evalLabel ? ` (Éval : ${evalLabel})` : ''
+      }.`,
+      tacticalOutlookNote: isFinal
+        ? `Fin de la ligne principale. Plan Blancs : ${whitePlan} Plan Noirs : ${blackPlan}`
+        : nextExpectedSan
+        ? `Suite théorique attendue : ${nextExpectedSan} (${stats.legalMovesCount} coups légaux disponibles).`
+        : '',
+      materialLabel,
+      centerControlSummary,
+      developmentSummary,
+      kingSafetySummary,
+    };
+  }
+
+  if (language === 'ru') {
+    const materialLabel =
+      diff === 0
+        ? 'Материальное равенство'
+        : diff > 0
+        ? `Перевес белых (+${diff})`
+        : `Перевес чёрных (+${Math.abs(diff)})`;
+    const centerControlSummary = `Центр: белые занимают ${
+      stats.whiteCenterOcc.join(', ') || 'фланговые поля'
+    }, чёрные — ${stats.blackCenterOcc.join(', ') || 'подступы к центру'}.`;
+    const developmentSummary = `Развитие лёгких фигур: белые ${stats.whiteDevelopedMinors}/4, чёрные ${stats.blackDevelopedMinors}/4.`;
+    const kingSafetySummary = `Король белых на ${stats.whiteKingSquare} (${
+      stats.whiteCastled ? 'рокирован' : 'не рокирован'
+    }), король чёрных на ${stats.blackKingSquare} (${stats.blackCastled ? 'рокирован' : 'не рокирован'}).`;
+
+    return {
+      headline:
+        ply === 0 ? `Начальная позиция — ${openingName}` : `Позиция ${ply}/${totalPlies}: ${moveLabel}`,
+      theoryParagraph:
+        ply === 0
+          ? `${openingSummary} Белые начинают партию и задают дебютную структуру.`
+          : `${moverIsWhite ? 'Белые' : 'Чёрные'} сыграли ${moveSan ?? ''}${
+              fromSquare && toSquare ? ` (${fromSquare} → ${toSquare})` : ''
+            }. ${theoryNote}`,
+      positionAnalysisParagraph: `${centerControlSummary} ${developmentSummary} ${kingSafetySummary} Баланс: ${materialLabel}${
+        evalLabel ? ` (Оценка: ${evalLabel})` : ''
+      }.`,
+      tacticalOutlookNote: isFinal
+        ? `Основная линия завершена. План белых: ${whitePlan} План чёрных: ${blackPlan}`
+        : nextExpectedSan
+        ? `Следующий ход по теории: ${nextExpectedSan} (доступно ${stats.legalMovesCount} легальных ходов).`
+        : '',
+      materialLabel,
+      centerControlSummary,
+      developmentSummary,
+      kingSafetySummary,
+    };
+  }
+
+  if (language === 'zh') {
+    const materialLabel =
+      diff === 0 ? '子力均势' : diff > 0 ? `白方子力领先 (+${diff})` : `黑方子力领先 (+${Math.abs(diff)})`;
+    const centerControlSummary = `中心控制：白方占据 ${stats.whiteCenterOcc.join('、') || '外围格'}，黑方占据 ${
+      stats.blackCenterOcc.join('、') || '侧翼控制'
+    }。`;
+    const developmentSummary = `轻子出动：白方 ${stats.whiteDevelopedMinors}/4，黑方 ${stats.blackDevelopedMinors}/4。`;
+    const kingSafetySummary = `白王位于 ${stats.whiteKingSquare}（${
+      stats.whiteCastled ? '已易位' : '未易位'
+    }），黑王位于 ${stats.blackKingSquare}（${stats.blackCastled ? '已易位' : '未易位'}）。`;
+
+    return {
+      headline: ply === 0 ? `初始局面 — ${openingName}` : `第 ${ply}/${totalPlies} 步：${moveLabel}`,
+      theoryParagraph:
+        ply === 0
+          ? `${openingSummary} 双方子力完整，白方先行确立开局体系。`
+          : `${moverIsWhite ? '白方' : '黑方'}走出 ${moveSan ?? ''}${
+              fromSquare && toSquare ? `（${fromSquare} → ${toSquare}）` : ''
+            }。${theoryNote}`,
+      positionAnalysisParagraph: `${centerControlSummary}${developmentSummary}${kingSafetySummary}子力对比：${materialLabel}${
+        evalLabel ? `（引擎评估：${evalLabel}）` : ''
+      }。`,
+      tacticalOutlookNote: isFinal
+        ? `主线已完整演示完毕。白方后续计划：${whitePlan} 黑方应对计划：${blackPlan}`
+        : nextExpectedSan
+        ? `下一标准着法为 ${nextExpectedSan}（当前共有 ${stats.legalMovesCount} 种合法着法）。`
+        : '',
+      materialLabel,
+      centerControlSummary,
+      developmentSummary,
+      kingSafetySummary,
+    };
+  }
+
+  // English
+  const materialLabel =
+    diff === 0
+      ? 'Equal material'
+      : diff > 0
+      ? `White ahead +${diff} material`
+      : `Black ahead +${Math.abs(diff)} material`;
+  const centerControlSummary = `Center occupation: White on ${
+    stats.whiteCenterOcc.join(', ') || 'flank squares'
+  }; Black on ${stats.blackCenterOcc.join(', ') || 'supporting squares'}.`;
+  const developmentSummary = `Minor piece development: White ${stats.whiteDevelopedMinors}/4, Black ${stats.blackDevelopedMinors}/4.`;
+  const kingSafetySummary = `White king on ${stats.whiteKingSquare} (${
+    stats.whiteCastled ? 'castled' : 'uncastled'
+  }); Black king on ${stats.blackKingSquare} (${stats.blackCastled ? 'castled' : 'uncastled'}).${
+    stats.inCheck ? ' Check is currently on the board!' : ''
+  }`;
+
+  return {
+    headline:
+      ply === 0
+        ? `Starting Position — ${openingName}`
+        : `Position ${ply} of ${totalPlies}: ${moveLabel}${
+            fromSquare && toSquare ? ` (${fromSquare} → ${toSquare})` : ''
+          }`,
+    theoryParagraph:
+      ply === 0
+        ? `${openingSummary} Both armies begin fully intact with White to move first and establish the opening structure.`
+        : `${moverIsWhite ? 'White' : 'Black'} played ${moveSan ?? ''}${
+            fromSquare && toSquare ? ` from ${fromSquare} to ${toSquare}` : ''
+          }. ${theoryNote}`,
+    positionAnalysisParagraph: `Board assessment: ${centerControlSummary} ${developmentSummary} ${kingSafetySummary} Material: ${materialLabel}${
+      evalLabel ? ` (Engine eval: ${evalLabel})` : ''
+    }.`,
+    tacticalOutlookNote: isFinal
+      ? `Main line of "${openingName}" is complete. White plan: ${whitePlan} Black plan: ${blackPlan} You can now continue and finish the game against the coach from this exact position.`
+      : nextExpectedSan
+      ? `Next expected move is ${nextExpectedSan} (${
+          stats.turn === 'w' ? 'White to move' : 'Black to move'
+        }; ${stats.legalMovesCount} legal moves available).`
+      : '',
+    materialLabel,
+    centerControlSummary,
+    developmentSummary,
+    kingSafetySummary,
+  };
+}
+
+export function buildDetailedBoardPositionSummary(
+  language: SupportedLanguage,
+  fen: string,
+  evalResult: StockfishAnalysisResult | null,
+  lastMoveSan?: string | null
+): string {
+  const stats = inspectChessPosition(fen);
+  const diff = stats.whiteMaterial - stats.blackMaterial;
+  const bestSan = evalResult?.bestMoveSan || evalResult?.bestMove || null;
+  const evalLabel = evalResult?.evaluationLabel ?? '0.00';
+
+  if (language === 'ar') {
+    const turnName = stats.turn === 'w' ? 'الأبيض' : 'الأسود';
+    const mat =
+      diff === 0 ? 'توازن مادي' : diff > 0 ? `أفضلية مادية للأبيض (+${diff})` : `أفضلية للأسود (+${Math.abs(diff)})`;
+    return `${lastMoveSan ? `آخر نقلة: ${lastMoveSan}. ` : ''}الدور على ${turnName} (${stats.legalMovesCount} نقلة متاحة). انتشار القطع الخفيفة: الأبيض ${stats.whiteDevelopedMinors}/4 والأسود ${stats.blackDevelopedMinors}/4. التوازن: ${mat}. التقييم الحالي ${evalLabel}${
+      bestSan ? `، وأقوى تكملة مقترحة هي ${bestSan}` : ''
+    }.`;
+  }
+
+  if (language === 'fr') {
+    const turnName = stats.turn === 'w' ? 'Blancs' : 'Noirs';
+    const mat = diff === 0 ? 'équilibre matériel' : diff > 0 ? `Blancs +${diff}` : `Noirs +${Math.abs(diff)}`;
+    return `${lastMoveSan ? `Dernier coup : ${lastMoveSan}. ` : ''}Trait aux ${turnName} (${stats.legalMovesCount} coups légaux). Développement : B ${stats.whiteDevelopedMinors}/4, N ${stats.blackDevelopedMinors}/4. Matériel : ${mat}. Éval : ${evalLabel}${
+      bestSan ? `, suite conseillée : ${bestSan}` : ''
+    }.`;
+  }
+
+  if (language === 'ru') {
+    const turnName = stats.turn === 'w' ? 'белых' : 'чёрных';
+    const mat = diff === 0 ? 'равенство' : diff > 0 ? `белые +${diff}` : `чёрные +${Math.abs(diff)}`;
+    return `${lastMoveSan ? `Последний ход: ${lastMoveSan}. ` : ''}Ход ${turnName} (${stats.legalMovesCount} легальных ходов). Развитие: Б ${stats.whiteDevelopedMinors}/4, Ч ${stats.blackDevelopedMinors}/4. Материал: ${mat}. Оценка: ${evalLabel}${
+      bestSan ? `, рекомендуемый ход: ${bestSan}` : ''
+    }.`;
+  }
+
+  if (language === 'zh') {
+    const turnName = stats.turn === 'w' ? '白方' : '黑方';
+    const mat = diff === 0 ? '子力均势' : diff > 0 ? `白方 +${diff}` : `黑方 +${Math.abs(diff)}`;
+    return `${lastMoveSan ? `上一手：${lastMoveSan}。` : ''}轮到${turnName}（${stats.legalMovesCount} 种合法着法）。轻子出动：白 ${stats.whiteDevelopedMinors}/4，黑 ${stats.blackDevelopedMinors}/4。子力：${mat}。评估：${evalLabel}${
+      bestSan ? `，推荐续着：${bestSan}` : ''
+    }。`;
+  }
+
+  const turnName = stats.turn === 'w' ? 'White' : 'Black';
+  const mat = diff === 0 ? 'equal material' : diff > 0 ? `White +${diff}` : `Black +${Math.abs(diff)}`;
+  return `${lastMoveSan ? `Last move: ${lastMoveSan}. ` : ''}${turnName} to move (${stats.legalMovesCount} legal options). Minor pieces developed: W ${stats.whiteDevelopedMinors}/4, B ${stats.blackDevelopedMinors}/4. Balance: ${mat}. Eval: ${evalLabel}${
+    bestSan ? `, suggested continuation: ${bestSan}` : ''
+  }.`;
+}
+
