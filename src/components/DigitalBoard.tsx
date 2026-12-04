@@ -1,8 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Chess } from 'chess.js';
 import type { Square } from 'chess.js';
 import { motion, useReducedMotion } from 'motion/react';
-import { RotateCcw, ArrowUpDown, Undo2, Navigation, RefreshCw, Edit3, Timer, Play, Sparkles } from 'lucide-react';
+import {
+  RotateCcw,
+  ArrowUpDown,
+  Undo2,
+  Navigation,
+  RefreshCw,
+  Edit3,
+  Timer,
+  Play,
+  Sparkles,
+  Maximize2,
+  Minimize2,
+} from 'lucide-react';
 import { ChessPieceSvg, type PieceCode } from './ChessPieces.tsx';
 import { DualChessClock, useSystemDualChessClock } from './DualChessClock.tsx';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
@@ -14,7 +26,7 @@ interface DigitalBoardProps {
   lastMove: {
     from: string;
     to: string;
-    source?: 'vision' | 'manual' | 'virtual';
+    source?: 'manual' | 'engine';
     detectedAt?: number;
   } | null;
   analysis: StockfishAnalysisResult | null;
@@ -103,20 +115,32 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
   onApplyFen,
   canUndo,
 }) => {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [showBestArrow, setShowBestArrow] = useState<boolean>(true);
   const [clockEnabled, setClockEnabled] = useState<boolean>(false);
+  const [isFullscreenBoard, setIsFullscreenBoard] = useState<boolean>(false);
   const [editingFen, setEditingFen] = useState<boolean>(false);
   const [fenDraft, setFenDraft] = useState<string>(fen);
   const [fenError, setFenError] = useState<string | null>(null);
   const prefersReducedMotion = useReducedMotion();
 
-  React.useEffect(() => {
+  useEffect(() => {
     setSelectedSquare(null);
     setFenDraft(fen);
     setFenError(null);
   }, [fen]);
+
+  useEffect(() => {
+    if (!isFullscreenBoard) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreenBoard(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreenBoard]);
 
   const { boardGrid, legalTargets, turn, checkSquare, promotionMoves, isGameOver } = useMemo(() => {
     const chess = new Chess(fen);
@@ -137,11 +161,11 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
 
     let kingCheckSq: string | null = null;
     if (chess.inCheck()) {
-      const t = chess.turn();
+      const currentTurn = chess.turn();
       for (let r = 0; r < 8; r++) {
         for (let c = 0; c < 8; c++) {
           const cell = grid[r][c];
-          if (cell && cell.type === 'k' && cell.color === t) {
+          if (cell && cell.type === 'k' && cell.color === currentTurn) {
             kingCheckSq = `${FILES[c]}${RANKS[r]}`;
           }
         }
@@ -166,7 +190,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
     autoStartOnMove: clockEnabled,
   });
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (!clockEnabled && chessClock.isRunning) {
       chessClock.pauseClock();
     }
@@ -220,10 +244,71 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
     [orientation]
   );
 
+  const fullscreenLabel = isFullscreenBoard
+    ? language === 'ar'
+      ? 'تصغير الرقعة'
+      : language === 'fr'
+      ? 'Réduire'
+      : language === 'ru'
+      ? 'Обычный вид'
+      : language === 'zh'
+      ? '退出全屏'
+      : 'Exit Fullscreen'
+    : language === 'ar'
+    ? 'ملء الشاشة'
+    : language === 'fr'
+    ? 'Plein écran'
+    : language === 'ru'
+    ? 'На весь экран'
+    : language === 'zh'
+    ? '全屏棋盘'
+    : 'Fullscreen';
+
+  const handleBoardFrameClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-chess-square="true"], [data-board-fullscreen-btn="true"]')) {
+      return;
+    }
+    setIsFullscreenBoard((v) => !v);
+  };
+
+  const handleBoardDoubleClick = () => {
+    setSelectedSquare(null);
+    setIsFullscreenBoard((v) => !v);
+  };
+
+  const boardFrameHint =
+    language === 'ar'
+      ? 'اضغط على الإطار أو انقر نقراً مزدوجاً على الرقعة للتكبير/التصغير'
+      : language === 'fr'
+      ? 'Cliquez sur le cadre ou double-cliquez sur le plateau'
+      : language === 'ru'
+      ? 'Нажмите на рамку или дважды по доске'
+      : language === 'zh'
+      ? '点击边框或双击棋盘切换全屏'
+      : 'Click frame or double-click board to toggle fullscreen';
+
+  const boardSectionClasses = isFullscreenBoard
+    ? 'fixed inset-0 z-50 h-[100dvh] w-screen flex flex-col bg-[#070B12]/97 backdrop-blur-lg p-1.5 sm:p-3 overflow-hidden'
+    : 'flex flex-col border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl overflow-hidden shadow-lg';
+
+  const boardSizeWrapperClasses = isFullscreenBoard
+    ? 'w-[min(calc(100cqw_-_2.25rem),calc(100cqh_-_0.25rem))] sm:w-[min(calc(100cqw_-_3.375rem),calc(100cqh_-_0.25rem))] shrink-0 select-none'
+    : 'flex-1 w-full max-w-[min(95vw,84dvh)] lg:max-w-[min(100%,84dvh)] select-none';
+
   return (
-    <section className="flex flex-col border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl overflow-hidden shadow-lg">
+    <section
+      className={boardSectionClasses}
+      role={isFullscreenBoard ? 'dialog' : undefined}
+      aria-modal={isFullscreenBoard ? true : undefined}
+      aria-label={t.syncBoardTitle}
+    >
       {/* Header strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 sm:py-3.5 border-b border-slate-400/35 bg-[#0B0E14]/20">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 ${
+          isFullscreenBoard ? 'py-2' : 'py-2.5 sm:py-3.5'
+        } border-b border-slate-400/35 bg-[#0B0E14]/40 shrink-0`}
+      >
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
           <h2 className="text-sm sm:text-base font-bold text-white whitespace-nowrap">
             {t.syncBoardTitle}
@@ -235,7 +320,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
             type="button"
             onClick={onToggleTurn}
             title={t.toggleTurnTooltip}
-            className="inline-flex items-center gap-1 text-[11px] sm:text-sm font-semibold text-cyan-200 hover:text-white truncate rounded-md px-2 py-1 sm:px-2.5 bg-cyan-500/20 border border-cyan-400/50 transition-colors"
+            className="inline-flex items-center gap-1 text-[11px] sm:text-sm font-semibold text-cyan-200 hover:text-white truncate rounded-md px-2 py-1 sm:px-2.5 bg-cyan-500/20 border border-cyan-400/50 transition-colors cursor-pointer"
           >
             <RefreshCw className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
             <span>
@@ -268,7 +353,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
             type="button"
             onClick={() => setShowBestArrow((v) => !v)}
             title={t.arrowTooltip}
-            className={`inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-sm font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-sm font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               showBestArrow
                 ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/60'
                 : 'text-white bg-slate-900/35 hover:bg-slate-800/65 border border-slate-400/45'
@@ -281,7 +366,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
             type="button"
             onClick={onFlipOrientation}
             title={t.flipTooltip}
-            className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-sm font-semibold text-white bg-slate-900/35 hover:bg-slate-800/65 border border-slate-400/45 rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-sm font-semibold text-white bg-slate-900/35 hover:bg-slate-800/65 border border-slate-400/45 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowUpDown className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             <span>{t.flipBtn}</span>
@@ -291,7 +376,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
             onClick={onUndoMove}
             disabled={!canUndo}
             title={t.undoTooltip}
-            className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-sm font-semibold text-white bg-slate-900/35 hover:bg-slate-800/65 border border-slate-400/45 disabled:opacity-40 disabled:pointer-events-none rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-sm font-semibold text-white bg-slate-900/35 hover:bg-slate-800/65 border border-slate-400/45 disabled:opacity-40 disabled:pointer-events-none rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Undo2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             <span>{t.undoBtn}</span>
@@ -303,16 +388,34 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
               chessClock.resetClock();
             }}
             title={t.resetTooltip}
-            className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-sm font-semibold text-white bg-slate-900/35 hover:bg-slate-800/65 border border-slate-400/45 rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-sm font-semibold text-white bg-slate-900/35 hover:bg-slate-800/65 border border-slate-400/45 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             <span>{t.resetBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsFullscreenBoard((v) => !v)}
+            aria-pressed={isFullscreenBoard}
+            title={fullscreenLabel}
+            className={`inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-sm font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isFullscreenBoard
+                ? 'bg-amber-400 text-slate-950 border border-amber-300 font-bold'
+                : 'text-cyan-100 bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/55'
+            }`}
+          >
+            {isFullscreenBoard ? (
+              <Minimize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            )}
+            <span>{fullscreenLabel}</span>
           </button>
         </div>
       </div>
 
       {/* Prominent Suggested Best Move HUD Banner */}
-      <div className="px-3 sm:px-4 py-2.5 border-b border-emerald-400/35 bg-gradient-to-r from-emerald-950/55 via-[#091916]/60 to-[#0B121E]/65 flex flex-wrap items-center justify-between gap-2.5">
+      <div className="px-3 sm:px-4 py-2.5 border-b border-emerald-400/35 bg-gradient-to-r from-emerald-950/55 via-[#091916]/60 to-[#0B121E]/65 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="w-8 h-8 rounded-lg bg-emerald-400/20 border border-emerald-400/50 flex items-center justify-center shrink-0">
             <Sparkles className="w-4 h-4 text-emerald-300" />
@@ -412,37 +515,73 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
         />
       )}
 
-      {/* Board + Evaluation Bar (LTR container so chess coordinates stay standard) */}
-      <div className="p-2.5 sm:p-4 flex items-stretch justify-center gap-2 sm:gap-3" dir="ltr">
+      {/* Maximum-Size Board + Evaluation Bar (LTR container so chess coordinates stay standard) */}
+      <div
+        className={
+          isFullscreenBoard
+            ? 'flex-1 min-h-0 w-full p-1 sm:p-2 flex items-center justify-center overflow-hidden [container-type:size]'
+            : 'p-2 sm:p-4 flex items-stretch justify-center gap-2 sm:gap-3.5'
+        }
+        dir="ltr"
+      >
+        <div
+          className={
+            isFullscreenBoard
+              ? 'max-w-full max-h-full flex items-stretch justify-center gap-2 sm:gap-3.5'
+              : 'w-full flex items-stretch justify-center gap-2 sm:gap-3.5'
+          }
+        >
         {/* Stockfish Evaluation Bar */}
         <div
-          className="w-5 sm:w-8 rounded-md bg-slate-950/35 border border-slate-400/45 relative overflow-hidden flex flex-col justify-between shrink-0"
+          className="w-6 sm:w-9 rounded-md bg-slate-950/45 border border-slate-400/45 relative overflow-hidden flex flex-col justify-between shrink-0"
           aria-label={t.evalBarAria(analysis?.evaluationLabel ?? '0.00')}
         >
           <div
-            className="absolute inset-x-0 bottom-0 bg-slate-100/85 transition-transform duration-300 ease-out origin-bottom"
+            className="absolute inset-x-0 bottom-0 bg-slate-100/90 transition-transform duration-300 ease-out origin-bottom"
             style={{
               height: '100%',
               transform: `scaleY(${whiteBarPct / 100})`,
             }}
           />
-          <span className="relative z-10 text-[9px] sm:text-[11px] font-mono font-bold text-center pt-1 text-slate-100 mix-blend-difference">
+          <span className="relative z-10 text-[10px] sm:text-xs font-mono font-bold text-center pt-1.5 text-slate-100 mix-blend-difference">
             {analysis && analysis.scoreValue < 0 ? analysis.evaluationLabel : ''}
           </span>
-          <span className="relative z-10 text-[9px] sm:text-[11px] font-mono font-bold text-center pb-1 text-slate-100 mix-blend-difference">
+          <span className="relative z-10 text-[10px] sm:text-xs font-mono font-bold text-center pb-1.5 text-slate-100 mix-blend-difference">
             {analysis && analysis.scoreValue >= 0 ? analysis.evaluationLabel : '0.0'}
           </span>
         </div>
 
         {/* 8x8 Chessboard surrounded by rank/file coordinates on all 4 sides */}
-        <div className="flex-1 max-w-[348px] sm:max-w-[564px] select-none">
-          <div className="grid grid-cols-[18px_1fr_18px] sm:grid-cols-[22px_1fr_22px] grid-rows-[18px_1fr_18px] sm:grid-rows-[22px_1fr_22px] bg-[#0B101B]/40 backdrop-blur-sm border border-slate-400/45 rounded-lg p-0.5 shadow-inner">
+        <div className={boardSizeWrapperClasses}>
+          <div
+            onClick={handleBoardFrameClick}
+            title={boardFrameHint}
+            className="relative grid grid-cols-[20px_1fr_20px] sm:grid-cols-[26px_1fr_26px] grid-rows-[20px_1fr_20px] sm:grid-rows-[26px_1fr_26px] bg-[#0B101B]/45 backdrop-blur-sm border border-slate-400/45 hover:border-cyan-400/60 transition-colors rounded-xl p-1 shadow-inner cursor-pointer"
+          >
+            <button
+              type="button"
+              data-board-fullscreen-btn="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsFullscreenBoard((v) => !v);
+              }}
+              aria-label={fullscreenLabel}
+              title={fullscreenLabel}
+              className="absolute top-0.5 right-0.5 z-40 w-5 h-5 sm:w-6 sm:h-6 rounded-md bg-slate-800/95 hover:bg-cyan-400 text-cyan-200 hover:text-slate-950 border border-slate-500/70 flex items-center justify-center shadow transition-colors cursor-pointer"
+            >
+              {isFullscreenBoard ? (
+                <Minimize2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              ) : (
+                <Maximize2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              )}
+            </button>
+
             <div aria-hidden="true" />
             <div className="grid grid-cols-8 items-center">
               {orderedFiles.map((file) => (
                 <span
                   key={`top-${file}`}
-                  className="text-center text-[10px] sm:text-xs font-mono font-bold text-white leading-none"
+                  className="text-center text-[11px] sm:text-sm font-mono font-bold text-white leading-none"
                 >
                   {file}
                 </span>
@@ -454,14 +593,17 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
               {orderedRanks.map((rank) => (
                 <span
                   key={`left-${rank}`}
-                  className="text-center text-[10px] sm:text-xs font-mono font-bold text-white leading-none"
+                  className="text-center text-[11px] sm:text-sm font-mono font-bold text-white leading-none"
                 >
                   {rank}
                 </span>
               ))}
             </div>
 
-            <div className="relative aspect-square w-full border border-slate-700 rounded-sm overflow-hidden">
+            <div
+              onDoubleClick={handleBoardDoubleClick}
+              className="relative aspect-square w-full border border-slate-700 rounded-sm overflow-hidden"
+            >
               <div className="grid grid-cols-8 grid-rows-8 w-full h-full">
                 {Array.from({ length: 64 }).map((_, idx) => {
                   const r = Math.floor(idx / 8);
@@ -478,15 +620,15 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
                   const isCheckedKing = checkSquare === sqName;
                   const hasOwnPiece = Boolean(cell && cell.color === turn);
 
-                  let bgClass = isLight ? 'bg-[#ECEFD8]/90' : 'bg-[#548855]/90';
+                  let bgClass = isLight ? 'bg-[#ECEFD8]/95' : 'bg-[#548855]/95';
                   if (isLast) {
-                    bgClass = isLight ? 'bg-amber-200/90' : 'bg-amber-500/85';
+                    bgClass = isLight ? 'bg-amber-200/95' : 'bg-amber-500/90';
                   }
                   if (isSelected) {
-                    bgClass = 'bg-cyan-400/85';
+                    bgClass = 'bg-cyan-400/90';
                   }
                   if (isCheckedKing) {
-                    bgClass = 'bg-rose-600/85';
+                    bgClass = 'bg-rose-600/90';
                   }
 
                   const pieceCode = cell
@@ -497,57 +639,27 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
                     <button
                       key={sqName}
                       type="button"
+                      data-chess-square="true"
                       onClick={() => handleSquareClick(sqName, hasOwnPiece)}
                       aria-label={t.squareAria(sqName)}
                       className={`relative flex items-center justify-center p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${bgClass} ${
                         hasOwnPiece || isLegalTarget ? 'cursor-pointer' : 'cursor-default'
                       }`}
                     >
-
-                  {pieceCode && (
-                    <ChessPieceSvg
-                      piece={pieceCode}
-                      className="w-[88%] h-[88%] pointer-events-none relative z-10"
-                    />
-                  )}
-
-                  {isLast &&
-                    lastMove?.source === 'vision' &&
-                    lastMove.detectedAt &&
-                    !prefersReducedMotion && (
-                      <>
-                        <motion.span
-                          key={`pulse-${lastMove.detectedAt}-${sqName}`}
-                          initial={{ opacity: 0.9, scale: 0.72 }}
-                          animate={{ opacity: 0, scale: 1.08 }}
-                          transition={{ duration: 0.75, ease: [0.16, 1, 0.3, 1] }}
-                          className={`absolute inset-0.5 rounded-sm border-2 pointer-events-none z-20 ${
-                            lastMove.to === sqName
-                              ? 'border-emerald-400 bg-emerald-400/25'
-                              : 'border-cyan-400 bg-cyan-400/20'
-                          }`}
+                      {pieceCode && (
+                        <ChessPieceSvg
+                          piece={pieceCode}
+                          className="w-[88%] h-[88%] pointer-events-none relative z-10"
                         />
-                        <motion.span
-                          key={`glow-${lastMove.detectedAt}-${sqName}`}
-                          initial={{ opacity: 0.85 }}
-                          animate={{ opacity: 0.25 }}
-                          transition={{ duration: 0.9, ease: 'easeOut' }}
-                          className={`absolute inset-0 pointer-events-none ${
-                            lastMove.to === sqName
-                              ? 'ring-2 ring-inset ring-emerald-400/75'
-                              : 'ring-2 ring-inset ring-cyan-400/70'
-                          }`}
-                        />
-                      </>
-                    )}
+                      )}
 
-                  {isLegalTarget && !pieceCode && (
-                    <span className="w-3 h-3 rounded-full bg-cyan-900/45 pointer-events-none" />
-                  )}
-                  {isLegalTarget && pieceCode && (
-                    <span className="absolute inset-1 rounded-full border-[3px] border-cyan-500/75 pointer-events-none" />
-                  )}
-                </button>
+                      {isLegalTarget && !pieceCode && (
+                        <span className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-cyan-900/45 pointer-events-none" />
+                      )}
+                      {isLegalTarget && pieceCode && (
+                        <span className="absolute inset-1 rounded-full border-[3px] border-cyan-500/75 pointer-events-none" />
+                      )}
+                    </button>
                   );
                 })}
               </div>
@@ -578,7 +690,6 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
                       transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
                       style={{ transformOrigin: `${bestArrow.from.x}% ${bestArrow.from.y}%` }}
                     >
-                      {/* Subtle destination ring for precision targeting */}
                       <circle
                         cx={bestArrow.to.x}
                         cy={bestArrow.to.y}
@@ -588,13 +699,12 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
                         strokeOpacity="0.5"
                         strokeWidth="0.7"
                       />
-                      {/* Primary Translucent Stockfish Best Move Polygon Arrow */}
                       <polygon
                         points={bestArrow.points}
                         fill="#10B981"
-                        fillOpacity="0.56"
+                        fillOpacity="0.58"
                         stroke="#6EE7B7"
-                        strokeOpacity="0.88"
+                        strokeOpacity="0.9"
                         strokeWidth="0.5"
                         strokeLinejoin="round"
                       />
@@ -608,7 +718,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
               {orderedRanks.map((rank) => (
                 <span
                   key={`right-${rank}`}
-                  className="text-center text-[10px] sm:text-xs font-mono font-bold text-white leading-none"
+                  className="text-center text-[11px] sm:text-sm font-mono font-bold text-white leading-none"
                 >
                   {rank}
                 </span>
@@ -620,7 +730,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
               {orderedFiles.map((file) => (
                 <span
                   key={`bottom-${file}`}
-                  className="text-center text-[10px] sm:text-xs font-mono font-bold text-white leading-none"
+                  className="text-center text-[11px] sm:text-sm font-mono font-bold text-white leading-none"
                 >
                   {file}
                 </span>
@@ -629,10 +739,15 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
             <div aria-hidden="true" />
           </div>
         </div>
+        </div>
       </div>
 
       {/* Footer Recommendation & FEN bar */}
-      <div className="px-3 sm:px-4 py-2 sm:py-3 border-t border-slate-400/35 bg-[#0A0F1A]/25 space-y-2">
+      <div
+        className={`px-3 sm:px-4 ${
+          isFullscreenBoard ? 'py-1.5 sm:py-2' : 'py-2 sm:py-3'
+        } border-t border-slate-400/35 bg-[#0A0F1A]/35 space-y-2 shrink-0`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <span className="text-[11px] sm:text-sm font-semibold text-white whitespace-nowrap shrink-0">
             {isAnalyzing ? (
@@ -660,7 +775,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
               type="button"
               onClick={() => setEditingFen((v) => !v)}
               title={t.editFenTooltip}
-              className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 text-[11px] sm:text-sm font-semibold text-white bg-slate-900/40 hover:bg-slate-800/70 border border-slate-400/50 rounded transition-colors shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 text-[11px] sm:text-sm font-semibold text-white bg-slate-900/40 hover:bg-slate-800/70 border border-slate-400/50 rounded transition-colors shrink-0 cursor-pointer"
             >
               <Edit3 className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-cyan-300" />
               <span>FEN</span>
@@ -695,7 +810,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
             />
             <button
               type="submit"
-              className="px-3 py-1.5 text-xs sm:text-sm font-bold bg-cyan-400 hover:bg-cyan-300 text-slate-950 rounded transition-colors shrink-0"
+              className="px-3 py-1.5 text-xs sm:text-sm font-bold bg-cyan-400 hover:bg-cyan-300 text-slate-950 rounded transition-colors shrink-0 cursor-pointer"
             >
               {t.applyFenBtn}
             </button>

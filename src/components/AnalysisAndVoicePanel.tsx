@@ -409,11 +409,7 @@ export const AnalysisAndVoicePanel: React.FC<AnalysisAndVoicePanelProps> = ({
                 </div>
                 <div className="flex items-center gap-3 text-xs sm:text-sm text-slate-200">
                   <span>
-                    {m.source === 'vision'
-                      ? t.sourceTagVision
-                      : m.source === 'virtual'
-                      ? t.sourceTagVirtual
-                      : t.sourceTagManual}
+                    {m.source === 'engine' ? 'Stockfish' : t.sourceTagManual}
                   </span>
                   <span className="font-mono font-semibold text-white" dir="ltr">
                     {m.evaluationLabel ?? '—'}

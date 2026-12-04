@@ -10,7 +10,6 @@ import type { ClientPlatform } from '../types/onlineChess.ts';
 
 const EXTERNAL_SERVER_STORAGE_KEY = 'chess_vision_external_server_url';
 const EXTERNAL_SERVER_ID_STORAGE_KEY = 'chess_vision_external_server_id';
-const VISION_API_STORAGE_KEY = 'chess_vision_board_api_url';
 const API_ROUTES_STORAGE_KEY = 'chess_vision_api_routes_v2';
 const MULTI_CLOUD_CONFIG_KEY = 'chess_vision_multi_cloud_v1';
 const CLIENT_FIRST_BOOT_KEY = 'chess_vision_first_boot_v1';
@@ -99,10 +98,11 @@ export function normalizeServerBaseUrl(rawUrl: string): string {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return '';
     }
-    if (!parsed.hostname || !parsed.hostname.includes('.') && parsed.hostname !== 'localhost') {
+    if (!parsed.hostname || (!parsed.hostname.includes('.') && parsed.hostname !== 'localhost')) {
       return '';
     }
-    return candidate.replace(/\/+$/, '');
+    const cleanPath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
   } catch {
     return '';
   }
@@ -123,15 +123,6 @@ export function isFirebaseProjectUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
-}
-
-function normalizeVisionEndpointValue(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('/')) {
-    return trimmed.replace(/\/+$/, '') || '/';
-  }
-  return normalizeServerBaseUrl(trimmed);
 }
 
 export function getStoredExternalServerUrl(): string {
@@ -164,36 +155,6 @@ export function saveExternalServerUrl(rawUrl: string): string {
   return normalized;
 }
 
-export function getStoredVisionApiUrl(): string {
-  try {
-    const saved = globalThis.localStorage?.getItem(VISION_API_STORAGE_KEY);
-    if (saved && saved.trim()) {
-      const normalized = normalizeVisionEndpointValue(saved);
-      if (normalized) return normalized;
-      globalThis.localStorage?.removeItem(VISION_API_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-  const envUrl =
-    (import.meta.env?.VITE_VISION_API_URL as string | undefined) ?? '';
-  return normalizeVisionEndpointValue(envUrl);
-}
-
-export function saveVisionApiUrl(rawUrl: string): string {
-  const normalized = normalizeVisionEndpointValue(rawUrl);
-  try {
-    if (normalized) {
-      globalThis.localStorage?.setItem(VISION_API_STORAGE_KEY, normalized);
-    } else {
-      globalThis.localStorage?.removeItem(VISION_API_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-  return normalized;
-}
-
 export function buildApiUrl(apiPath: string, externalServerUrl?: string): string | null {
   const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
   const resolvedBase = normalizeServerBaseUrl(externalServerUrl ?? getStoredExternalServerUrl());
@@ -215,7 +176,7 @@ export function buildWebSocketUrl(wsPath: string, externalServerUrl?: string): s
   const normalizedPath = wsPath.startsWith('/') ? wsPath : `/${wsPath}`;
   const resolvedBase = normalizeServerBaseUrl(externalServerUrl ?? getStoredExternalServerUrl());
 
-  if (resolvedBase) {
+  if (resolvedBase && !isFirebaseProjectUrl(resolvedBase)) {
     try {
       const parsed = new URL(resolvedBase);
       const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -235,37 +196,6 @@ export function buildWebSocketUrl(wsPath: string, externalServerUrl?: string): s
   }
 
   return null;
-}
-
-export function normalizeRelayWebSocketUrl(rawRelayUrl: string, externalServerUrl?: string): string | null {
-  const trimmed = rawRelayUrl.trim();
-  if (!trimmed) {
-    return buildWebSocketUrl('/ws/rtmp-relay', externalServerUrl);
-  }
-  const candidate = /^(wss?|https?):\/\//i.test(trimmed)
-    ? trimmed
-    : trimmed.startsWith('/')
-    ? ''
-    : `wss://${trimmed}`;
-  if (!candidate) return null;
-  try {
-    const parsed = new URL(candidate);
-    if (
-      parsed.protocol !== 'wss:' &&
-      parsed.protocol !== 'ws:' &&
-      parsed.protocol !== 'https:' &&
-      parsed.protocol !== 'http:'
-    ) {
-      return null;
-    }
-    if (!parsed.hostname) return null;
-    const wsProto =
-      parsed.protocol === 'https:' || parsed.protocol === 'wss:' ? 'wss:' : 'ws:';
-    const path = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '/ws/rtmp-relay';
-    return `${wsProto}//${parsed.host}${path}`;
-  } catch {
-    return null;
-  }
 }
 
 export function normalizeServerId(rawId: string): string {
@@ -317,11 +247,45 @@ export function saveExternalServerId(rawId: string): string {
   return normalized || getStoredExternalServerId();
 }
 
+const FIXED_CLIENT_API_ROUTES = {
+  vaultPublicKeys: '/api/v2/vault/public-keys',
+  vaultAuthStatus: '/api/v2/vault/auth-status',
+  vaultAdminClaim: '/api/v2/vault/admin/claim',
+  vaultAdminLogin: '/api/v2/vault/admin/login',
+  vaultAdminLogout: '/api/v2/vault/admin/logout',
+  vaultIssueToken: '/api/v2/vault/issue-token',
+  vaultVerify: '/api/v2/vault/verify',
+  vaultRotate: '/api/v2/vault/rotate',
+  vaultPolicy: '/api/v2/vault/policy',
+  onlineBootstrap: '/api/v2/online/bootstrap',
+  onlineProfile: '/api/v2/online/profile',
+  cloudNodes: '/api/v2/cloud/nodes',
+  humanAuthConfig: '/api/v2/auth/human-config',
+  humanAuthVerify: '/api/v2/auth/verify-human',
+  chessValidateMove: '/api/v2/chess/validate-move',
+} as const;
+
+const CONFIGURABLE_CLIENT_ROUTE_DEFAULTS = new Set<string>([
+  '/api/v2/coach/explain',
+  '/api/v2/vault/ownership',
+  '/api/v2/engine/health',
+  '/api/v2/engine/version',
+  '/api/v2/engine/auto-update',
+]);
+
 function normalizeRoutePath(rawPath: string | undefined, fallback: string): string {
   if (!rawPath || typeof rawPath !== 'string') return fallback;
-  const trimmed = rawPath.trim();
-  if (!trimmed.startsWith('/')) return fallback;
-  if (/\/gemini\//i.test(trimmed) || /^\/api\/v2\/tt$/i.test(trimmed)) {
+  const cleaned = rawPath.split(/[?#]/)[0].trim().replace(/\/{2,}/g, '/');
+  const trimmed = cleaned.length > 1 ? cleaned.replace(/\/+$/, '') : cleaned;
+  if (!trimmed.startsWith('/api/') || !/^\/[a-zA-Z0-9/_-]+$/.test(trimmed)) {
+    return fallback;
+  }
+  if (
+    /\/gemini\//i.test(trimmed) ||
+    /^\/api\/v2\/tt$/i.test(trimmed) ||
+    trimmed === '/api/health' ||
+    trimmed === '/api/v2/healthz'
+  ) {
     return fallback;
   }
   return trimmed;
@@ -340,50 +304,45 @@ function readStoredRouteOverrides(): Record<string, string> {
 
 export function getConfiguredApiRoutes() {
   const overrides = readStoredRouteOverrides();
+  const usedRoutes = new Set<string>([
+    '/api/health',
+    '/api/v2/healthz',
+    ...Object.values(FIXED_CLIENT_API_ROUTES),
+  ]);
+  const pickUnique = (rawCandidate: string | undefined, fallback: string): string => {
+    const candidate = normalizeRoutePath(rawCandidate, fallback);
+    const claimsOtherDefault =
+      candidate !== fallback && CONFIGURABLE_CLIENT_ROUTE_DEFAULTS.has(candidate);
+    if (usedRoutes.has(candidate) || claimsOtherDefault) {
+      usedRoutes.add(fallback);
+      return fallback;
+    }
+    usedRoutes.add(candidate);
+    return candidate;
+  };
+
   return {
-    boardScan: normalizeRoutePath(
-      overrides.boardScan ?? (import.meta.env?.VITE_API_ROUTE_BOARD_SCAN as string | undefined),
-      '/api/v2/vision/scan-board'
-    ),
-    explain: normalizeRoutePath(
+    explain: pickUnique(
       overrides.explain ?? (import.meta.env?.VITE_API_ROUTE_EXPLAIN as string | undefined),
       '/api/v2/coach/explain'
     ),
-    ownership: normalizeRoutePath(
+    ownership: pickUnique(
       overrides.ownership ?? (import.meta.env?.VITE_API_ROUTE_OWNERSHIP as string | undefined),
       '/api/v2/vault/ownership'
     ),
-    engineHealth: normalizeRoutePath(
+    engineHealth: pickUnique(
       overrides.engineHealth ?? (import.meta.env?.VITE_API_ROUTE_ENGINE_HEALTH as string | undefined),
       '/api/v2/engine/health'
     ),
-    engineVersion: normalizeRoutePath(
+    engineVersion: pickUnique(
       overrides.engineVersion ?? (import.meta.env?.VITE_API_ROUTE_ENGINE_VERSION as string | undefined),
       '/api/v2/engine/version'
     ),
-    engineAutoUpdate: normalizeRoutePath(
+    engineAutoUpdate: pickUnique(
       overrides.engineAutoUpdate ?? (import.meta.env?.VITE_API_ROUTE_ENGINE_AUTO_UPDATE as string | undefined),
       '/api/v2/engine/auto-update'
     ),
-    vaultPublicKeys: '/api/v2/vault/public-keys',
-    vaultAuthStatus: '/api/v2/vault/auth-status',
-    vaultAdminClaim: '/api/v2/vault/admin/claim',
-    vaultAdminLogin: '/api/v2/vault/admin/login',
-    vaultAdminLogout: '/api/v2/vault/admin/logout',
-    vaultIssueToken: '/api/v2/vault/issue-token',
-    vaultVerify: '/api/v2/vault/verify',
-    vaultRotate: '/api/v2/vault/rotate',
-    vaultPolicy: '/api/v2/vault/policy',
-    onlineBootstrap: '/api/v2/online/bootstrap',
-    onlineProfile: '/api/v2/online/profile',
-    cloudNodes: '/api/v2/cloud/nodes',
-    mobileAuthStart: '/api/v2/auth/mobile-session',
-    mobileAuthComplete: '/api/v2/auth/mobile-session/complete',
-    mobileAuthPoll: '/api/v2/auth/mobile-session/poll',
-    humanAuthConfig: '/api/v2/auth/human-config',
-    humanAuthVerify: '/api/v2/auth/verify-human',
-    chessValidateMove: '/api/v2/chess/validate-move',
-    streamCapabilities: '/api/v2/stream/capabilities',
+    ...FIXED_CLIENT_API_ROUTES,
   } as const;
 }
 
@@ -617,7 +576,7 @@ export async function prewarmAuthorizedBackendSession(
 }
 
 export async function issueScopedRelayToken(
-  scope: 'rtmp:relay' | 'online:ws' | 'engine:verified',
+  scope: 'online:ws' | 'engine:verified',
   externalServerUrl?: string,
   externalServerId?: string
 ): Promise<string | null> {
@@ -651,37 +610,6 @@ export async function issueScopedRelayToken(
   } catch {
     return null;
   }
-}
-
-/**
- * Resolves the API endpoint URL for sending chessboard snapshots.
- * Accepts either a full endpoint URL (e.g., https://api.example.com/v2/scan-board)
- * or a base server URL (e.g., https://api.example.com -> appends configured boardScan route),
- * falling back to externalServerUrl or same-origin configurable boardScan route.
- */
-export function resolveVisionSnapshotUrl(
-  visionApiUrl?: string,
-  externalServerUrl?: string
-): string | null {
-  const rawVision = normalizeServerBaseUrl(visionApiUrl ?? getStoredVisionApiUrl());
-  const boardScanRoute = getConfiguredApiRoutes().boardScan;
-
-  if (rawVision) {
-    if (/^https?:\/\//i.test(rawVision)) {
-      try {
-        const parsed = new URL(rawVision);
-        if (!parsed.pathname || parsed.pathname === '/') {
-          return `${parsed.origin}${boardScanRoute}`;
-        }
-        return rawVision;
-      } catch {
-        return rawVision;
-      }
-    }
-    return buildApiUrl(rawVision, externalServerUrl);
-  }
-
-  return buildApiUrl(boardScanRoute, externalServerUrl);
 }
 
 export interface SafeJsonResult<T> {

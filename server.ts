@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { Chess } from 'chess.js';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { initializeApp as initializeAdminApp, getApps as getAdminApps } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 
@@ -28,7 +28,6 @@ if (fs.existsSync(localDotEnvPath)) {
 }
 import { cryptoKeyVault } from './server/cryptoKeyVault.ts';
 import { OnlineChessHub } from './server/onlineChessHub.ts';
-import { RtmpRelayHub } from './server/rtmpRelayHub.ts';
 import { sanitizeErrorForLog } from './server/secretRedactor.ts';
 import {
   ensureStartupFilesystem,
@@ -58,36 +57,17 @@ function getExpectedServerId(): string {
   return raw || DEFAULT_EXTERNAL_SERVER_ID;
 }
 
-function resolveEnvRoute(envKey: string, fallback: string): string {
-  const raw = (process.env[envKey] ?? '').trim();
-  if (!raw || !raw.startsWith('/')) return fallback;
-  if (/\/gemini\//i.test(raw) || /^\/api\/v2\/tt$/i.test(raw)) {
-    return fallback;
-  }
-  return raw;
+function isApiRequestPath(rawPath: string): boolean {
+  return rawPath === '/api' || rawPath.startsWith('/api/');
 }
 
-const usedServerRoutes = new Set<string>();
-function resolveUniqueEnvRoute(envKey: string, fallback: string): string {
-  const candidate = resolveEnvRoute(envKey, fallback);
-  if (usedServerRoutes.has(candidate)) {
-    console.warn(
-      `[RouteConfig] Duplicate path "${candidate}" for ${envKey}; falling back to "${fallback}".`
-    );
-    usedServerRoutes.add(fallback);
-    return fallback;
-  }
-  usedServerRoutes.add(candidate);
-  return candidate;
+function normalizeStaticRoutePath(raw: string): string {
+  const withoutQueryOrHash = raw.split(/[?#]/)[0].trim();
+  const collapsed = withoutQueryOrHash.replace(/\/{2,}/g, '/');
+  return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : collapsed;
 }
 
-const SERVER_ROUTES = {
-  boardScan: resolveUniqueEnvRoute('API_ROUTE_BOARD_SCAN', '/api/v2/vision/scan-board'),
-  explain: resolveUniqueEnvRoute('API_ROUTE_EXPLAIN', '/api/v2/coach/explain'),
-  ownership: resolveUniqueEnvRoute('API_ROUTE_OWNERSHIP', '/api/v2/vault/ownership'),
-  engineHealth: resolveUniqueEnvRoute('API_ROUTE_ENGINE_HEALTH', '/api/v2/engine/health'),
-  engineVersion: resolveUniqueEnvRoute('API_ROUTE_ENGINE_VERSION', '/api/v2/engine/version'),
-  engineAutoUpdate: resolveUniqueEnvRoute('API_ROUTE_ENGINE_AUTO_UPDATE', '/api/v2/engine/auto-update'),
+const RESERVED_FIXED_SERVER_ROUTES = {
   vaultPublicKeys: '/api/v2/vault/public-keys',
   vaultAuthStatus: '/api/v2/vault/auth-status',
   vaultAdminClaim: '/api/v2/vault/admin/claim',
@@ -100,13 +80,64 @@ const SERVER_ROUTES = {
   onlineBootstrap: '/api/v2/online/bootstrap',
   onlineProfile: '/api/v2/online/profile',
   cloudNodes: '/api/v2/cloud/nodes',
-  mobileAuthStart: '/api/v2/auth/mobile-session',
-  mobileAuthComplete: '/api/v2/auth/mobile-session/complete',
-  mobileAuthPoll: '/api/v2/auth/mobile-session/poll',
   humanAuthConfig: '/api/v2/auth/human-config',
   humanAuthVerify: '/api/v2/auth/verify-human',
   chessValidateMove: '/api/v2/chess/validate-move',
-  streamCapabilities: '/api/v2/stream/capabilities',
+} as const;
+
+const CONFIGURABLE_ROUTE_DEFAULTS = new Set<string>([
+  '/api/v2/coach/explain',
+  '/api/v2/vault/ownership',
+  '/api/v2/engine/health',
+  '/api/v2/engine/version',
+  '/api/v2/engine/auto-update',
+]);
+
+function resolveEnvRoute(envKey: string, fallback: string): string {
+  const raw = (process.env[envKey] ?? '').trim();
+  if (!raw) return fallback;
+  const normalized = normalizeStaticRoutePath(raw);
+  if (!normalized.startsWith('/api/') || !/^\/[a-zA-Z0-9/_-]+$/.test(normalized)) {
+    return fallback;
+  }
+  if (
+    /\/gemini\//i.test(normalized) ||
+    /^\/api\/v2\/tt$/i.test(normalized) ||
+    normalized === '/api/health' ||
+    normalized === '/api/v2/healthz'
+  ) {
+    return fallback;
+  }
+  return normalized;
+}
+
+const usedServerRoutes = new Set<string>([
+  '/api/health',
+  '/api/v2/healthz',
+  ...Object.values(RESERVED_FIXED_SERVER_ROUTES),
+]);
+function resolveUniqueEnvRoute(envKey: string, fallback: string): string {
+  const candidate = resolveEnvRoute(envKey, fallback);
+  const claimsOtherConfigurableDefault =
+    candidate !== fallback && CONFIGURABLE_ROUTE_DEFAULTS.has(candidate);
+  if (usedServerRoutes.has(candidate) || claimsOtherConfigurableDefault) {
+    console.warn(
+      `[RouteConfig] Conflicting or reserved path "${candidate}" for ${envKey}; falling back to "${fallback}".`
+    );
+    usedServerRoutes.add(fallback);
+    return fallback;
+  }
+  usedServerRoutes.add(candidate);
+  return candidate;
+}
+
+const SERVER_ROUTES = {
+  explain: resolveUniqueEnvRoute('API_ROUTE_EXPLAIN', '/api/v2/coach/explain'),
+  ownership: resolveUniqueEnvRoute('API_ROUTE_OWNERSHIP', '/api/v2/vault/ownership'),
+  engineHealth: resolveUniqueEnvRoute('API_ROUTE_ENGINE_HEALTH', '/api/v2/engine/health'),
+  engineVersion: resolveUniqueEnvRoute('API_ROUTE_ENGINE_VERSION', '/api/v2/engine/version'),
+  engineAutoUpdate: resolveUniqueEnvRoute('API_ROUTE_ENGINE_AUTO_UPDATE', '/api/v2/engine/auto-update'),
+  ...RESERVED_FIXED_SERVER_ROUTES,
 } as const;
 
 const { defaultFirebaseHttpsUrl: DEFAULT_FIREBASE_HTTPS_URL, firebaseProjectId: FIREBASE_PROJECT_ID } =
@@ -325,22 +356,47 @@ async function startServer() {
   };
 
   const onlineChessHub = new OnlineChessHub(getExpectedServerId, verifyFirebaseIdToken);
-  const rtmpRelayHub = new RtmpRelayHub(getExpectedServerId);
   const extraTrustedOrigins = new Set<string>();
   const addTrustedOrigin = (rawUrl: string | undefined) => {
     const clean = sanitizePublicCloudUrl(rawUrl);
     if (!clean) return;
     try {
-      extraTrustedOrigins.add(new URL(clean).origin);
+      const parsed = new URL(clean);
+      extraTrustedOrigins.add(parsed.origin);
+      // Pair Cloud Run ais-dev <-> ais-pre sibling URLs for the same applet deployment
+      if (parsed.hostname.startsWith('ais-dev-')) {
+        extraTrustedOrigins.add(
+          `${parsed.protocol}//${parsed.host.replace(/^ais-dev-/, 'ais-pre-')}`
+        );
+      } else if (parsed.hostname.startsWith('ais-pre-')) {
+        extraTrustedOrigins.add(
+          `${parsed.protocol}//${parsed.host.replace(/^ais-pre-/, 'ais-dev-')}`
+        );
+      }
     } catch {
       // ignore invalid origin
     }
   };
   addTrustedOrigin(process.env.APP_URL);
+  addTrustedOrigin(process.env.SHARED_APP_URL);
   addTrustedOrigin(process.env.GCP_CLOUD_ENDPOINT_URL);
+  addTrustedOrigin(`https://${FIREBASE_PROJECT_ID}.web.app`);
+  addTrustedOrigin(`https://${FIREBASE_PROJECT_ID}.firebaseapp.com`);
   for (const part of (process.env.ALLOWED_CORS_ORIGINS ?? '').split(',')) {
     addTrustedOrigin(part);
   }
+
+  const normalizeHostHeader = (rawHost: string, protocol: string): string => {
+    const clean = rawHost.trim().toLowerCase();
+    if (!clean) return '';
+    if (protocol === 'https:' && clean.endsWith(':443')) {
+      return clean.slice(0, -4);
+    }
+    if (protocol === 'http:' && clean.endsWith(':80')) {
+      return clean.slice(0, -3);
+    }
+    return clean;
+  };
 
   const isTrustedRequestOrigin = (req: http.IncomingMessage): boolean => {
     const origin = req.headers.origin;
@@ -370,12 +426,17 @@ async function startServer() {
     if (extraTrustedOrigins.has(parsedOrigin.origin)) {
       return true;
     }
-    const rawHost = req.headers['x-forwarded-host'] || req.headers.host;
-    const rawHostStr = Array.isArray(rawHost) ? rawHost[0] : rawHost;
-    const host = typeof rawHostStr === 'string' ? rawHostStr.split(',')[0].trim() : '';
-    if (!host) return false;
+    const candidateHosts: string[] = [];
+    for (const headerVal of [req.headers['x-forwarded-host'], req.headers.host]) {
+      const first = Array.isArray(headerVal) ? headerVal[0] : headerVal;
+      if (typeof first === 'string' && first.trim()) {
+        candidateHosts.push(normalizeHostHeader(first.split(',')[0], parsedOrigin.protocol));
+      }
+    }
+    const normalizedOriginHost = normalizeHostHeader(parsedOrigin.host, parsedOrigin.protocol);
+    if (!normalizedOriginHost || candidateHosts.length === 0) return false;
     return (
-      parsedOrigin.host === host &&
+      candidateHosts.includes(normalizedOriginHost) &&
       (parsedOrigin.protocol === 'https:' || parsedOrigin.protocol === 'http:')
     );
   };
@@ -407,9 +468,6 @@ async function startServer() {
             "'self'",
             'data:',
             'blob:',
-            'https://graph.facebook.com',
-            'https://*.fbcdn.net',
-            'https://*.fbsbx.com',
             'https://lh3.googleusercontent.com',
             'https://*.googleusercontent.com',
             'https://www.gstatic.com',
@@ -419,8 +477,6 @@ async function startServer() {
             "'self'",
             `https://${FIREBASE_PROJECT_ID}.firebaseapp.com`,
             `https://${FIREBASE_PROJECT_ID}.web.app`,
-            'https://www.facebook.com',
-            'https://web.facebook.com',
             'https://challenges.cloudflare.com',
             'https://www.google.com',
             'https://www.recaptcha.net',
@@ -435,6 +491,7 @@ async function startServer() {
             'https://*.google.com',
             'https://*.googleusercontent.com',
           ],
+          'upgrade-insecure-requests': null,
         },
       },
     })
@@ -473,8 +530,8 @@ async function startServer() {
   });
 
   app.use((req: Request, res: Response, next: express.NextFunction) => {
-    res.setHeader('Permissions-Policy', 'camera=*, microphone=*, display-capture=*');
-    if (req.path.startsWith('/api')) {
+    res.setHeader('Permissions-Policy', 'camera=(), display-capture=(), microphone=(self)');
+    if (isApiRequestPath(req.path)) {
       const origin = req.headers.origin;
       if (origin && !isTrustedRequestOrigin(req)) {
         res.status(403).json({ error: 'مصدر الطلب غير موثوق (Untrusted origin rejected).' });
@@ -487,8 +544,9 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-ChessVision-Server-Id, X-API-Key, X-Firebase-Id-Token, X-Firebase-AppCheck'
+        'Content-Type, Authorization, X-ChessVision-Server-Id, X-API-Key, X-Firebase-Id-Token, X-Firebase-AppCheck, X-Requested-With'
       );
+      res.setHeader('Access-Control-Max-Age', '86400');
       if (req.method === 'OPTIONS') {
         res.status(204).end();
         return;
@@ -496,6 +554,22 @@ async function startServer() {
     }
     next();
   });
+
+  // Standard hosting/Cloud Run readiness & liveness health probes (mounted before rate limiters and SPA fallback)
+  app.get(
+    ['/healthz', '/_ah/health', '/api/health', '/api/v2/healthz'],
+    (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        status: 'healthy',
+        service: 'chessvision-uci',
+        version: SERVER_APP_VERSION,
+        timestamp: Date.now(),
+      });
+    }
+  );
+
   app.use('/api', apiGeneralLimiter);
   app.use(express.json({ limit: '4mb' }));
 
@@ -532,11 +606,7 @@ async function startServer() {
     return false;
   };
 
-  const getClientRateKey = (req: Request): string => {
-    const forwarded = req.headers['x-forwarded-for'];
-    const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-    return (typeof raw === 'string' && raw.split(',')[0].trim()) || req.ip || 'local';
-  };
+  const getClientRateKey = (req: Request): string => req.ip || 'local';
 
   const requireTrustedServerChannel = (
     req: Request,
@@ -592,8 +662,6 @@ async function startServer() {
     const scope = verified.payload.scope;
     const isAllowedScope =
       scope === 'engine:verified' ||
-      scope === 'vision:client' ||
-      scope === 'rtmp:relay' ||
       scope === 'online:ws' ||
       cryptoKeyVault.verifyAdminSession(bearer);
     if (!isAllowedScope) {
@@ -630,12 +698,12 @@ async function startServer() {
     next();
   };
 
-  // Serve updated or bundled Stockfish WASM/JS worker files dynamically (kept accessible for local offline WASM/PWA worker)
-  app.get('/stockfish/:filename', (req: Request, res: Response, next: express.NextFunction) => {
+  // Serve updated or bundled Stockfish WASM/JS worker files dynamically (never fall through to SPA HTML on miss)
+  app.get('/stockfish/:filename', (req: Request, res: Response) => {
     const requested = typeof req.params.filename === 'string' ? req.params.filename : '';
     const resolved = resolveStockfishAssetPath(requested);
     if (!resolved) {
-      next();
+      res.status(404).json({ error: 'ملف محرك Stockfish المطلوب غير موجود.' });
       return;
     }
     res.setHeader(
@@ -646,6 +714,10 @@ async function startServer() {
     );
     res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(resolved.filePath);
+  });
+
+  app.use('/stockfish', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'مسار أصول محرك Stockfish غير صالح.' });
   });
 
   // Engine Health Check Endpoint (verifies matching Server ID)
@@ -828,262 +900,6 @@ async function startServer() {
     }
   );
 
-  // Gemini Vision Board-to-FEN Position Scanner Endpoint (Protected + Rate Limited)
-  app.post(
-    SERVER_ROUTES.boardScan,
-    aiRateLimiter,
-    requireVerifiedCaller,
-    async (req: Request, res: Response) => {
-    try {
-      const {
-        imageBase64,
-        mimeType = 'image/jpeg',
-        playerColor = 'white',
-        visualHintRows,
-      } = req.body as {
-        imageBase64?: string;
-        mimeType?: string;
-        playerColor?: 'white' | 'black';
-        visualHintRows?: string[];
-      };
-
-      const isBlackPerspective = playerColor === 'black';
-      const sanitizedHintRows =
-        Array.isArray(visualHintRows) &&
-        visualHintRows.length === 8 &&
-        visualHintRows.every((r) => typeof r === 'string' && r.length === 8)
-          ? visualHintRows
-          : null;
-
-      if (!imageBase64 || typeof imageBase64 !== 'string') {
-        res.status(400).json({ error: 'بيانات الصورة مطلوبة لقراءة وضعية الرقعة.' });
-        return;
-      }
-
-      const cleanedBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
-      if (cleanedBase64.length < 100) {
-        res.status(400).json({ error: 'الصورة المرسلة فارغة أو غير صالحة.' });
-        return;
-      }
-
-      const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: mimeType === 'image/png' ? 'image/png' : 'image/jpeg',
-                data: cleanedBase64,
-              },
-            },
-            {
-              text: [
-                'Analyze this chessboard image carefully square by square as an 8x8 matrix in visual screen order.',
-                'Read strictly from the TOP row of the image (index 0) down to the BOTTOM row of the image (index 7), and from LEFT column (index 0) to RIGHT column (index 7).',
-                'Do NOT mentally rotate or flip the board even if Black pieces are at the bottom — report the exact pieces as they appear visually in the image.',
-                'The bottom half of the image (rows 4..7) represents the user side, and the top half (rows 0..3) represents the opponent side.',
-                'Use standard FEN piece letters: uppercase PNBRQK for White pieces (lighter color), lowercase pnbrqk for Black pieces (darker color), and digits 1-8 for consecutive empty squares in each row (or "." per empty square).',
-                'Return "ranks" as an array of exactly 8 strings (top visual row down to bottom visual row), where each row sums to exactly 8 squares.',
-                `The player is playing as ${isBlackPerspective ? 'Black ("b")' : 'White ("w")'} from the bottom half. Ignore random hand shadows or borders.`,
-                ...(sanitizedHintRows
-                  ? [
-                      'Reference OpenCV pixel occupancy scan in exact screen order (W=white piece, B=black piece, .=empty) to avoid skipping/shifting pieces or hallucinating pieces on empty squares — verify visually for exact piece type (P/N/B/R/Q/K):',
-                      sanitizedHintRows.join(' / '),
-                    ]
-                  : []),
-                'Set "turn" to whose move it appears to be ("w" or "b"), preferring the player side if the opponent just moved.',
-              ].join('\n'),
-            },
-          ],
-        },
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          systemInstruction:
-            'You are a precision chess board computer-vision parser. Always read the 8x8 grid strictly in visual top-to-bottom, left-to-right order without rotating coordinates.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              ranks: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description:
-                  'Exactly 8 row strings from visual top row (index 0) to visual bottom row (index 7), left to right.',
-              },
-              turn: {
-                type: Type.STRING,
-                description: 'Side to move: "w" or "b".',
-              },
-              notes: {
-                type: Type.STRING,
-                description: 'Brief Arabic note describing the detected board state.',
-              },
-            },
-          },
-        },
-      });
-
-      const rawText = (response.text ?? '').trim();
-      if (!rawText) {
-        res.status(502).json({ error: 'لم يتمكن النموذج من قراءة الصورة.' });
-        return;
-      }
-
-      const cleanJsonText = rawText
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-
-      let parsed: {
-        ranks?: string[];
-        turn?: string;
-        notes?: string;
-      };
-      try {
-        parsed = JSON.parse(cleanJsonText) as {
-          ranks?: string[];
-          turn?: string;
-          notes?: string;
-        };
-      } catch {
-        res.status(502).json({
-          error: 'أعاد نموذج الرؤية استجابة غير صالحة (ليست JSON). يرجى إعادة المحاولة.',
-        });
-        return;
-      }
-
-      if (!Array.isArray(parsed.ranks) || parsed.ranks.length !== 8) {
-        res.status(422).json({
-          error: 'تعذر استخراج صفوف الرقعة الثمانية بدقة. قرّب الإطار الأزرق حول المربعات الـ 64 وحاول مجدداً.',
-        });
-        return;
-      }
-
-      // Parse visual screen-space 8x8 matrix (top-to-bottom, left-to-right)
-      const screenMatrix: string[][] = [];
-      let whiteKings = 0;
-      let blackKings = 0;
-
-      for (const rawRank of parsed.ranks) {
-        const cleanRank = String(rawRank).trim();
-        const expanded: string[] = [];
-        for (const ch of cleanRank) {
-          if (ch >= '1' && ch <= '8') {
-            const empties = Number(ch);
-            for (let k = 0; k < empties; k++) expanded.push('');
-          } else if (ch === '.' || ch === '_' || ch === '-') {
-            expanded.push('');
-          } else if ('pnbrqkPNBRQK'.includes(ch)) {
-            if (ch === 'K') whiteKings++;
-            if (ch === 'k') blackKings++;
-            expanded.push(ch);
-          }
-        }
-        if (expanded.length !== 8) {
-          res.status(422).json({
-            error: 'تعذر محاذاة جميع الصفوف (8×8). يرجى ضبط الزوايا الأربع بدقة على حدود المربعات ثم المحاولة.',
-          });
-          return;
-        }
-        screenMatrix.push(expanded);
-      }
-
-      if (whiteKings !== 1 || blackKings !== 1) {
-        res.status(422).json({
-          error: 'لم يتم التعرف على الملكين بشكل صحيح. تأكد من شمول كامل الرقعة داخل الإطار السماوي.',
-        });
-        return;
-      }
-
-      // Programmatically flip 180 degrees when playing Black (bottom half is always player's area)
-      const canonicalGrid: string[][] = isBlackPerspective
-        ? Array.from({ length: 8 }, (_, r) =>
-            Array.from({ length: 8 }, (_, c) => screenMatrix[7 - r][7 - c])
-          )
-        : screenMatrix;
-
-      const normalizedRanks: string[] = canonicalGrid.map((row) => {
-        let encoded = '';
-        let emptyCount = 0;
-        for (const sq of row) {
-          if (sq === '') {
-            emptyCount++;
-          } else {
-            if (emptyCount > 0) {
-              encoded += String(emptyCount);
-              emptyCount = 0;
-            }
-            encoded += sq;
-          }
-        }
-        if (emptyCount > 0) encoded += String(emptyCount);
-        return encoded;
-      });
-
-      const placement = normalizedRanks.join('/');
-
-      // Infer plausible castling rights from actual king/rook positions
-      let castling = '';
-      if (canonicalGrid[7]?.[4] === 'K') {
-        if (canonicalGrid[7]?.[7] === 'R') castling += 'K';
-        if (canonicalGrid[7]?.[0] === 'R') castling += 'Q';
-      }
-      if (canonicalGrid[0]?.[4] === 'k') {
-        if (canonicalGrid[0]?.[7] === 'r') castling += 'k';
-        if (canonicalGrid[0]?.[0] === 'r') castling += 'q';
-      }
-      if (!castling) castling = '-';
-
-      // Prefer the player's turn to immediately generate the optimal UCI reply
-      const playerTurn: 'w' | 'b' = isBlackPerspective ? 'b' : 'w';
-      const preferredTurn: 'w' | 'b' =
-        parsed.turn === 'w' || parsed.turn === 'b' ? parsed.turn : playerTurn;
-      const candidateA = `${placement} ${playerTurn} ${castling} - 0 1`;
-      const altTurn: 'w' | 'b' = playerTurn === 'w' ? 'b' : 'w';
-      const candidateB = `${placement} ${altTurn} ${castling} - 0 1`;
-
-      let validFen: string | null = null;
-      let resolvedTurn: 'w' | 'b' = preferredTurn;
-
-      try {
-        new Chess(candidateA);
-        validFen = candidateA;
-        resolvedTurn = playerTurn;
-      } catch {
-        try {
-          new Chess(candidateB);
-          validFen = candidateB;
-          resolvedTurn = altTurn;
-        } catch {
-          validFen = null;
-        }
-      }
-
-      if (!validFen) {
-        res.status(422).json({
-          error: 'الوضعية المقروءة غير صالحة قانونياً (ربما يوجد كش مزدوج أو بيادق في الصف الأول/الأخير). حاول ضبط الزوايا وإعادة المسح.',
-        });
-        return;
-      }
-
-      res.json({
-        fen: validFen,
-        turn: resolvedTurn,
-        screenMatrix,
-        flippedForBlack: isBlackPerspective,
-        notes: parsed.notes ?? 'تمت قراءة الوضعية بنجاح.',
-      });
-    } catch (error) {
-      const { status, message } = extractGeminiHttpError(
-        error,
-        'فشلت قراءة الرقعة بالذكاء الاصطناعي.'
-      );
-      console.error(`[${SERVER_ROUTES.boardScan}]`, status, sanitizeErrorForLog(message));
-      res.status(status).json({ error: sanitizeErrorForLog(message) });
-    }
-  });
-
   // ==================== Cryptographic Key Vault & Rotation API ====================
 
   app.get(SERVER_ROUTES.vaultPublicKeys, requireTrustedServerChannel, (_req: Request, res: Response) => {
@@ -1171,8 +987,6 @@ async function startServer() {
         typeof body.scope === 'string' && body.scope.trim() ? body.scope.trim() : 'engine:verified';
       const allowedClientScopes = new Set([
         'engine:verified',
-        'vision:client',
-        'rtmp:relay',
         'online:ws',
       ]);
       if (!allowedClientScopes.has(rawScope)) {
@@ -1366,11 +1180,6 @@ async function startServer() {
         },
       ],
     });
-  });
-
-  app.get(SERVER_ROUTES.streamCapabilities, requireTrustedServerChannel, (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json(rtmpRelayHub.getCapabilities());
   });
 
   // Server-Side Authoritative Chess Move & Clock Validation
@@ -1739,127 +1548,6 @@ async function startServer() {
     }
   );
 
-  // Ephemeral single-use Mobile OAuth Bridge (relays OAuth access/id token from authorized browser to Capacitor APK)
-  interface MobileAuthSessionEntry {
-    writeSecret: string;
-    status: 'pending' | 'completed';
-    idToken: string;
-    accessToken: string;
-    expiresAtMs: number;
-  }
-  const mobileAuthSessions = new Map<string, MobileAuthSessionEntry>();
-
-  const pruneExpiredMobileAuthSessions = () => {
-    const now = Date.now();
-    for (const [sid, entry] of mobileAuthSessions.entries()) {
-      if (entry.expiresAtMs <= now) {
-        mobileAuthSessions.delete(sid);
-      }
-    }
-  };
-
-  app.post(
-    SERVER_ROUTES.mobileAuthStart,
-    authRateLimiter,
-    requireTrustedServerChannel,
-    (_req: Request, res: Response) => {
-    pruneExpiredMobileAuthSessions();
-    if (mobileAuthSessions.size >= 500) {
-      const oldestKey = mobileAuthSessions.keys().next().value;
-      if (oldestKey) mobileAuthSessions.delete(oldestKey);
-    }
-    const sessionId = crypto.randomBytes(16).toString('hex');
-    const writeSecret = crypto.randomBytes(24).toString('hex');
-    mobileAuthSessions.set(sessionId, {
-      writeSecret,
-      status: 'pending',
-      idToken: '',
-      accessToken: '',
-      expiresAtMs: Date.now() + 5 * 60_000,
-    });
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ sessionId, writeSecret, expiresInSeconds: 300 });
-  });
-
-  app.post(
-    SERVER_ROUTES.mobileAuthComplete,
-    authRateLimiter,
-    requireTrustedServerChannel,
-    (req: Request, res: Response) => {
-    pruneExpiredMobileAuthSessions();
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
-      sessionId?: unknown;
-      writeSecret?: unknown;
-      idToken?: unknown;
-      accessToken?: unknown;
-    };
-    const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
-    const writeSecret = typeof body.writeSecret === 'string' ? body.writeSecret.trim() : '';
-    const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
-    const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
-
-    if (!/^[a-f0-9]{32}$/.test(sessionId) || !/^[a-f0-9]{48}$/.test(writeSecret)) {
-      res.status(400).json({ error: 'Invalid mobile auth session format.' });
-      return;
-    }
-    const entry = mobileAuthSessions.get(sessionId);
-    if (!entry || entry.expiresAtMs <= Date.now()) {
-      mobileAuthSessions.delete(sessionId);
-      res.status(404).json({ error: 'Mobile auth session expired or not found.' });
-      return;
-    }
-    if (!timingSafeEqualString(writeSecret, entry.writeSecret)) {
-      res.status(403).json({ error: 'Invalid mobile auth session secret.' });
-      return;
-    }
-    if ((!idToken || idToken.length > 8192) && (!accessToken || accessToken.length > 4096)) {
-      res.status(400).json({ error: 'Valid OAuth credential token is required.' });
-      return;
-    }
-    entry.status = 'completed';
-    entry.idToken = idToken;
-    entry.accessToken = accessToken;
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true });
-  });
-
-  app.post(SERVER_ROUTES.mobileAuthPoll, requireTrustedServerChannel, (req: Request, res: Response) => {
-    pruneExpiredMobileAuthSessions();
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
-      sessionId?: unknown;
-      writeSecret?: unknown;
-    };
-    const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
-    const writeSecret = typeof body.writeSecret === 'string' ? body.writeSecret.trim() : '';
-
-    if (!/^[a-f0-9]{32}$/.test(sessionId) || !/^[a-f0-9]{48}$/.test(writeSecret)) {
-      res.status(400).json({ error: 'Invalid mobile auth session format.' });
-      return;
-    }
-    const entry = mobileAuthSessions.get(sessionId);
-    if (!entry || entry.expiresAtMs <= Date.now()) {
-      mobileAuthSessions.delete(sessionId);
-      res.status(404).json({ error: 'Mobile auth session expired or not found.' });
-      return;
-    }
-    if (!timingSafeEqualString(writeSecret, entry.writeSecret)) {
-      res.status(403).json({ error: 'Invalid mobile auth session secret.' });
-      return;
-    }
-    res.setHeader('Cache-Control', 'no-store');
-    if (entry.status !== 'completed') {
-      res.json({ status: 'pending' });
-      return;
-    }
-    const payload = {
-      status: 'completed' as const,
-      idToken: entry.idToken,
-      accessToken: entry.accessToken,
-    };
-    mobileAuthSessions.delete(sessionId);
-    res.json(payload);
-  });
-
   // Ensure unmatched /api/* routes always return valid JSON (never HTML fallback)
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'نقطة نهاية API غير موجودة.' });
@@ -1873,7 +1561,8 @@ async function startServer() {
       res: Response,
       next: express.NextFunction
     ) => {
-      if (!req.originalUrl.startsWith('/api')) {
+      const cleanReqPath = req.originalUrl.split(/[?#]/)[0];
+      if (!isApiRequestPath(cleanReqPath)) {
         next(err);
         return;
       }
@@ -1930,7 +1619,19 @@ async function startServer() {
   };
 
   onlineChessHub.attachToServer(httpServer, isTrustedRequestOrigin, verifyWebSocketUpgradeAuth);
-  rtmpRelayHub.attachToServer(httpServer, isTrustedRequestOrigin, verifyWebSocketUpgradeAuth);
+
+  // Reject retired or unknown /ws/* WebSocket upgrade paths cleanly without hanging
+  httpServer.on('upgrade', (req, socket) => {
+    try {
+      const parsed = new URL(req.url ?? '/', 'http://localhost');
+      if (parsed.pathname.startsWith('/ws/') && parsed.pathname !== '/ws/online-chess') {
+        socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
@@ -1995,14 +1696,26 @@ export class ErrorOverlay {}
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
+    const STATIC_ASSET_EXT_REGEX =
+      /\.(?:js|mjs|cjs|css|wasm|json|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|txt|xml|webmanifest)$/i;
     app.use((req: Request, res: Response, next: express.NextFunction) => {
       const lowerPath = req.path.toLowerCase();
       if (
-        lowerPath.startsWith('/server') ||
+        lowerPath === '/server' ||
+        lowerPath === '/server.ts' ||
+        lowerPath.startsWith('/server/') ||
         lowerPath.startsWith('/.env') ||
+        lowerPath.startsWith('/.git') ||
         lowerPath.startsWith('/.stockfish-runtime') ||
         lowerPath.startsWith('/.runtime-data') ||
         lowerPath.startsWith('/.online-chess-rankings') ||
+        lowerPath === '/firestore.rules' ||
+        lowerPath === '/firestore.rules.test.ts' ||
+        lowerPath === '/security_spec.md' ||
+        lowerPath === '/walkthrough.md' ||
+        lowerPath === '/firebase-blueprint.json' ||
+        lowerPath === '/package.json' ||
+        lowerPath === '/tsconfig.json' ||
         lowerPath.endsWith('.map') ||
         lowerPath.endsWith('.pem') ||
         lowerPath.endsWith('.key') ||
@@ -2023,7 +1736,19 @@ export class ErrorOverlay {}
         },
       })
     );
-    app.get('/{*splat}', (_req: Request, res: Response) => {
+    app.get('/{*splat}', (req: Request, res: Response) => {
+      const cleanPath = req.path.toLowerCase();
+      if (
+        isApiRequestPath(cleanPath) ||
+        cleanPath.startsWith('/assets/') ||
+        cleanPath.startsWith('/stockfish/') ||
+        cleanPath.startsWith('/ws/') ||
+        cleanPath.startsWith('/__/') ||
+        STATIC_ASSET_EXT_REGEX.test(cleanPath)
+      ) {
+        res.status(404).end();
+        return;
+      }
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
         res.sendFile(indexFile);
@@ -2036,6 +1761,16 @@ export class ErrorOverlay {}
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`ChessVision UCI server listening on http://0.0.0.0:${PORT}`);
   });
+
+  const handleGracefulShutdown = (signal: string) => {
+    console.info(`[Server] Received ${signal}; closing HTTP server cleanly.`);
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    globalThis.setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.once('SIGTERM', () => handleGracefulShutdown('SIGTERM'));
+  process.once('SIGINT', () => handleGracefulShutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

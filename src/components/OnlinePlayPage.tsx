@@ -86,9 +86,12 @@ import {
   deleteWaitingCloudMatch,
   ensureCloudRankingProfile,
   extractCloudErrorDetails,
+  extractNormalizedRoomCode,
   fetchCloudMatchSnapshot,
+  findActiveCloudMatchForUser,
   findBestCloudQueueCandidate,
   findBestWaitingCloudRoom,
+  getSynchronizedServerNowMs,
   joinCloudRoomByIdOrCode,
   mapMatchDocToRoomState,
   offerOrRespondCloudDraw,
@@ -103,6 +106,7 @@ import {
   subscribeCloudPublicMatches,
   subscribeCloudQueue,
   touchCloudQueueTicket,
+  type CloudJoinFailureReason,
   type CloudQueueTicket,
   type FirestoreMatchDoc,
 } from '../firebase/cloudMatchmakingService.ts';
@@ -396,13 +400,13 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     emptySeat: 'بانتظار لاعب...',
     reconnectBtn: 'إعادة الفحص',
     cloudConnectedLabel: 'متصل',
-    cloudSignInBtn: 'تسجيل الدخول (بريد / فيسبوك)',
+    cloudSignInBtn: 'تسجيل الدخول بالبريد الإلكتروني',
     cloudSigningIn: 'جاري تسجيل الدخول...',
     cloudSignOutBtn: 'تسجيل الخروج',
     cloudModeActiveDesc: '',
     cloudModePromptDesc: '',
     cloudQuotaError: 'تم الوصول للحد اليومي مؤقتاً. يرجى المحاولة لاحقاً.',
-    cloudAuthRequiredNotice: 'يرجى تسجيل الدخول (بالبريد الإلكتروني أو فيسبوك) لإنشاء غرف المباريات المباشرة أو الانضمام إليها.',
+    cloudAuthRequiredNotice: 'يرجى تسجيل الدخول بالبريد الإلكتروني لإنشاء غرف المباريات المباشرة أو الانضمام إليها.',
     cloudRoomNotFound: 'لم يتم العثور على الغرفة أو أنها لم تعد متاحة.',
     cloudSyncBtn: 'تحديث',
     cloudSyncedLabel: 'تم التحديث',
@@ -559,13 +563,13 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     emptySeat: 'Open seat...',
     reconnectBtn: 'Retry Check',
     cloudConnectedLabel: 'Connected',
-    cloudSignInBtn: 'Sign In (Email / Facebook)',
+    cloudSignInBtn: 'Sign In with Email',
     cloudSigningIn: 'Signing in...',
     cloudSignOutBtn: 'Sign Out',
     cloudModeActiveDesc: '',
     cloudModePromptDesc: '',
     cloudQuotaError: 'Server request limit temporarily exceeded. Please try again later.',
-    cloudAuthRequiredNotice: 'Please sign in (Email or Facebook) to create or join live match rooms.',
+    cloudAuthRequiredNotice: 'Please sign in with Email to create or join live match rooms.',
     cloudRoomNotFound: 'Room not found or no longer available.',
     cloudSyncBtn: 'Refresh',
     cloudSyncedLabel: 'Updated',
@@ -722,13 +726,13 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     emptySeat: 'Place libre...',
     reconnectBtn: 'Revérifier',
     cloudConnectedLabel: 'Connecté',
-    cloudSignInBtn: 'Connexion (E-mail / Facebook)',
+    cloudSignInBtn: 'Connexion par E-mail',
     cloudSigningIn: 'Connexion...',
     cloudSignOutBtn: 'Déconnexion',
     cloudModeActiveDesc: '',
     cloudModePromptDesc: '',
     cloudQuotaError: 'Quota temporairement dépassé. Réessayez plus tard.',
-    cloudAuthRequiredNotice: 'Veuillez vous connecter (E-mail ou Facebook) pour créer ou rejoindre des salons en direct.',
+    cloudAuthRequiredNotice: 'Veuillez vous connecter par E-mail pour créer ou rejoindre des salons en direct.',
     cloudRoomNotFound: 'Salon introuvable ou indisponible.',
     cloudSyncBtn: 'Actualiser',
     cloudSyncedLabel: 'Actualisé',
@@ -885,13 +889,13 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     emptySeat: 'Свободное место...',
     reconnectBtn: 'Перепроверить',
     cloudConnectedLabel: 'Подключено',
-    cloudSignInBtn: 'Войти (Email / Facebook)',
+    cloudSignInBtn: 'Войти по Email',
     cloudSigningIn: 'Вход...',
     cloudSignOutBtn: 'Выйти',
     cloudModeActiveDesc: '',
     cloudModePromptDesc: '',
     cloudQuotaError: 'Временно превышен лимит запросов.',
-    cloudAuthRequiredNotice: 'Войдите (Email или Facebook), чтобы создавать живые комнаты или присоединяться к ним.',
+    cloudAuthRequiredNotice: 'Войдите по Email, чтобы создавать живые комнаты или присоединяться к ним.',
     cloudRoomNotFound: 'Комната не найдена.',
     cloudSyncBtn: 'Обновить',
     cloudSyncedLabel: 'Обновлено',
@@ -1048,13 +1052,13 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     emptySeat: '等待加入...',
     reconnectBtn: '重新检测',
     cloudConnectedLabel: '已连接',
-    cloudSignInBtn: '登录（邮箱 / Facebook）',
+    cloudSignInBtn: '邮箱登录',
     cloudSigningIn: '正在登录...',
     cloudSignOutBtn: '退出登录',
     cloudModeActiveDesc: '',
     cloudModePromptDesc: '',
     cloudQuotaError: '服务器配额暂时超出，请稍后再试。',
-    cloudAuthRequiredNotice: '请先登录（邮箱或 Facebook）以创建或加入实时对局房间。',
+    cloudAuthRequiredNotice: '请先使用邮箱登录以创建或加入实时对局房间。',
     cloudRoomNotFound: '未找到该房间或已关闭。',
     cloudSyncBtn: '刷新',
     cloudSyncedLabel: '已更新',
@@ -1129,6 +1133,58 @@ function formatClock(ms: number): string {
   const mins = Math.floor(totalSeconds / 60);
   const secs = totalSeconds % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+const ACTIVE_MATCH_SESSION_KEY_PREFIX = 'cvsu_active_cloud_match_v1_';
+
+function formatJoinFailureBanner(
+  reason: CloudJoinFailureReason | undefined,
+  language: SupportedLanguage,
+  fallback: string
+): string {
+  switch (reason) {
+    case 'room_full_or_started':
+      switch (language) {
+        case 'ar':
+          return 'الغرفة ممتلئة بالفعل أو بدأت المباراة بين لاعبين آخرين.';
+        case 'fr':
+          return 'Cette salle est déjà complète ou la partie a commencé.';
+        case 'ru':
+          return 'Комната уже заполнена или партия уже началась.';
+        case 'zh':
+          return '该房间已满或对局已开始。';
+        default:
+          return 'This room is already full or the match has started.';
+      }
+    case 'room_finished':
+      switch (language) {
+        case 'ar':
+          return 'انتهت المباراة في هذه الغرفة بالفعل.';
+        case 'fr':
+          return 'La partie dans cette salle est déjà terminée.';
+        case 'ru':
+          return 'Партия в этой комнате уже завершена.';
+        case 'zh':
+          return '该房间的对局已结束。';
+        default:
+          return 'The match in this room has already finished.';
+      }
+    case 'private_restricted':
+      switch (language) {
+        case 'ar':
+          return 'هذه غرفة خاصة — يُرجى استخدام رمز الدعوة المكون من 6 أحرف للانضمام.';
+        case 'fr':
+          return 'Salle privée — utilisez le code d’invitation à 6 caractères pour rejoindre.';
+        case 'ru':
+          return 'Это приватная комната — используйте 6-значный код приглашения.';
+        case 'zh':
+          return '这是私密房间，请使用 6 位邀请码加入。';
+        default:
+          return 'This is a private room — please join with the 6-character invite code.';
+      }
+    default:
+      return fallback;
+  }
 }
 
 function PlatformIcon({ platform, className = 'w-3.5 h-3.5' }: { platform: ClientPlatform; className?: string }) {
@@ -1214,9 +1270,12 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   const [cloudSearchStartedAt, setCloudSearchStartedAt] = useState<number | null>(null);
   const [cloudMatchSweepTick, setCloudMatchSweepTick] = useState<number>(0);
   const claimingQueueRef = useRef<boolean>(false);
+  const isStartingSearchRef = useRef<boolean>(false);
   const isCloudSearchingRef = useRef<boolean>(false);
   const submittingMoveRef = useRef<boolean>(false);
   const committedRatingMatchIdsRef = useRef<Set<string>>(new Set());
+  const invitePromptedAuthRef = useRef<boolean>(false);
+  const restoredSessionUidRef = useRef<string | null>(null);
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
 
   // Background routing state (internal only, not displayed in UI)
@@ -1254,12 +1313,20 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   const [preferredSide, setPreferredSide] = useState<'random' | 'w' | 'b'>('random');
   const [isPrivateRoom, setIsPrivateRoom] = useState(false);
   const [isCreatingRoom, setIsCreatingRoom] = useState(false);
+  const [isJoiningRoom, setIsJoiningRoom] = useState(false);
 
   // Join by code & filters
+  const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('room') ?? '';
+    const norm = extractNormalizedRoomCode(raw);
+    return /^[A-Z0-9]{6}$/.test(norm) ? norm : null;
+  });
   const [joinCodeInput, setJoinCodeInput] = useState(() => {
     if (typeof window === 'undefined') return '';
-    const raw = new URLSearchParams(window.location.search).get('room')?.trim().toUpperCase() ?? '';
-    return /^[A-Z0-9]{4,8}$/.test(raw) ? raw : '';
+    const raw = new URLSearchParams(window.location.search).get('room') ?? '';
+    const norm = extractNormalizedRoomCode(raw);
+    return /^[A-Z0-9]{4,8}$/.test(norm) ? norm : '';
   });
   const [lobbyCountryFilter, setLobbyCountryFilter] = useState<string>('ALL');
   const [lobbyTimeFilter, setLobbyTimeFilter] = useState<string>('ALL');
@@ -1500,6 +1567,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
     const myTicket = cloudQueueTickets.find((t) => t.uid === activePlayerId);
     if (!myTicket) {
+      if (isStartingSearchRef.current) return;
       isCloudSearchingRef.current = false;
       setCloudSearchStartedAt(null);
       return;
@@ -1523,11 +1591,11 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
     if (myTicket.status === 'searching') {
       isCloudSearchingRef.current = true;
-      const startedAt = cloudSearchStartedAt ?? myTicket.updatedAtMs ?? Date.now();
+      const startedAt = cloudSearchStartedAt ?? Date.now();
       if (cloudSearchStartedAt === null) {
         setCloudSearchStartedAt(startedAt);
       }
-      if (claimingQueueRef.current) return;
+      if (claimingQueueRef.current || isStartingSearchRef.current) return;
 
       const elapsedWaitMs = Math.max(0, Date.now() - startedAt);
       const effectiveProfile: OnlinePlayerProfile = cloudSelfProfile ?? {
@@ -1554,7 +1622,8 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         myTicket.targetPlatform,
         myTicket.targetCountry,
         cloudQueueTickets,
-        elapsedWaitMs
+        elapsedWaitMs,
+        myTicket.updatedAtMs
       );
 
       // Use deterministic uid tie-breaker only for first 4s to reduce simultaneous claim races;
@@ -1563,11 +1632,13 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         claimingQueueRef.current = true;
         void claimQueueCandidateAtomically(effectiveProfile, candidate)
           .then((matchId) => {
-            isCloudSearchingRef.current = false;
-            setActiveCloudMatchId(matchId);
-            setConfirmingResign(false);
-            setViewTab('arena');
-            setCloudSearchStartedAt(null);
+            if (matchId) {
+              isCloudSearchingRef.current = false;
+              setActiveCloudMatchId(matchId);
+              setConfirmingResign(false);
+              setViewTab('arena');
+              setCloudSearchStartedAt(null);
+            }
           })
           .catch(() => {
             // Peer may have already claimed or left queue; next sweep/snapshot will resolve
@@ -1585,16 +1656,17 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         myTicket.targetPlatform,
         myTicket.targetCountry,
         cloudRooms,
-        elapsedWaitMs
+        elapsedWaitMs,
+        myTicket.updatedAtMs
       );
 
       if (waitingRoom) {
         claimingQueueRef.current = true;
         void joinCloudRoomByIdOrCode(waitingRoom.roomId, effectiveProfile, false)
-          .then((joinedId) => {
-            if (joinedId) {
+          .then((joinRes) => {
+            if (joinRes.matchId) {
               isCloudSearchingRef.current = false;
-              setActiveCloudMatchId(joinedId);
+              setActiveCloudMatchId(joinRes.matchId);
               setConfirmingResign(false);
               setViewTab('arena');
               setCloudSearchStartedAt(null);
@@ -1619,6 +1691,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     cloudSearchStartedAt,
     cloudSelfProfile,
     isCloudMode,
+    user,
   ]);
 
   // Periodic sweep (3s) to break tie-breaker deadlocks & progressively widen filters, plus 20s heartbeat
@@ -1663,6 +1736,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     }
 
     let cancelled = false;
+    let receivedSnapshot = false;
     // Pre-warm Firebase ID token, server Ed25519 bearer token, and server clock skew before first move
     void prewarmMatchConnection(externalServerUrl, externalServerId);
 
@@ -1684,14 +1758,30 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           prev && prev.startsWith(copy.offlineNotice) ? null : prev
         );
       } catch (err) {
+        const details = extractCloudErrorDetails(err);
+        if (details.code === 'permission-denied') {
+          setActiveCloudMatchId(null);
+          setActiveCloudMatchDoc(null);
+          setOptimisticMatchPatch(null);
+          setCloudChat([]);
+          setErrorBanner(formatJoinFailureBanner('room_full_or_started', language, copy.cloudRoomNotFound));
+          return;
+        }
         console.warn('[MatchSync] Reconciliation fetch failed:', err);
       }
     };
+
+    const initialHydrateTimer = globalThis.setTimeout(() => {
+      if (!cancelled && !receivedSnapshot) {
+        void reconcileFromServer();
+      }
+    }, 350);
 
     const unsubMatch = subscribeCloudMatch(
       activeCloudMatchId,
       (matchDoc) => {
         if (cancelled) return;
+        receivedSnapshot = true;
         if (!matchDoc) {
           setActiveCloudMatchId(null);
           setActiveCloudMatchDoc(null);
@@ -1713,6 +1803,15 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       },
       (err) => {
         if (cancelled) return;
+        const details = extractCloudErrorDetails(err);
+        if (details.code === 'permission-denied') {
+          setActiveCloudMatchId(null);
+          setActiveCloudMatchDoc(null);
+          setOptimisticMatchPatch(null);
+          setCloudChat([]);
+          setErrorBanner(formatJoinFailureBanner('room_full_or_started', language, copy.cloudRoomNotFound));
+          return;
+        }
         setConnStatus('reconnecting');
         setErrorBanner(formatCloudError(err));
       },
@@ -1746,13 +1845,14 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
     return () => {
       cancelled = true;
+      globalThis.clearTimeout(initialHydrateTimer);
       unsubMatch();
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', handleOnlineOrVisible);
         document.removeEventListener('visibilitychange', handleOnlineOrVisible);
       }
     };
-  }, [activeCloudMatchId, copy.offlineNotice, externalServerId, externalServerUrl, formatCloudError, isCloudMode]);
+  }, [activeCloudMatchId, copy.cloudRoomNotFound, copy.offlineNotice, externalServerId, externalServerUrl, formatCloudError, isCloudMode, language]);
 
   // Active Cloud Match Chat listener (participants only per security rules)
   const isCloudMatchParticipant = Boolean(
@@ -2041,8 +2141,11 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
   const executeCloudAutoSearch = useCallback(async () => {
     const profileForQueue = buildActiveCloudProfile();
+    if (isStartingSearchRef.current) return;
+    isStartingSearchRef.current = true;
     try {
       if (effectiveMatchmakingStatus.searching) {
+        isCloudSearchingRef.current = false;
         setCloudSearchStartedAt(null);
         await cancelCloudQueueSearch(activePlayerId);
       } else {
@@ -2054,15 +2157,21 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           searchTargetCountry
         );
         if (res.matchedMatchId) {
+          isCloudSearchingRef.current = false;
           setActiveCloudMatchId(res.matchedMatchId);
           setConfirmingResign(false);
           setViewTab('arena');
           setCloudSearchStartedAt(null);
+        } else {
+          isCloudSearchingRef.current = true;
         }
       }
     } catch (err) {
+      isCloudSearchingRef.current = false;
       setCloudSearchStartedAt(null);
       setErrorBanner(formatCloudError(err));
+    } finally {
+      isStartingSearchRef.current = false;
     }
   }, [
     activePlayerId,
@@ -2085,6 +2194,8 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         preferredSide,
         isPrivateRoom
       );
+      isCloudSearchingRef.current = false;
+      setCloudSearchStartedAt(null);
       setActiveCloudMatchId(matchId);
       setRoomTitleInput('');
       setConfirmingResign(false);
@@ -2106,21 +2217,134 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   const executeCloudJoinRoom = useCallback(
     async (roomIdOrCode: string, asSpectator: boolean) => {
       const profileForJoin = buildActiveCloudProfile();
+      setIsJoiningRoom(true);
       try {
-        const joinedId = await joinCloudRoomByIdOrCode(roomIdOrCode, profileForJoin, asSpectator);
-        if (!joinedId) {
-          setErrorBanner(copy.cloudRoomNotFound);
+        const joinRes = await joinCloudRoomByIdOrCode(roomIdOrCode, profileForJoin, asSpectator);
+        if (!joinRes.matchId) {
+          setErrorBanner(formatJoinFailureBanner(joinRes.reason, language, copy.cloudRoomNotFound));
           return;
         }
-        setActiveCloudMatchId(joinedId);
+        isCloudSearchingRef.current = false;
+        setCloudSearchStartedAt(null);
+        setActiveCloudMatchId(joinRes.matchId);
         setConfirmingResign(false);
         setViewTab('arena');
       } catch (err) {
         setErrorBanner(formatCloudError(err));
+      } finally {
+        setIsJoiningRoom(false);
       }
     },
-    [buildActiveCloudProfile, copy.cloudRoomNotFound, formatCloudError]
+    [buildActiveCloudProfile, copy.cloudRoomNotFound, formatCloudError, language]
   );
+
+  // Persist active room ID across page reloads while waiting or playing
+  useEffect(() => {
+    if (typeof window === 'undefined' || !activePlayerId) return;
+    const key = `${ACTIVE_MATCH_SESSION_KEY_PREFIX}${activePlayerId}`;
+    try {
+      if (
+        activeCloudMatchId &&
+        (!activeCloudMatchDoc ||
+          activeCloudMatchDoc.matchId !== activeCloudMatchId ||
+          activeCloudMatchDoc.status === 'waiting' ||
+          activeCloudMatchDoc.status === 'playing')
+      ) {
+        window.sessionStorage?.setItem(key, activeCloudMatchId);
+      } else if (!activeCloudMatchId || activeCloudMatchDoc?.status === 'finished') {
+        window.sessionStorage?.removeItem(key);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeCloudMatchDoc, activeCloudMatchId, activePlayerId]);
+
+  // Auto-join ?room=CODE invite links (including right after sign-in) and restore active rooms on reload
+  useEffect(() => {
+    if (!isCloudMode || !authReady) return;
+
+    if (!user || !activePlayerId) {
+      restoredSessionUidRef.current = null;
+      if (pendingInviteCode && !invitePromptedAuthRef.current) {
+        invitePromptedAuthRef.current = true;
+        setShowAuthModal(true);
+      }
+      return;
+    }
+
+    if (pendingInviteCode) {
+      const inviteCode = pendingInviteCode;
+      setPendingInviteCode(null);
+      if (typeof window !== 'undefined') {
+        try {
+          const nextUrl = new URL(window.location.href);
+          if (nextUrl.searchParams.has('room')) {
+            nextUrl.searchParams.delete('room');
+            window.history.replaceState(window.history.state, '', nextUrl.toString());
+          }
+        } catch {
+          // ignore history rewrite errors
+        }
+      }
+      if (!activeCloudMatchId) {
+        void executeCloudJoinRoom(inviteCode, false);
+      }
+      return;
+    }
+
+    if (activeCloudMatchId || restoredSessionUidRef.current === activePlayerId) {
+      return;
+    }
+    restoredSessionUidRef.current = activePlayerId;
+
+    let cancelled = false;
+    const restoreActiveMatch = async () => {
+      try {
+        const storageKey = `${ACTIVE_MATCH_SESSION_KEY_PREFIX}${activePlayerId}`;
+        const savedId = globalThis.sessionStorage?.getItem(storageKey) ?? '';
+        if (savedId) {
+          const snap = await fetchCloudMatchSnapshot(savedId).catch(() => null);
+          if (cancelled) return;
+          if (
+            snap &&
+            (snap.status === 'waiting' || snap.status === 'playing') &&
+            (snap.whiteUid === activePlayerId || snap.blackUid === activePlayerId)
+          ) {
+            setActiveCloudMatchId(snap.matchId);
+            setActiveCloudMatchDoc(snap);
+            setViewTab('arena');
+            return;
+          }
+          try {
+            globalThis.sessionStorage?.removeItem(storageKey);
+          } catch {
+            // ignore
+          }
+        }
+
+        const recoveredMatchId = await findActiveCloudMatchForUser(activePlayerId);
+        if (!cancelled && recoveredMatchId) {
+          setActiveCloudMatchId(recoveredMatchId);
+          setViewTab('arena');
+        }
+      } catch {
+        // Ignore silent restore errors
+      }
+    };
+    void restoreActiveMatch();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeCloudMatchId,
+    activePlayerId,
+    authReady,
+    executeCloudJoinRoom,
+    isCloudMode,
+    pendingInviteCode,
+    user,
+  ]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2229,7 +2453,25 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         activeCloudMatchDoc.status === 'waiting' &&
         activeCloudMatchDoc.createdByUid === activePlayerId
       ) {
-        await deleteWaitingCloudMatch(activeCloudMatchDoc.matchId, activeCloudMatchDoc.code).catch(() => undefined);
+        const outcome = await deleteWaitingCloudMatch(
+          activeCloudMatchDoc.matchId,
+          activeCloudMatchDoc.code
+        ).catch(() => 'deleted' as const);
+        if (outcome === 'already_playing') {
+          const latest = await fetchCloudMatchSnapshot(activeCloudMatchDoc.matchId).catch(() => null);
+          if (latest && latest.status === 'playing') {
+            setActiveCloudMatchDoc(latest);
+            setPendingExitAction({ type: 'leave_room' });
+            return;
+          }
+        }
+      }
+      if (activePlayerId) {
+        try {
+          globalThis.sessionStorage?.removeItem(`${ACTIVE_MATCH_SESSION_KEY_PREFIX}${activePlayerId}`);
+        } catch {
+          // ignore
+        }
       }
       setActiveCloudMatchId(null);
       setActiveCloudMatchDoc(null);
@@ -2478,7 +2720,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       });
 
       const elapsedMs = effectiveActiveRoom.lastClockSyncAt
-        ? Math.max(0, Date.now() - effectiveActiveRoom.lastClockSyncAt)
+        ? Math.max(0, getSynchronizedServerNowMs() - effectiveActiveRoom.lastClockSyncAt)
         : 0;
 
       void submitCloudMove(baseMatchDoc, from, to, promotion, elapsedMs)
@@ -2576,6 +2818,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       return;
     }
     const profileForRematch = buildActiveCloudProfile();
+    const prevRoomId = effectiveActiveRoom.roomId;
     try {
       const swappedSide = playerSide === 'w' ? 'b' : 'w';
       const nextId = await createCloudRoom(
@@ -2583,8 +2826,16 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         `${effectiveActiveRoom.title}`,
         effectiveActiveRoom.timeControlId,
         swappedSide,
-        false
+        effectiveActiveRoom.isPrivate
       );
+      const nextSnap = await fetchCloudMatchSnapshot(nextId).catch(() => null);
+      if (nextSnap?.code) {
+        const rematchLabel =
+          language === 'ar'
+            ? `🔄 غرفة الإعادة جاهزة — الرمز: ${nextSnap.code}`
+            : `🔄 Rematch room ready — Code: ${nextSnap.code}`;
+        await sendCloudMatchChat(prevRoomId, profileForRematch, rematchLabel).catch(() => undefined);
+      }
       setActiveCloudMatchId(nextId);
       setConfirmingResign(false);
     } catch (err) {
@@ -2597,8 +2848,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     if (effectiveActiveRoom.status !== 'playing') {
       return { whiteMs: effectiveActiveRoom.whiteTimeMs, blackMs: effectiveActiveRoom.blackTimeMs };
     }
+    const serverNow = getSynchronizedServerNowMs(nowMs);
     const elapsed = effectiveActiveRoom.lastClockSyncAt
-      ? Math.max(0, nowMs - effectiveActiveRoom.lastClockSyncAt)
+      ? Math.max(0, serverNow - effectiveActiveRoom.lastClockSyncAt)
       : 0;
     return {
       whiteMs:
@@ -2968,6 +3220,30 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         </div>
       )}
 
+      {pendingInviteCode && !user && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl border border-amber-400/60 bg-amber-500/15 text-amber-100 text-xs sm:text-sm">
+          <div className="flex items-center gap-2">
+            <Lock className="w-4 h-4 text-amber-300 shrink-0" />
+            <span>
+              {language === 'ar'
+                ? `دعوة خاصة للانضمام للغرفة (${pendingInviteCode}) — سجّل الدخول للاتصال الفوري بالمنافس.`
+                : `Private room invite (${pendingInviteCode}) — sign in to join your opponent immediately.`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              clearAuthError();
+              setShowAuthModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-300 hover:bg-amber-200 rounded-lg transition-colors cursor-pointer shrink-0"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span>{copy.cloudSignInBtn}</span>
+          </button>
+        </div>
+      )}
+
       {/* 2. LARGE INTERACTIVE CHESSBOARD + CENTERED AUTO-SEARCH DOCK */}
       <div className="p-2.5 sm:p-5 rounded-2xl border border-slate-700/60 bg-[#111827]/35 backdrop-blur-md shadow-2xl">
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
@@ -3120,6 +3396,29 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                     showEvalBar={false}
                     showHintArrow={false}
                     disabled={!canMoveOnline}
+                    fullscreenTitle={`${effectiveActiveRoom.white?.name ?? copy.sideWhite} · ${effectiveActiveRoom.black?.name ?? copy.sideBlack}`}
+                    fullscreenHeaderExtra={
+                      <div className="flex items-center gap-2 text-xs font-mono font-bold tabular-nums" dir="ltr">
+                        <span
+                          className={`px-2 py-1 rounded border ${
+                            effectiveActiveRoom.status === 'playing' && effectiveActiveRoom.turn === 'w'
+                              ? 'bg-slate-100 text-slate-950 border-white'
+                              : 'bg-slate-900/90 text-slate-200 border-slate-700'
+                          }`}
+                        >
+                          ♔ {formatClock(liveClocks.whiteMs)}
+                        </span>
+                        <span
+                          className={`px-2 py-1 rounded border ${
+                            effectiveActiveRoom.status === 'playing' && effectiveActiveRoom.turn === 'b'
+                              ? 'bg-cyan-400 text-slate-950 border-cyan-300'
+                              : 'bg-slate-900/90 text-slate-200 border-slate-700'
+                          }`}
+                        >
+                          ♚ {formatClock(liveClocks.blackMs)}
+                        </span>
+                      </div>
+                    }
                     onMoveAttempt={handleOnlineMoveAttempt}
                   />
                 </div>
@@ -3330,6 +3629,38 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                     lastMove={warmupLastMove}
                     showEvalBar={false}
                     showHintArrow={false}
+                    fullscreenTitle={
+                      effectiveMatchmakingStatus.searching ? copy.searchingStatus : copy.warmupTitle
+                    }
+                    fullscreenHeaderExtra={
+                      <div className="flex items-center gap-1.5">
+                        {effectiveMatchmakingStatus.searching && (
+                          <span
+                            dir="ltr"
+                            className="px-2 py-1 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/55 text-xs font-mono font-bold tabular-nums"
+                          >
+                            {formatClock(searchElapsedMs)}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWarmupOrientation((o) => (o === 'white' ? 'black' : 'white'))
+                          }
+                          className="min-h-[36px] px-2.5 py-1 text-xs font-bold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md cursor-pointer"
+                        >
+                          {copy.flipBoard}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleResetWarmupBoard}
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                          <span>{copy.resetBoard}</span>
+                        </button>
+                      </div>
+                    }
                     onMoveAttempt={handleWarmupMoveAttempt}
                   />
                 </div>
@@ -3533,13 +3864,31 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                   ) : (
                     effectiveActiveRoom.chat.map((msg) => {
                       const senderCountry = getCountryByCode(msg.country);
+                      const rematchCodeMatch = msg.text.match(/\b([A-HJ-NP-Z2-9]{6})\b/);
+                      const isRematchNotice =
+                        rematchCodeMatch &&
+                        msg.playerId !== activePlayerId &&
+                        effectiveActiveRoom.status === 'finished' &&
+                        msg.text.includes('🔄');
                       return (
-                        <div key={msg.id} className="text-xs leading-relaxed">
-                          <span className="me-1" aria-hidden="true">
-                            {senderCountry.flag}
-                          </span>
-                          <strong className="text-cyan-200 me-1.5">{msg.name}:</strong>
-                          <span className="text-slate-100">{msg.text}</span>
+                        <div key={msg.id} className="text-xs leading-relaxed flex flex-wrap items-center gap-1.5">
+                          <div>
+                            <span className="me-1" aria-hidden="true">
+                              {senderCountry.flag}
+                            </span>
+                            <strong className="text-cyan-200 me-1.5">{msg.name}:</strong>
+                            <span className="text-slate-100">{msg.text}</span>
+                          </div>
+                          {isRematchNotice && rematchCodeMatch && (
+                            <button
+                              type="button"
+                              disabled={isJoiningRoom}
+                              onClick={() => void handleJoinRoom(rematchCodeMatch[1], false)}
+                              className="px-2 py-0.5 text-[11px] font-bold bg-cyan-400 hover:bg-cyan-300 text-slate-950 rounded-md cursor-pointer"
+                            >
+                              {copy.joinBtn}
+                            </button>
+                          )}
                         </div>
                       );
                     })
@@ -3890,31 +4239,34 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
               </button>
             </form>
 
-            {/* Join by 6-char Code */}
+            {/* Join by 6-char Code or Invite URL */}
             <div className="p-4 sm:p-5 rounded-2xl border border-slate-700/60 bg-[#111827]/35 backdrop-blur-md space-y-3">
               <h3 className="text-sm sm:text-base font-bold text-white">{copy.joinByCodeTitle}</h3>
               <div className="flex items-center gap-2">
                 <input
                   type="text"
-                  maxLength={8}
+                  maxLength={256}
                   value={joinCodeInput}
-                  onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                  onChange={(e) => setJoinCodeInput(e.target.value)}
                   placeholder={copy.roomCodePlaceholder}
                   dir="ltr"
                   className="flex-1 px-3 py-2 text-sm font-mono uppercase text-white bg-slate-950/45 border border-slate-700/80 rounded-xl focus:outline-none focus:border-cyan-400"
                 />
                 <button
                   type="button"
+                  disabled={isJoiningRoom || !joinCodeInput.trim()}
                   onClick={() => void handleJoinRoom(joinCodeInput, false)}
-                  className="px-3.5 py-2 text-xs sm:text-sm font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-xl transition-all duration-150 whitespace-nowrap cursor-pointer"
+                  className="px-3.5 py-2 text-xs sm:text-sm font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 rounded-xl transition-all duration-150 whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5"
                 >
-                  {copy.joinBtn}
+                  {isJoiningRoom && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{copy.joinBtn}</span>
                 </button>
                 <button
                   type="button"
+                  disabled={isJoiningRoom || !joinCodeInput.trim()}
                   onClick={() => void handleJoinRoom(joinCodeInput, true)}
                   title={copy.watchBtn}
-                  className="px-2.5 py-2 text-xs font-bold text-slate-200 bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 rounded-xl transition-all duration-150 cursor-pointer"
+                  className="px-2.5 py-2 text-xs font-bold text-slate-200 bg-slate-800/80 hover:bg-slate-700 disabled:opacity-60 border border-slate-700/80 rounded-xl transition-all duration-150 cursor-pointer"
                 >
                   <Eye className="w-4 h-4" />
                 </button>
@@ -4247,8 +4599,6 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       {showAuthModal && (
         <AuthModal
           language={language}
-          externalServerUrl={effectiveBridgeServerUrl}
-          externalServerId={externalServerId}
           defaultDisplayName={displayName}
           onClose={() => setShowAuthModal(false)}
         />

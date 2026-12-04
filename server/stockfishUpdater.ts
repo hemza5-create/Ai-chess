@@ -66,8 +66,8 @@ const ALLOWED_METADATA_HOSTS = new Set<string>([
   'registry.npmjs.org',
 ]);
 
-const MAX_TARBALL_BYTES = 40 * 1024 * 1024;
-const MAX_DECOMPRESSED_TAR_BYTES = 110 * 1024 * 1024;
+const MAX_TARBALL_BYTES = 130 * 1024 * 1024;
+const MAX_DECOMPRESSED_TAR_BYTES = 260 * 1024 * 1024;
 const SAFE_ASSET_FILENAME_REGEX = /^stockfish[\w.-]*\.(?:js|wasm)$/;
 
 export const STOCKFISH_RUNTIME_DIR = path.resolve(process.cwd(), '.stockfish-runtime');
@@ -163,11 +163,11 @@ export function selectEngineScriptsFromList(filenames: string[]): {
   const jsFiles = safeFiles.filter((name) => name.endsWith('.js'));
 
   const wasmScript =
+    jsFiles.find((n) => /-single\.js$/i.test(n) && !/-lite-single\.js$/i.test(n)) ??
     jsFiles.find((n) => /-lite-single\.js$/i.test(n)) ??
-    jsFiles.find((n) => /-single\.js$/i.test(n)) ??
     jsFiles.find((n) => !/-asm\.js$/i.test(n) && !/lite\.js$/i.test(n)) ??
     jsFiles.find((n) => !/-asm\.js$/i.test(n)) ??
-    'stockfish-19-lite-single.js';
+    'stockfish-19-single.js';
 
   const expectedWasm = wasmScript.replace(/\.js$/i, '.wasm');
   const wasmBinary = safeFiles.includes(expectedWasm)

@@ -570,6 +570,8 @@ export const PlayVsStockfishPanel: React.FC = () => {
             fen={fen}
             orientation={orientation}
             boardSize="large"
+            isFullscreen={false}
+            onToggleFullscreen={() => setIsFullscreenBoard(true)}
             lastMove={lastMove}
             hintSquares={hintMove ? { from: hintMove.from, to: hintMove.to } : null}
             bestMoveArrow={
@@ -741,9 +743,9 @@ export const PlayVsStockfishPanel: React.FC = () => {
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#060911]/97 backdrop-blur-md flex flex-col overflow-hidden"
+          className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#060911]/97 backdrop-blur-md flex flex-col overflow-hidden"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-2.5 border-b border-slate-700/75 bg-[#0A101C]">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-2.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
             <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white">
               <Swords className="w-4 h-4 text-cyan-300 shrink-0" />
               <span>{t.playAiTitle}</span>
@@ -791,12 +793,14 @@ export const PlayVsStockfishPanel: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-5 p-2 sm:p-5 items-center overflow-hidden">
-            <div className="lg:col-span-8 flex items-center justify-center h-full min-h-0">
+          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[1fr_auto] lg:grid-rows-1 lg:grid-cols-12 gap-2.5 sm:gap-4 p-2 sm:p-4 items-center overflow-hidden">
+            <div className="lg:col-span-8 w-full h-full min-h-0 flex items-center justify-center overflow-hidden [container-type:size]">
               <TacticalBoard
                 fen={fen}
                 orientation={orientation}
                 boardSize="fullscreen"
+                isFullscreen={true}
+                onToggleFullscreen={() => setIsFullscreenBoard(false)}
                 lastMove={lastMove}
                 hintSquares={hintMove ? { from: hintMove.from, to: hintMove.to } : null}
                 bestMoveArrow={
@@ -813,7 +817,7 @@ export const PlayVsStockfishPanel: React.FC = () => {
               />
             </div>
 
-            <div className="lg:col-span-4 max-h-[26dvh] lg:max-h-[84dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 sm:p-4 space-y-3">
+            <div className="lg:col-span-4 max-h-[24dvh] lg:max-h-[86dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 sm:p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-slate-700/70 pb-2">
                 <span className="text-xs sm:text-sm font-bold text-cyan-200">
                   {t.playAiCoachTipTitle}

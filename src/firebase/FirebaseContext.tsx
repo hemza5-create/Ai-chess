@@ -1,29 +1,14 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
-  buildApiUrl,
-  getConfiguredApiRoutes,
-  getServerIdHeaders,
-  getStoredExternalServerId,
-  getStoredExternalServerUrl,
-  isCapacitorNativeRuntime,
-  normalizeServerBaseUrl,
-  safeParseJsonBody,
-} from '../utils/networkAndServer.ts';
-import {
   auth,
-  FIREBASE_AUTH_DOMAIN,
-  FIREBASE_PROJECT_ID,
-  getAuthRedirectResult,
   parseFirebaseAuthError,
+  refreshFirebaseAuthToken,
+  refreshFirestoreConnection,
   registerWithEmail as registerWithEmailRaw,
   sendPasswordReset as sendPasswordResetRaw,
   signInWithEmail as signInWithEmailRaw,
-  signInWithFacebookCredential,
-  signInWithFacebookPopup,
-  signInWithFacebookRedirect,
   signOutFirebase,
-  testFirestoreConnection,
   type ParsedFirebaseAuthError,
 } from './firebaseApp.ts';
 
@@ -31,6 +16,7 @@ interface FirebaseContextValue {
   user: User | null;
   authReady: boolean;
   cloudReachable: boolean;
+  lastSyncAt: number | null;
   authBusy: boolean;
   authError: string | null;
   authErrorInfo: ParsedFirebaseAuthError | null;
@@ -38,7 +24,6 @@ interface FirebaseContextValue {
   signInWithEmail: (email: string, password: string) => Promise<User | null>;
   registerWithEmail: (email: string, password: string, displayName?: string) => Promise<User | null>;
   sendPasswordReset: (email: string) => Promise<boolean>;
-  signInWithFacebook: (bridgeServerUrl?: string, bridgeServerId?: string) => Promise<User | null>;
   signOut: () => Promise<void>;
   clearAuthError: () => void;
 }
@@ -47,6 +32,7 @@ const FirebaseContext = createContext<FirebaseContextValue>({
   user: null,
   authReady: false,
   cloudReachable: true,
+  lastSyncAt: null,
   authBusy: false,
   authError: null,
   authErrorInfo: null,
@@ -54,184 +40,132 @@ const FirebaseContext = createContext<FirebaseContextValue>({
   signInWithEmail: async () => null,
   registerWithEmail: async () => null,
   sendPasswordReset: async () => false,
-  signInWithFacebook: async () => null,
   signOut: async () => undefined,
   clearAuthError: () => undefined,
 });
 
-function createCodedAuthError(code: string, message: string): Error & { code: string } {
-  const err = new Error(message) as Error & { code: string };
-  err.code = code;
-  return err;
+function normalizeRuntimeError(err: unknown): {
+  message: string;
+  isTransientFirebaseOrNetwork: boolean;
+} {
+  let message = 'Unexpected runtime error.';
+  let code = '';
+
+  if (err instanceof Error) {
+    message = err.message || err.name || message;
+    if ('code' in err && typeof (err as { code?: unknown }).code === 'string') {
+      code = (err as { code: string }).code;
+    }
+  } else if (err && typeof err === 'object') {
+    const typed = err as { message?: unknown; code?: unknown; reason?: unknown };
+    if (typeof typed.code === 'string') {
+      code = typed.code;
+    }
+    if (typeof typed.message === 'string' && typed.message) {
+      message = typed.message;
+    } else if (typeof typed.reason === 'string' && typed.reason) {
+      message = typed.reason;
+    } else if (code) {
+      message = code;
+    } else {
+      try {
+        message = JSON.stringify(err);
+      } catch {
+        message = 'Unexpected error object.';
+      }
+    }
+  } else if (typeof err === 'string' && err.trim()) {
+    message = err;
+  }
+
+  const lower = `${code} ${message}`.toLowerCase();
+  const isTransientFirebaseOrNetwork =
+    lower.includes('unavailable') ||
+    lower.includes('failed-precondition') ||
+    lower.includes('network-request-failed') ||
+    lower.includes('client is offline') ||
+    lower.includes('network error') ||
+    lower.includes('fetch') ||
+    lower.includes('firestore') ||
+    lower.includes('aborted');
+
+  return { message, isTransientFirebaseOrNetwork };
 }
 
-function waitForNextPollOrAppReturn(delayMs: number): Promise<void> {
-  return new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      globalThis.clearTimeout(timer);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibility);
-      }
-      resolve();
-    };
-    const onVisibility = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        finish();
-      }
-    };
-    const timer = globalThis.setTimeout(finish, delayMs);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibility);
-    }
-  });
-}
-
-async function attemptHostedMobileFacebookBridge(
-  serverBaseUrl: string,
-  serverId: string
-): Promise<User> {
-  const routes = getConfiguredApiRoutes();
-  const startUrl = buildApiUrl(routes.mobileAuthStart, serverBaseUrl);
-  const pollUrl = buildApiUrl(routes.mobileAuthPoll, serverBaseUrl);
-  if (!startUrl || !pollUrl) {
-    throw createCodedAuthError(
-      'auth/mobile-bridge-unconfigured',
-      'Mobile auth bridge server URL is not configured (auth/mobile-bridge-unconfigured).'
-    );
-  }
-
-  let sessionId = '';
-  let writeSecret = '';
-  try {
-    const startRes = await fetch(startUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...getServerIdHeaders(serverId),
-      },
-      body: JSON.stringify({}),
-    });
-    const startParsed = await safeParseJsonBody<{ sessionId?: string; writeSecret?: string }>(startRes);
-    if (!startParsed.ok || !startParsed.data?.sessionId || !startParsed.data?.writeSecret) {
-      throw createCodedAuthError(
-        'auth/mobile-bridge-unreachable',
-        'Could not start hosted mobile auth session (auth/mobile-bridge-unreachable).'
-      );
-    }
-    sessionId = startParsed.data.sessionId;
-    writeSecret = startParsed.data.writeSecret;
-  } catch (err) {
-    if (err && typeof err === 'object' && 'code' in err) {
-      throw err;
-    }
-    throw createCodedAuthError(
-      'auth/mobile-bridge-unreachable',
-      'Hosted mobile auth server is unreachable (auth/mobile-bridge-unreachable).'
-    );
-  }
-
-  const bridgePageUrl = `${serverBaseUrl}/?mobileAuthSession=${encodeURIComponent(
-    sessionId
-  )}&s=${encodeURIComponent(writeSecret)}&sid=${encodeURIComponent(serverId)}`;
-
-  const popup = window.open(bridgePageUrl, '_blank', 'noopener');
-  if (!popup) {
-    const anchor = document.createElement('a');
-    anchor.href = bridgePageUrl;
-    anchor.target = '_blank';
-    anchor.rel = 'noopener noreferrer';
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-  }
-
-  const deadline = Date.now() + 120_000;
-  while (Date.now() < deadline) {
-    await waitForNextPollOrAppReturn(1500);
-    try {
-      const pollRes = await fetch(pollUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getServerIdHeaders(serverId),
-        },
-        body: JSON.stringify({ sessionId, writeSecret }),
-      });
-      if (pollRes.status === 404) {
-        throw createCodedAuthError(
-          'auth/popup-closed-by-user',
-          'Mobile Facebook sign-in session expired or was cancelled (auth/popup-closed-by-user).'
-        );
-      }
-      const pollParsed = await safeParseJsonBody<{
-        status?: 'pending' | 'completed';
-        accessToken?: string;
-      }>(pollRes);
-      if (pollParsed.ok && pollParsed.data?.status === 'completed') {
-        const { accessToken } = pollParsed.data;
-        if (accessToken) {
-          return await signInWithFacebookCredential(accessToken);
-        }
-        throw createCodedAuthError(
-          'auth/popup-closed-by-user',
-          'Facebook sign-in returned empty credentials (auth/popup-closed-by-user).'
-        );
-      }
-    } catch (err) {
-      if (err && typeof err === 'object' && 'code' in err) {
-        throw err;
-      }
-    }
-  }
-
-  throw createCodedAuthError(
-    'auth/popup-closed-by-user',
-    'Facebook sign-in in browser timed out or was cancelled (auth/popup-closed-by-user).'
-  );
-}
+const FIRESTORE_KEEPALIVE_INTERVAL_MS = 30_000;
+const FIRESTORE_RECONNECT_INTERVAL_MS = 10_000;
+const AUTH_TOKEN_REFRESH_INTERVAL_MS = 40 * 60_000;
 
 export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
+  const [, setProfileTick] = useState<number>(0);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [cloudReachable, setCloudReachable] = useState<boolean>(true);
+  const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
   const [authBusy, setAuthBusy] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authErrorInfo, setAuthErrorInfo] = useState<ParsedFirebaseAuthError | null>(null);
+  const isCheckingRef = useRef<boolean>(false);
 
   const recheckCloudConnection = useCallback(async (): Promise<boolean> => {
+    if (isCheckingRef.current) return cloudReachable;
+    isCheckingRef.current = true;
     try {
-      const ok = await testFirestoreConnection();
+      const ok = await refreshFirestoreConnection();
       setCloudReachable(ok);
+      if (ok) {
+        setLastSyncAt(Date.now());
+        if (auth.currentUser) {
+          void refreshFirebaseAuthToken();
+        }
+      }
       return ok;
     } catch {
       setCloudReachable(false);
       return false;
+    } finally {
+      isCheckingRef.current = false;
     }
-  }, []);
+  }, [cloudReachable]);
 
   useEffect(() => {
     void recheckCloudConnection();
-
-    if (!isCapacitorNativeRuntime()) {
-      void getAuthRedirectResult().catch((err) => {
-        const parsed = parseFirebaseAuthError(err);
-        if (parsed.code !== 'auth/unknown') {
-          setAuthError(parsed.message);
-          setAuthErrorInfo(parsed);
-        }
-      });
-    }
 
     const handleOnlineOrVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void recheckCloudConnection();
     };
 
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const { message, isTransientFirebaseOrNetwork } = normalizeRuntimeError(event.reason);
+      if (isTransientFirebaseOrNetwork) {
+        event.preventDefault();
+        console.warn('[AutoRecovery] Transient cloud/network rejection handled:', message);
+        void recheckCloudConnection();
+      } else if (typeof event.reason === 'object' && !(event.reason instanceof Error)) {
+        event.preventDefault();
+        console.warn('[AutoRecovery] Normalized non-Error rejection:', message);
+      }
+    };
+
+    const handleWindowError = (event: ErrorEvent) => {
+      const { message, isTransientFirebaseOrNetwork } = normalizeRuntimeError(
+        event.error ?? event.message
+      );
+      if (message.toLowerCase().includes('resizeobserver')) {
+        event.preventDefault();
+        return;
+      }
+      if (isTransientFirebaseOrNetwork) {
+        console.warn('[AutoRecovery] Transient runtime error detected, refreshing cloud link:', message);
+        void recheckCloudConnection();
+      }
+    };
+
     if (typeof window !== 'undefined') {
       window.addEventListener('online', handleOnlineOrVisible);
+      window.addEventListener('unhandledrejection', handleUnhandledRejection);
+      window.addEventListener('error', handleWindowError);
     }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleOnlineOrVisible);
@@ -252,10 +186,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setAuthReady(true);
       }
     );
+
     return () => {
       unsub();
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', handleOnlineOrVisible);
+        window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+        window.removeEventListener('error', handleWindowError);
       }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleOnlineOrVisible);
@@ -263,15 +200,33 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, [recheckCloudConnection]);
 
+  // Continuous Firebase connection keepalive & fast auto-reconnect loop
   useEffect(() => {
-    if (cloudReachable) return;
-    const retryId = globalThis.setInterval(() => {
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+    const intervalMs = cloudReachable
+      ? FIRESTORE_KEEPALIVE_INTERVAL_MS
+      : FIRESTORE_RECONNECT_INTERVAL_MS;
+
+    const keepaliveId = globalThis.setInterval(() => {
+      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+      const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      if (online && (visible || !cloudReachable)) {
         void recheckCloudConnection();
       }
-    }, 15_000);
-    return () => globalThis.clearInterval(retryId);
+    }, intervalMs);
+
+    return () => globalThis.clearInterval(keepaliveId);
   }, [cloudReachable, recheckCloudConnection]);
+
+  // Proactive Firebase Auth ID token refresh while user session is active
+  useEffect(() => {
+    if (!user) return;
+    const tokenRefreshId = globalThis.setInterval(() => {
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        void refreshFirebaseAuthToken();
+      }
+    }, AUTH_TOKEN_REFRESH_INTERVAL_MS);
+    return () => globalThis.clearInterval(tokenRefreshId);
+  }, [user]);
 
   const signInWithEmail = useCallback(async (email: string, password: string): Promise<User | null> => {
     setAuthBusy(true);
@@ -295,7 +250,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setAuthError(null);
       setAuthErrorInfo(null);
       try {
-        return await registerWithEmailRaw(email, password, displayName);
+        const createdUser = await registerWithEmailRaw(email, password, displayName);
+        setProfileTick((n) => n + 1);
+        return createdUser;
       } catch (err) {
         const parsed = parseFirebaseAuthError(err);
         setAuthError(parsed.message);
@@ -325,59 +282,6 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, []);
 
-  const signInWithFacebook = useCallback(
-    async (bridgeServerUrl?: string, bridgeServerId?: string): Promise<User | null> => {
-      setAuthBusy(true);
-      setAuthError(null);
-      setAuthErrorInfo(null);
-      try {
-        const opts = auth.app.options;
-        if (
-          !FIREBASE_PROJECT_ID ||
-          !FIREBASE_AUTH_DOMAIN ||
-          opts.projectId !== FIREBASE_PROJECT_ID ||
-          opts.authDomain !== FIREBASE_AUTH_DOMAIN
-        ) {
-          throw createCodedAuthError(
-            'auth/invalid-api-key',
-            'Firebase Auth settings do not match firebase-applet-config.json.'
-          );
-        }
-
-        const normalizedBridgeBase = normalizeServerBaseUrl(
-          bridgeServerUrl || getStoredExternalServerUrl()
-        );
-        const resolvedSid = (bridgeServerId ?? getStoredExternalServerId()).trim() || 'cvsu-uci-core-v2';
-
-        if (isCapacitorNativeRuntime() && normalizedBridgeBase) {
-          return await attemptHostedMobileFacebookBridge(normalizedBridgeBase, resolvedSid);
-        }
-
-        try {
-          return await signInWithFacebookPopup();
-        } catch (popupErr) {
-          const parsedPopup = parseFirebaseAuthError(popupErr);
-          if (
-            parsedPopup.code === 'auth/popup-blocked' ||
-            parsedPopup.code === 'auth/operation-not-supported-in-this-environment'
-          ) {
-            await signInWithFacebookRedirect();
-            return null;
-          }
-          throw popupErr;
-        }
-      } catch (err) {
-        const parsed = parseFirebaseAuthError(err);
-        setAuthError(parsed.message);
-        setAuthErrorInfo(parsed);
-        return null;
-      } finally {
-        setAuthBusy(false);
-      }
-    },
-    []
-  );
-
   const signOut = useCallback(async () => {
     setAuthBusy(true);
     setAuthError(null);
@@ -402,6 +306,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         user,
         authReady,
         cloudReachable,
+        lastSyncAt,
         authBusy,
         authError,
         authErrorInfo,
@@ -409,7 +314,6 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         signInWithEmail,
         registerWithEmail,
         sendPasswordReset,
-        signInWithFacebook,
         signOut,
         clearAuthError,
       }}
@@ -426,56 +330,98 @@ export function useFirebase(): FirebaseContextValue {
 interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
+  autoRecoveryAttempts: number;
+  isAutoRecovering: boolean;
 }
+
+const MAX_AUTO_RECOVERY_ATTEMPTS = 3;
 
 export class FirebaseErrorBoundary extends React.Component<
   { children: React.ReactNode },
   ErrorBoundaryState
 > {
+  private recoveryTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, message: '' };
+    this.state = {
+      hasError: false,
+      message: '',
+      autoRecoveryAttempts: 0,
+      isAutoRecovering: false,
+    };
   }
 
-  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
-    let message = 'Unexpected cloud state error.';
-    if (error instanceof Error && error.message) {
-      message = error.message;
-    } else if (error && typeof error === 'object') {
-      const typed = error as { message?: unknown; code?: unknown };
-      if (typeof typed.message === 'string' && typed.message) {
-        message = typed.message;
-      } else if (typeof typed.code === 'string' && typed.code) {
-        message = typed.code;
-      } else {
-        try {
-          message = JSON.stringify(error);
-        } catch {
-          message = 'Unexpected error object.';
-        }
-      }
-    } else if (typeof error === 'string' && error) {
-      message = error;
-    }
+  static getDerivedStateFromError(error: unknown): Partial<ErrorBoundaryState> {
+    const { message } = normalizeRuntimeError(error);
     return {
       hasError: true,
       message,
     };
   }
 
+  componentDidCatch(error: unknown): void {
+    const { message } = normalizeRuntimeError(error);
+    console.warn('[FirebaseErrorBoundary] Caught runtime error, scheduling recovery:', message);
+
+    if (this.state.autoRecoveryAttempts < MAX_AUTO_RECOVERY_ATTEMPTS) {
+      this.setState((prev) => ({
+        isAutoRecovering: true,
+        autoRecoveryAttempts: prev.autoRecoveryAttempts + 1,
+      }));
+      if (this.recoveryTimer) {
+        globalThis.clearTimeout(this.recoveryTimer);
+      }
+      this.recoveryTimer = globalThis.setTimeout(() => {
+        void refreshFirestoreConnection().finally(() => {
+          this.setState({
+            hasError: false,
+            message: '',
+            isAutoRecovering: false,
+          });
+        });
+      }, 1200);
+    }
+  }
+
+  componentWillUnmount(): void {
+    if (this.recoveryTimer) {
+      globalThis.clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = null;
+    }
+  }
+
+  private handleManualRecover = () => {
+    if (this.recoveryTimer) {
+      globalThis.clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = null;
+    }
+    void refreshFirestoreConnection();
+    this.setState({
+      hasError: false,
+      message: '',
+      autoRecoveryAttempts: 0,
+      isAutoRecovering: false,
+    });
+  };
+
   render() {
     if (this.state.hasError) {
       return (
         <div className="min-h-screen bg-[#0B101B] text-white flex items-center justify-center p-6">
           <div className="max-w-lg w-full p-6 rounded-xl border border-rose-400/50 bg-slate-900/90 space-y-3">
-            <h2 className="text-lg font-bold text-rose-300">Cloud Connection Recovery</h2>
+            <h2 className="text-lg font-bold text-rose-300">
+              {this.state.isAutoRecovering
+                ? 'جاري التصحيح التلقائي وإعادة الاتصال...'
+                : 'Cloud Connection Recovery'}
+            </h2>
             <p className="text-xs text-slate-300 break-words font-mono">{this.state.message}</p>
             <button
               type="button"
-              onClick={() => this.setState({ hasError: false, message: '' })}
-              className="px-4 py-2 text-sm font-bold bg-cyan-400 text-slate-950 rounded-lg"
+              onClick={this.handleManualRecover}
+              className="px-4 py-2 text-sm font-bold bg-cyan-400 hover:bg-cyan-300 text-slate-950 rounded-lg cursor-pointer"
             >
-              Retry
+              إعادة المحاولة الآن / Retry
             </button>
           </div>
         </div>

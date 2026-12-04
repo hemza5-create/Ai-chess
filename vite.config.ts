@@ -27,10 +27,6 @@ export default defineConfig(() => {
   if (/\/gemini\//i.test(rawViteExplain) || /^\/api\/v2\/tt$/i.test(rawViteExplain)) {
     define['import.meta.env.VITE_API_ROUTE_EXPLAIN'] = JSON.stringify('/api/v2/coach/explain');
   }
-  const rawViteBoard = (process.env.VITE_API_ROUTE_BOARD_SCAN ?? '').trim();
-  if (/\/gemini\//i.test(rawViteBoard)) {
-    define['import.meta.env.VITE_API_ROUTE_BOARD_SCAN'] = JSON.stringify('/api/v2/vision/scan-board');
-  }
 
   return {
     define,
@@ -41,11 +37,24 @@ export default defineConfig(() => {
         name: 'stockfish-worker-assets',
         configureServer(server) {
           server.middlewares.use((req, res, next) => {
-            const cleanPath = (req.url ?? '').split('?')[0].toLowerCase();
+            const cleanPath = (req.url ?? '').split(/[?#]/)[0].toLowerCase();
             if (
               cleanPath.startsWith('/.env') ||
+              cleanPath.startsWith('/.git') ||
+              cleanPath === '/server' ||
               cleanPath.startsWith('/server/') ||
               cleanPath === '/server.ts' ||
+              cleanPath === '/vite.config.ts' ||
+              cleanPath === '/eslint.config.js' ||
+              cleanPath === '/package.json' ||
+              cleanPath === '/package-lock.json' ||
+              cleanPath === '/bun.lock' ||
+              cleanPath === '/tsconfig.json' ||
+              cleanPath === '/firestore.rules' ||
+              cleanPath === '/firestore.rules.test.ts' ||
+              cleanPath === '/security_spec.md' ||
+              cleanPath === '/walkthrough.md' ||
+              cleanPath === '/firebase-blueprint.json' ||
               cleanPath.startsWith('/.stockfish-runtime') ||
               cleanPath.startsWith('/.runtime-data') ||
               cleanPath.startsWith('/.online-chess-rankings') ||
@@ -63,10 +72,13 @@ export default defineConfig(() => {
           const runtimeDir = path.resolve(__dirname, '.stockfish-runtime');
           const sfBinDir = path.resolve(__dirname, 'node_modules/stockfish/bin');
           const safeFilename = /^stockfish[\w.-]*\.(?:js|wasm)$/;
-          server.middlewares.use('/stockfish', (req, res, next) => {
-            const cleanName = path.basename((req.url ?? '').split('?')[0]);
-            if (!safeFilename.test(cleanName)) {
-              next();
+          server.middlewares.use('/stockfish', (req, res) => {
+            const relUrl = (req.url ?? '').split(/[?#]/)[0];
+            const cleanName = path.basename(relUrl);
+            if (!safeFilename.test(cleanName) || relUrl !== `/${cleanName}`) {
+              res.statusCode = 404;
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.end(JSON.stringify({ error: 'Invalid Stockfish asset path.' }));
               return;
             }
             const runtimeFile = path.join(runtimeDir, cleanName);
@@ -77,7 +89,9 @@ export default defineConfig(() => {
               ? bundledFile
               : null;
             if (!filePath) {
-              next();
+              res.statusCode = 404;
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.end(JSON.stringify({ error: 'Stockfish asset not found.' }));
               return;
             }
             res.setHeader(
@@ -93,8 +107,14 @@ export default defineConfig(() => {
         generateBundle() {
           const sfBinDir = path.resolve(__dirname, 'node_modules/stockfish/bin');
           const files = [
+            'stockfish-19-single.js',
+            'stockfish-19-single.wasm',
+            'stockfish-19.js',
+            'stockfish-19.wasm',
             'stockfish-19-lite-single.js',
             'stockfish-19-lite-single.wasm',
+            'stockfish-19-lite.js',
+            'stockfish-19-lite.wasm',
             'stockfish-19-asm.js',
           ];
           for (const f of files) {
@@ -135,7 +155,7 @@ export default defineConfig(() => {
           name: 'رَصْد الشطرنج — Stockfish UCI',
           short_name: 'رصد الشطرنج',
           description:
-            'تطبيق تحليل شطرنج مباشر عبر الكاميرا أو البث التفاعلي مع محرك Stockfish 19 عبر UCI والشرح الصوتي.',
+            'منصة تحليل شطرنج متكاملة مع محرك Stockfish 19 عبر UCI والتدريب التفاعلي واللعب المباشر والشرح الصوتي.',
           theme_color: '#0B0E14',
           background_color: '#0B0E14',
           display: 'standalone',
@@ -167,12 +187,33 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,wasm}'],
-          globIgnores: ['**/stockfish/stockfish-19-asm.js', '**/dev-dist/**', '**/*.map'],
+          globIgnores: [
+            '**/stockfish/stockfish-19-single.wasm',
+            '**/stockfish/stockfish-19.wasm',
+            '**/stockfish/stockfish-19-lite.wasm',
+            '**/stockfish/stockfish-19-asm.js',
+            '**/dev-dist/**',
+            '**/*.map',
+          ],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
+          navigateFallbackDenylist: [
+            /^\/api(?:\/|$)/,
+            /^\/__\//,
+            /^\/ws\//,
+            /^\/stockfish\//,
+            /^\/(?:healthz|_ah\/health)$/i,
+          ],
           runtimeCaching: [
             {
-              urlPattern: /^\/api\/.*/i,
+              urlPattern: /^\/api(?:\/.*)?$/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/ws\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/(?:healthz|_ah\/health)$/i,
               handler: 'NetworkOnly',
             },
             {

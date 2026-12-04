@@ -12,12 +12,18 @@ export interface LocalEngineVerificationResult {
   error?: string;
 }
 
-function eloToSearchDepth(elo: number): number {
-  const clamped = Math.max(800, Math.min(2800, Math.round(elo)));
-  return Math.max(5, Math.min(18, Math.round(5 + ((clamped - 800) / 2000) * 13)));
+export type StockfishEngineProfile = 'lite' | 'full';
+
+export interface AnalyzeOptions {
+  profile?: StockfishEngineProfile;
 }
 
-function uciListToSan(fen: string, uciMoves: string[]): string[] {
+function eloToSearchDepth(elo: number): number {
+  const clamped = Math.max(800, Math.min(2800, Math.round(elo)));
+  return Math.max(5, Math.min(20, Math.round(5 + ((clamped - 800) / 2000) * 15)));
+}
+
+export function uciListToSan(fen: string, uciMoves: string[]): string[] {
   const chess = new Chess(fen);
   const sanMoves: string[] = [];
   for (const uci of uciMoves) {
@@ -56,10 +62,104 @@ function formatEvaluationLabel(scoreType: 'cp' | 'mate', whiteVal: number): stri
   return `${sign}${pawns.toFixed(2)}`;
 }
 
-const DEFAULT_WORKER_CANDIDATES: { url: string; backend: 'wasm' | 'asm' }[] = [
-  { url: '/stockfish/stockfish-19-lite-single.js', backend: 'wasm' },
-  { url: '/stockfish/stockfish-19-asm.js', backend: 'asm' },
-];
+interface WorkerCandidate {
+  url: string;
+  backend: 'wasm' | 'asm';
+  profile: StockfishEngineProfile;
+  threaded: boolean;
+}
+
+function canUseThreadedWasm(): boolean {
+  return (
+    typeof globalThis !== 'undefined' &&
+    Boolean((globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated) &&
+    typeof SharedArrayBuffer !== 'undefined'
+  );
+}
+
+function buildCandidatesForProfile(
+  profile: StockfishEngineProfile,
+  cacheBustToken?: string,
+  preferredFilenames?: { wasmJs?: string | null; asmJs?: string | null }
+): WorkerCandidate[] {
+  const suffix = cacheBustToken ? `?v=${encodeURIComponent(cacheBustToken)}` : '';
+  const threaded = canUseThreadedWasm();
+  const candidates: WorkerCandidate[] = [];
+
+  const wasmOverride = preferredFilenames?.wasmJs?.trim();
+  const asmOverride = preferredFilenames?.asmJs?.trim();
+
+  if (profile === 'full') {
+    if (threaded) {
+      candidates.push({
+        url: `/stockfish/stockfish-19.js${suffix}`,
+        backend: 'wasm',
+        profile: 'full',
+        threaded: true,
+      });
+    }
+    candidates.push({
+      url: `/stockfish/stockfish-19-single.js${suffix}`,
+      backend: 'wasm',
+      profile: 'full',
+      threaded: false,
+    });
+  }
+
+  if (wasmOverride && SAFE_JS_FILENAME.test(wasmOverride)) {
+    const isFullFile =
+      wasmOverride.includes('stockfish-19-single') ||
+      (wasmOverride.startsWith('stockfish-19.') && !wasmOverride.includes('lite'));
+    if (!isFullFile || profile === 'full') {
+      candidates.push({
+        url: `/stockfish/${wasmOverride}${suffix}`,
+        backend: 'wasm',
+        profile: isFullFile ? 'full' : 'lite',
+        threaded: false,
+      });
+    }
+  }
+
+  if (threaded) {
+    candidates.push({
+      url: `/stockfish/stockfish-19-lite.js${suffix}`,
+      backend: 'wasm',
+      profile: 'lite',
+      threaded: true,
+    });
+  }
+
+  candidates.push({
+    url: `/stockfish/stockfish-19-lite-single.js${suffix}`,
+    backend: 'wasm',
+    profile: 'lite',
+    threaded: false,
+  });
+
+  if (asmOverride && SAFE_JS_FILENAME.test(asmOverride)) {
+    candidates.push({
+      url: `/stockfish/${asmOverride}${suffix}`,
+      backend: 'asm',
+      profile: 'lite',
+      threaded: false,
+    });
+  } else {
+    candidates.push({
+      url: `/stockfish/stockfish-19-asm.js${suffix}`,
+      backend: 'asm',
+      profile: 'lite',
+      threaded: false,
+    });
+  }
+
+  // Deduplicate by base URL while preserving priority order
+  const seen = new Set<string>();
+  return candidates.filter((c) => {
+    if (seen.has(c.url)) return false;
+    seen.add(c.url);
+    return true;
+  });
+}
 
 const SAFE_JS_FILENAME = /^stockfish[\w.-]*\.js$/;
 
@@ -71,14 +171,18 @@ class LocalStockfishEngine {
   private ready = false;
   private needsFlush = false;
   private activeBackend: 'wasm' | 'asm' | null = null;
+  private requestedProfile: StockfishEngineProfile = 'lite';
+  private activeProfile: StockfishEngineProfile = 'lite';
+  private activeThreaded = false;
   private engineName: string | null = null;
   private initPromise: Promise<void> | null = null;
   private queue: Promise<void> = Promise.resolve();
   private lineListeners: Set<(line: string) => void> = new Set();
   private errorListeners: Set<(err: Error) => void> = new Set();
-  private workerCandidates: { url: string; backend: 'wasm' | 'asm' }[] = [
-    ...DEFAULT_WORKER_CANDIDATES,
-  ];
+  private cacheBustToken: string | undefined = undefined;
+  private preferredFilenames: { wasmJs?: string | null; asmJs?: string | null } | undefined =
+    undefined;
+  private workerCandidates: WorkerCandidate[] = buildCandidatesForProfile('lite');
 
   public getActiveBackend(): 'wasm' | 'asm' | null {
     return this.activeBackend;
@@ -88,8 +192,31 @@ class LocalStockfishEngine {
     return this.engineName;
   }
 
+  public getEngineProfile(): StockfishEngineProfile {
+    return this.activeProfile;
+  }
+
+  public getRequestedProfile(): StockfishEngineProfile {
+    return this.requestedProfile;
+  }
+
   public isEngineReady(): boolean {
     return Boolean(this.worker && this.ready);
+  }
+
+  public setEngineProfile(profile: StockfishEngineProfile): void {
+    if (this.requestedProfile === profile && this.workerCandidates.length > 0) {
+      return;
+    }
+    this.requestedProfile = profile;
+    this.workerCandidates = buildCandidatesForProfile(
+      profile,
+      this.cacheBustToken,
+      this.preferredFilenames
+    );
+    if (this.worker && this.activeProfile !== profile) {
+      this.resetWorker(new Error(`تم تبديل ملف محرك Stockfish إلى (${profile}).`));
+    }
   }
 
   private resetWorker(err?: Error): void {
@@ -104,6 +231,7 @@ class LocalStockfishEngine {
     this.ready = false;
     this.needsFlush = false;
     this.activeBackend = null;
+    this.activeThreaded = false;
     this.engineName = null;
     this.initPromise = null;
     const reason = err ?? new Error('توقف محرك Stockfish المحلي بشكل غير متوقع.');
@@ -114,48 +242,44 @@ class LocalStockfishEngine {
   }
 
   public clearCache(): void {
-    this.resetWorker(new Error('تمت إعادة تهيئة ذاكرة محرك Stockfish.'));
+    // Only flush Stockfish's transient transposition/hash table in RAM without stopping,
+    // deleting, or reloading Stockfish WebAssembly workers or core engine files.
+    const runFlush = async (): Promise<void> => {
+      if (!this.worker || !this.ready) return;
+      try {
+        this.worker.postMessage('setoption name Clear Hash');
+        this.worker.postMessage('ucinewgame');
+        await this.flushUci();
+      } catch {
+        // Non-fatal: keep active Stockfish worker and loaded binaries intact
+      }
+    };
+    const next = this.queue.then(runFlush, runFlush);
+    this.queue = next.then(
+      () => undefined,
+      () => undefined
+    );
   }
 
   public reloadWithVersion(
     cacheBustToken: string,
     preferredFilenames?: { wasmJs?: string | null; asmJs?: string | null }
   ): void {
-    const cleanToken = encodeURIComponent(cacheBustToken.trim() || String(Date.now()));
-    const nextCandidates: { url: string; backend: 'wasm' | 'asm' }[] = [];
-
-    const wasmName = preferredFilenames?.wasmJs?.trim();
-    if (wasmName && SAFE_JS_FILENAME.test(wasmName)) {
-      nextCandidates.push({
-        url: `/stockfish/${wasmName}?v=${cleanToken}`,
-        backend: 'wasm',
-      });
-    } else {
-      nextCandidates.push({
-        url: `/stockfish/stockfish-19-lite-single.js?v=${cleanToken}`,
-        backend: 'wasm',
-      });
-    }
-
-    const asmName = preferredFilenames?.asmJs?.trim();
-    if (asmName && SAFE_JS_FILENAME.test(asmName)) {
-      nextCandidates.push({
-        url: `/stockfish/${asmName}?v=${cleanToken}`,
-        backend: 'asm',
-      });
-    } else {
-      nextCandidates.push({
-        url: `/stockfish/stockfish-19-asm.js?v=${cleanToken}`,
-        backend: 'asm',
-      });
-    }
-
-    this.workerCandidates = nextCandidates;
+    this.cacheBustToken = cacheBustToken.trim() || String(Date.now());
+    this.preferredFilenames = preferredFilenames;
+    this.workerCandidates = buildCandidatesForProfile(
+      this.requestedProfile,
+      this.cacheBustToken,
+      this.preferredFilenames
+    );
     this.resetWorker(new Error('تم تحديث محرك Stockfish إلى أحدث إصدار.'));
   }
 
-  public async warmup(): Promise<'wasm' | 'asm' | null> {
+  public async warmup(profile?: StockfishEngineProfile): Promise<'wasm' | 'asm' | null> {
     try {
+      if (profile) {
+        this.setEngineProfile(profile);
+      }
       await this.ensureReady();
       return this.activeBackend;
     } catch {
@@ -199,7 +323,7 @@ class LocalStockfishEngine {
     }
   }
 
-  private async startWorkerScript(scriptUrl: string): Promise<void> {
+  private async startWorkerScript(candidate: WorkerCandidate): Promise<void> {
     if (typeof globalThis.Worker === 'undefined') {
       throw new Error('المتصفح أو WebView لا يدعم Web Workers لتشغيل Stockfish محلياً.');
     }
@@ -210,7 +334,7 @@ class LocalStockfishEngine {
 
       let worker: Worker;
       try {
-        worker = new globalThis.Worker(scriptUrl);
+        worker = new globalThis.Worker(candidate.url);
       } catch (ctorErr) {
         reject(
           ctorErr instanceof Error
@@ -246,9 +370,10 @@ class LocalStockfishEngine {
         reject(err);
       };
 
+      const initTimeoutMs = candidate.profile === 'full' ? 45000 : 15000;
       const timeout = setTimeout(() => {
-        fail(new Error(`انتهت مهلة تهيئة محرك Stockfish المحلي (${scriptUrl}).`));
-      }, 12000);
+        fail(new Error(`انتهت مهلة تهيئة محرك Stockfish المحلي (${candidate.url}).`));
+      }, initTimeoutMs);
 
       const onLine = (line: string) => {
         if (line.startsWith('id name ')) {
@@ -256,7 +381,16 @@ class LocalStockfishEngine {
         } else if (line === 'uciok' && !gotUciOk) {
           gotUciOk = true;
           try {
-            worker.postMessage('setoption name MultiPV value 3');
+            const hashMb = candidate.profile === 'full' ? 32 : 16;
+            const threads =
+              candidate.threaded && typeof navigator !== 'undefined'
+                ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2))
+                : 1;
+            if (threads > 1) {
+              worker.postMessage(`setoption name Threads value ${threads}`);
+            }
+            worker.postMessage(`setoption name Hash value ${hashMb}`);
+            worker.postMessage('setoption name MultiPV value 5');
             worker.postMessage('isready');
           } catch (postErr) {
             fail(
@@ -337,8 +471,10 @@ class LocalStockfishEngine {
       let lastError: Error | null = null;
       for (const candidate of this.workerCandidates) {
         try {
-          await this.startWorkerScript(candidate.url);
+          await this.startWorkerScript(candidate);
           this.activeBackend = candidate.backend;
+          this.activeProfile = candidate.profile;
+          this.activeThreaded = candidate.threaded;
           return;
         } catch (err) {
           lastError = err instanceof Error ? err : new Error(String(err));
@@ -396,11 +532,17 @@ class LocalStockfishEngine {
     depth: number,
     multiPv = 3,
     playerElo?: number,
-    autoDepthByElo = false
+    autoDepthByElo = false,
+    options?: AnalyzeOptions
   ): Promise<StockfishAnalysisResult> {
     const runTask = async (): Promise<StockfishAnalysisResult> => {
+      if (options?.profile) {
+        this.setEngineProfile(options.profile);
+      }
+
       const chess = new Chess(fen);
       const turn = chess.turn();
+      const legalMovesCount = chess.moves().length;
       const isGameOver = chess.isGameOver();
       let gameOverReason: string | null = null;
       let gameOverKey:
@@ -459,6 +601,9 @@ class LocalStockfishEngine {
           timeMs: 0,
           lines: [],
           uciLog: [`> position fen ${fen}`, '< game over'],
+          engineProfile: this.activeProfile,
+          engineName: this.engineName,
+          totalLegalMoves: legalMovesCount,
         };
       }
 
@@ -473,13 +618,20 @@ class LocalStockfishEngine {
         autoDepthByElo && typeof playerElo === 'number' && Number.isFinite(playerElo)
           ? eloToSearchDepth(playerElo)
           : safeDepth;
-      // Cap local WebView worker depth at 15 for responsive mobile performance
-      const clampedDepth = Math.max(1, Math.min(15, Math.round(resolvedDepth)));
-      const clampedMultiPv = Math.max(1, Math.min(3, Math.round(safeMultiPv)));
+      const clampedDepth = Math.max(1, Math.min(20, Math.round(resolvedDepth)));
+      const clampedMultiPv = Math.max(
+        1,
+        Math.min(12, legalMovesCount || 12, Math.round(safeMultiPv))
+      );
+      const profileTag =
+        this.activeProfile === 'full'
+          ? `Full NNUE${this.activeThreaded ? ' MT' : ''}`
+          : 'Lite WASM';
+
       const uciLog: string[] = [
         this.activeBackend === 'asm'
           ? '> info string Local Stockfish 19 JS Fallback (Offline-Ready)'
-          : '> info string Local Stockfish 19 WebAssembly (Offline-Ready)',
+          : `> info string Local Stockfish 19 ${profileTag} (Offline-Ready)`,
       ];
       if (autoDepthByElo && typeof playerElo === 'number' && Number.isFinite(playerElo)) {
         uciLog.push(`> info string Elo ${Math.round(playerElo)} -> Auto Search Depth ${clampedDepth}`);
@@ -487,6 +639,8 @@ class LocalStockfishEngine {
 
       const pvMap = new Map<number, UciLineInfo>();
       const startTime = Date.now();
+      const analysisTimeoutMs =
+        clampedDepth >= 16 || clampedMultiPv >= 6 ? 35000 : 18000;
 
       return new Promise<StockfishAnalysisResult>((resolve, reject) => {
         let settled = false;
@@ -508,7 +662,7 @@ class LocalStockfishEngine {
           }
           cleanup();
           reject(new Error('انتهت مهلة تحليل محرك Stockfish المحلي.'));
-        }, 15000);
+        }, analysisTimeoutMs);
 
         const onWorkerError = (err: Error) => {
           if (settled) return;
@@ -559,7 +713,7 @@ class LocalStockfishEngine {
               scoreType,
               scoreValue: whiteScore,
               pvUci,
-              pvSan: uciListToSan(fen, pvUci.slice(0, 6)),
+              pvSan: uciListToSan(fen, pvUci.slice(0, 12)),
               nodes: nodesMatch ? Number(nodesMatch[1]) : 0,
               nps: npsMatch ? Number(npsMatch[1]) : 0,
               timeMs: timeMatch ? Number(timeMatch[1]) : Date.now() - startTime,
@@ -607,6 +761,9 @@ class LocalStockfishEngine {
               timeMs: primary?.timeMs ?? Date.now() - startTime,
               lines: sortedLines,
               uciLog: uciLog.slice(-18),
+              engineProfile: this.activeProfile,
+              engineName: this.engineName,
+              totalLegalMoves: legalMovesCount,
             });
           }
         };

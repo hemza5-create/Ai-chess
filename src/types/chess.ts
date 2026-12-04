@@ -1,77 +1,4 @@
-export type CaptureSource = 'virtual' | 'camera' | 'image';
-
-export type VisionViewMode = 'original' | 'grayscale' | 'canny' | 'heatmap';
-
 export type BoardOrientation = 'white' | 'black';
-
-export type ScanResolution = 256 | 512 | 800 | 1024;
-
-export interface Point2D {
-  x: number; // Normalized 0..1 relative to canvas width
-  y: number; // Normalized 0..1 relative to canvas height
-}
-
-export type RoiQuad = [Point2D, Point2D, Point2D, Point2D]; // TL, TR, BR, BL
-
-export interface VisionConfig {
-  resolution: ScanResolution;
-  targetFps: number;
-  cannyThreshold: number; // 20..160
-  motionThreshold: number; // 6..45
-  blurEnabled: boolean;
-  orientation: BoardOrientation;
-}
-
-export interface FrameTelemetry {
-  timestamp: number;
-  resolution: ScanResolution;
-  captureMs: number;
-  blurMs: number;
-  cannyMs: number;
-  matrixMs: number;
-  totalMs: number;
-  actualFps: number;
-  budgetMs: number;
-  budgetUsagePct: number;
-}
-
-export interface SquareCoordinateBox {
-  square: string; // e.g. "e4"
-  row: number; // 0..7 top-to-bottom in warped ROI
-  col: number; // 0..7 left-to-right in warped ROI
-  warpedBounds: {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  };
-  viewportCenter: Point2D; // Normalized 0..1 in stage viewport
-  viewportQuad: [Point2D, Point2D, Point2D, Point2D]; // TL, TR, BR, BL in stage viewport
-}
-
-export interface SquareMetric {
-  square: string; // e.g. "e4"
-  meanLuma: number;
-  edgeDensity: number;
-  delta: number;
-  coords?: SquareCoordinateBox;
-}
-
-export interface VisionProcessResult {
-  telemetry: FrameTelemetry;
-  squareMetrics: SquareMetric[][]; // [8][8] top-to-bottom, left-to-right in current orientation
-  squareCoordinates: SquareCoordinateBox[]; // Flat 64-square extracted coordinate boxes
-  motionSettled: boolean;
-  changedSquaresCount: number;
-  candidateMove: {
-    uci: string;
-    san: string;
-    confidence: number;
-    fromSquare: string;
-    toSquare: string;
-  } | null;
-  maxDelta: number;
-}
 
 export interface UciLineInfo {
   multipv: number;
@@ -116,6 +43,9 @@ export interface StockfishAnalysisResult {
   timeMs: number;
   lines: UciLineInfo[];
   uciLog: string[];
+  engineProfile?: 'lite' | 'full';
+  engineName?: string | null;
+  totalLegalMoves?: number;
 }
 
 export interface MoveRecord {
@@ -124,22 +54,6 @@ export interface MoveRecord {
   uci: string;
   fen: string;
   evaluationLabel?: string;
-  source: 'vision' | 'manual' | 'virtual';
+  source: 'manual' | 'engine';
   timestamp: string;
 }
-
-export interface CapturedBoardPreview {
-  imageUrl: string;
-  capturedAt: string;
-  orientation: BoardOrientation;
-  flippedForBlack: boolean;
-  detectedOpponentMove: {
-    san: string;
-    uci: string;
-  } | null;
-  bestMoveSan: string | null;
-  bestMoveUci: string | null;
-  evaluationLabel: string | null;
-  fen: string;
-}
-

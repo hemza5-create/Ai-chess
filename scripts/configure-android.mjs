@@ -64,7 +64,7 @@ const configuredWebClientId =
     ? appletFirebaseConfig.oAuthClientId.trim()
     : '';
 
-// 1. Ensure package attribute (if present) & CAMERA/media permissions match in AndroidManifest.xml
+// 1. Ensure package attribute (if present) & audio permissions match in AndroidManifest.xml
 let manifest = fs.readFileSync(manifestPath, 'utf8');
 if (/<manifest\b[^>]*\bpackage="([^"]+)"/.test(manifest)) {
   manifest = manifest.replace(
@@ -83,17 +83,20 @@ if (/<manifest\b[^>]*\bpackage="([^"]+)"/.test(manifest)) {
 
 const manifestAdditions = [
   '<uses-permission android:name="android.permission.INTERNET" />',
-  '<uses-permission android:name="android.permission.CAMERA" />',
   '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
   '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
-  '<uses-feature android:name="android.hardware.camera" android:required="false" />',
-  '<uses-feature android:name="android.hardware.camera.any" android:required="false" />',
-  '<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />',
 ];
 
-// Remove invalid non-OS permission android.permission.VIDEO_CAPTURE if present from older builds
-if (manifest.includes('android.permission.VIDEO_CAPTURE')) {
-  manifest = manifest.replace(/\s*<uses-permission android:name="android\.permission\.VIDEO_CAPTURE"\s*\/>/g, '');
+// Remove unused VIDEO_CAPTURE / CAMERA manifest entries if present from older builds
+if (
+  manifest.includes('android.permission.VIDEO_CAPTURE') ||
+  manifest.includes('android.permission.CAMERA') ||
+  manifest.includes('android.hardware.camera')
+) {
+  manifest = manifest
+    .replace(/\s*<uses-permission android:name="android\.permission\.VIDEO_CAPTURE"\s*\/>/g, '')
+    .replace(/\s*<uses-permission android:name="android\.permission\.CAMERA"\s*\/>/g, '')
+    .replace(/\s*<uses-feature android:name="android\.hardware\.camera[^"]*"[^>]*\/>/g, '');
   fs.writeFileSync(manifestPath, manifest, 'utf8');
 }
 
@@ -188,7 +191,7 @@ if (!mainActivityBlockMatch || !mainActivityBlockMatch[0].includes(`android:sche
   console.log(`[configure-android] Added ${configuredPackageId}://auth-complete intent-filter to AndroidManifest.xml`);
 }
 
-// 2. Patch MainActivity.java or MainActivity.kt to bridge WebView PermissionRequest + runtime CAMERA permission + external Google OAuth browser routing
+// 2. Patch MainActivity.java or MainActivity.kt to bridge WebView PermissionRequest (audio) + external Google OAuth browser routing
 const javaBaseDir = path.join(androidMainDir, 'java');
 function findMainActivity(dir) {
   if (!fs.existsSync(dir)) return null;
@@ -261,10 +264,6 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this, new String[]{ Manifest.permission.CAMERA }, WEB_MEDIA_PERMISSION_REQUEST_CODE);
-        }
-
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebSettings webSettings = this.bridge.getWebView().getSettings();
             webSettings.setSupportMultipleWindows(false);
@@ -287,10 +286,6 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
                     runOnUiThread(() -> {
                         List<String> neededOsPermissions = new ArrayList<>();
                         for (String res : request.getResources()) {
-                            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
-                                    && ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                                neededOsPermissions.add(Manifest.permission.CAMERA);
-                            }
                             if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
                                     && ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                                 neededOsPermissions.add(Manifest.permission.RECORD_AUDIO);
@@ -350,7 +345,7 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
       `public class MainActivity extends BridgeActivity {\n${onCreateBody}`
     );
     fs.writeFileSync(mainActivityPath, javaSrc, 'utf8');
-    console.log(`[configure-android] Patched ${mainActivityPath} with BridgeWebChromeClient, OAuth routing & CAMERA permission`);
+    console.log(`[configure-android] Patched ${mainActivityPath} with BridgeWebChromeClient, OAuth routing & audio permission`);
   }
 } else if (mainActivityPath && mainActivityPath.endsWith('.kt')) {
   let ktSrc = fs.readFileSync(mainActivityPath, 'utf8');
@@ -403,10 +398,6 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), webMediaPermissionRequestCode)
-        }
-
         bridge?.webView?.settings?.apply {
             setSupportMultipleWindows(false)
             domStorageEnabled = true
@@ -426,11 +417,6 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
                 runOnUiThread {
                     val needed = mutableListOf<String>()
                     for (res in request.resources) {
-                        if (res == PermissionRequest.RESOURCE_VIDEO_CAPTURE &&
-                            ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            needed.add(Manifest.permission.CAMERA)
-                        }
                         if (res == PermissionRequest.RESOURCE_AUDIO_CAPTURE &&
                             ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
                         ) {
@@ -472,7 +458,7 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
       `class MainActivity : BridgeActivity() {\n${onCreateBody}`
     );
     fs.writeFileSync(mainActivityPath, ktSrc, 'utf8');
-    console.log(`[configure-android] Patched ${mainActivityPath} with BridgeWebChromeClient, OAuth routing & CAMERA permission`);
+    console.log(`[configure-android] Patched ${mainActivityPath} with BridgeWebChromeClient, OAuth routing & audio permission`);
   }
 }
 

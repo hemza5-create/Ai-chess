@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Chess } from 'chess.js';
 import type { Square } from 'chess.js';
 import { motion, useReducedMotion } from 'motion/react';
+import { Maximize2, Minimize2 } from 'lucide-react';
 import { ChessPieceSvg, type PieceCode } from './ChessPieces.tsx';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import type { BoardOrientation } from '../types/chess.ts';
@@ -18,6 +19,11 @@ interface TacticalBoardProps {
   showHintArrow?: boolean;
   disabled?: boolean;
   boardSize?: 'default' | 'large' | 'fullscreen';
+  enableFullscreen?: boolean;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+  fullscreenTitle?: string;
+  fullscreenHeaderExtra?: React.ReactNode;
   onMoveAttempt: (from: string, to: string, promotion?: string) => boolean | void;
 }
 
@@ -93,15 +99,86 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   showHintArrow = true,
   disabled = false,
   boardSize = 'default',
+  enableFullscreen = true,
+  isFullscreen,
+  onToggleFullscreen,
+  fullscreenTitle,
+  fullscreenHeaderExtra,
   onMoveAttempt,
 }) => {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
+  const [internalFullscreen, setInternalFullscreen] = useState<boolean>(false);
   const prefersReducedMotion = useReducedMotion();
 
-  React.useEffect(() => {
+  const isManagedFullscreen = typeof onToggleFullscreen === 'function';
+  const effectiveFullscreen = isManagedFullscreen
+    ? Boolean(isFullscreen ?? boardSize === 'fullscreen')
+    : boardSize === 'fullscreen' || internalFullscreen;
+
+  const fullscreenCopy = useMemo(() => {
+    switch (language) {
+      case 'ar':
+        return {
+          expand: 'تكبير الرقعة لملء الشاشة',
+          collapse: 'تصغير الرقعة',
+          exitBtn: 'إغلاق ملء الشاشة',
+          frameHint: 'اضغط على الإطار أو انقر نقراً مزدوجاً على الرقعة للتكبير/التصغير',
+        };
+      case 'fr':
+        return {
+          expand: 'Agrandir en plein écran',
+          collapse: 'Quitter le plein écran',
+          exitBtn: 'Réduire',
+          frameHint: 'Cliquez sur le cadre ou double-cliquez sur le plateau',
+        };
+      case 'ru':
+        return {
+          expand: 'На весь экран',
+          collapse: 'Свернуть доску',
+          exitBtn: 'Свернуть',
+          frameHint: 'Нажмите на рамку или дважды по доске',
+        };
+      case 'zh':
+        return {
+          expand: '全屏放大棋盘',
+          collapse: '退出全屏',
+          exitBtn: '退出全屏',
+          frameHint: '点击边框或双击棋盘切换全屏',
+        };
+      default:
+        return {
+          expand: 'Expand board to fullscreen',
+          collapse: 'Exit fullscreen',
+          exitBtn: 'Exit Fullscreen',
+          frameHint: 'Click frame or double-click board to toggle fullscreen',
+        };
+    }
+  }, [language]);
+
+  const toggleFullscreen = () => {
+    if (!enableFullscreen) return;
+    if (onToggleFullscreen) {
+      onToggleFullscreen();
+    } else {
+      setInternalFullscreen((v) => !v);
+    }
+  };
+
+  useEffect(() => {
     setSelectedSquare(null);
   }, [fen]);
+
+  useEffect(() => {
+    if (isManagedFullscreen || !internalFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setInternalFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [internalFullscreen, isManagedFullscreen]);
 
   const { boardGrid, legalTargets, turn, checkSquare, promotionMoves } = useMemo(() => {
     const chess = new Chess(fen);
@@ -162,6 +239,21 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
     }
   };
 
+  const handleBoardFrameClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!enableFullscreen) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-chess-square="true"], [data-board-fullscreen-btn="true"]')) {
+      return;
+    }
+    toggleFullscreen();
+  };
+
+  const handleBoardDoubleClick = () => {
+    if (!enableFullscreen) return;
+    setSelectedSquare(null);
+    toggleFullscreen();
+  };
+
   const arrowGeom = useMemo(() => {
     const target =
       bestMoveArrow ?? (showHintArrow && hintSquares ? { ...hintSquares, color: '#06B6D4' } : null);
@@ -189,217 +281,304 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
     [orientation]
   );
 
-  const isOversized = boardSize === 'large' || boardSize === 'fullscreen';
+  const renderBoardRow = (expanded: boolean) => {
+    const isOversized = expanded || boardSize === 'large';
 
-  return (
-    <div className="w-full flex items-stretch justify-center gap-2 sm:gap-3" dir="ltr">
-      {showEvalBar && (
-        <div
-          className={`${
-            isOversized ? 'w-6 sm:w-8' : 'w-5 sm:w-7'
-          } rounded-md bg-slate-950/35 border border-slate-400/45 relative overflow-hidden flex flex-col justify-between shrink-0`}
-          aria-label={t.evalBarAria(evaluationLabel)}
-        >
-          <div
-            className="absolute inset-x-0 bottom-0 bg-slate-100/85 transition-transform duration-300 ease-out origin-bottom"
-            style={{
-              height: '100%',
-              transform: `scaleY(${Math.max(4, Math.min(96, winProbabilityWhite)) / 100})`,
-            }}
-          />
-          <span className="relative z-10 text-[9px] sm:text-[11px] font-mono font-bold text-center pt-1 text-slate-100 mix-blend-difference">
-            {evaluationLabel.startsWith('-') ? evaluationLabel : ''}
-          </span>
-          <span className="relative z-10 text-[9px] sm:text-[11px] font-mono font-bold text-center pb-1 text-slate-100 mix-blend-difference">
-            {!evaluationLabel.startsWith('-') ? evaluationLabel : ''}
-          </span>
-        </div>
-      )}
+    const boardFrameWidthClass = expanded
+      ? showEvalBar
+        ? 'w-[min(calc(100cqw_-_2.25rem),calc(100cqh_-_0.25rem))] sm:w-[min(calc(100cqw_-_3rem),calc(100cqh_-_0.25rem))] shrink-0'
+        : 'w-[min(calc(100cqw_-_0.25rem),calc(100cqh_-_0.25rem))] shrink-0'
+      : boardSize === 'large'
+      ? 'flex-1 w-full max-w-[min(90vw,78vh)] lg:max-w-[min(100%,82vh)]'
+      : 'flex-1 max-w-[348px] sm:max-w-[504px]';
 
+    return (
       <div
-        className={`flex-1 select-none ${
-          boardSize === 'fullscreen'
-            ? 'w-full max-w-[min(86vw,68dvh)] sm:max-w-[min(88vw,74dvh)] lg:max-w-[min(60vw,82dvh)]'
-            : boardSize === 'large'
-            ? 'w-full max-w-[min(90vw,78vh)] lg:max-w-[min(100%,82vh)]'
-            : 'max-w-[348px] sm:max-w-[504px]'
-        }`}
+        className={`${
+          expanded ? 'max-w-full max-h-full' : 'w-full'
+        } flex items-stretch justify-center gap-2 sm:gap-3`}
+        dir="ltr"
       >
-        <div
-          className={`grid ${
-            isOversized
-              ? 'grid-cols-[18px_1fr_18px] sm:grid-cols-[24px_1fr_24px] grid-rows-[18px_1fr_18px] sm:grid-rows-[24px_1fr_24px]'
-              : 'grid-cols-[16px_1fr_16px] sm:grid-cols-[20px_1fr_20px] grid-rows-[16px_1fr_16px] sm:grid-rows-[20px_1fr_20px]'
-          } bg-[#0B101B]/90 border border-slate-700/80 rounded-xl p-0.5 sm:p-1 shadow-xl`}
-        >
-          <div aria-hidden="true" />
-          <div className="grid grid-cols-8 items-center">
-            {orderedFiles.map((file) => (
-              <span
-                key={`top-${file}`}
-                className={`text-center ${
-                  isOversized ? 'text-[11px] sm:text-xs' : 'text-[10px] sm:text-xs'
-                } font-mono font-semibold text-slate-300 leading-none`}
-              >
-                {file}
-              </span>
-            ))}
+        {showEvalBar && (
+          <div
+            className={`${
+              isOversized ? 'w-6 sm:w-8' : 'w-5 sm:w-7'
+            } rounded-md bg-slate-950/35 border border-slate-400/45 relative overflow-hidden flex flex-col justify-between shrink-0`}
+            aria-label={t.evalBarAria(evaluationLabel)}
+          >
+            <div
+              className="absolute inset-x-0 bottom-0 bg-slate-100/85 transition-transform duration-300 ease-out origin-bottom"
+              style={{
+                height: '100%',
+                transform: `scaleY(${Math.max(4, Math.min(96, winProbabilityWhite)) / 100})`,
+              }}
+            />
+            <span className="relative z-10 text-[9px] sm:text-[11px] font-mono font-bold text-center pt-1 text-slate-100 mix-blend-difference">
+              {evaluationLabel.startsWith('-') ? evaluationLabel : ''}
+            </span>
+            <span className="relative z-10 text-[9px] sm:text-[11px] font-mono font-bold text-center pb-1 text-slate-100 mix-blend-difference">
+              {!evaluationLabel.startsWith('-') ? evaluationLabel : ''}
+            </span>
           </div>
-          <div aria-hidden="true" />
+        )}
 
-          <div className="grid grid-rows-8 items-center">
-            {orderedRanks.map((rank) => (
-              <span
-                key={`left-${rank}`}
-                className={`text-center ${
-                  isOversized ? 'text-[11px] sm:text-xs' : 'text-[10px] sm:text-xs'
-                } font-mono font-semibold text-slate-300 leading-none`}
+        <div className={`select-none ${boardFrameWidthClass}`}>
+          <div
+            onClick={handleBoardFrameClick}
+            title={enableFullscreen ? fullscreenCopy.frameHint : undefined}
+            className={`relative grid ${
+              isOversized
+                ? 'grid-cols-[18px_1fr_18px] sm:grid-cols-[24px_1fr_24px] grid-rows-[18px_1fr_18px] sm:grid-rows-[24px_1fr_24px]'
+                : 'grid-cols-[16px_1fr_16px] sm:grid-cols-[20px_1fr_20px] grid-rows-[16px_1fr_16px] sm:grid-rows-[20px_1fr_20px]'
+            } bg-[#0B101B]/90 border border-slate-700/80 rounded-xl p-0.5 sm:p-1 shadow-xl ${
+              enableFullscreen ? 'cursor-pointer hover:border-cyan-400/55 transition-colors' : ''
+            }`}
+          >
+            {enableFullscreen && (
+              <button
+                type="button"
+                data-board-fullscreen-btn="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleFullscreen();
+                }}
+                aria-label={expanded ? fullscreenCopy.collapse : fullscreenCopy.expand}
+                title={expanded ? fullscreenCopy.collapse : fullscreenCopy.expand}
+                className="absolute top-0.5 right-0.5 z-40 w-5 h-5 sm:w-6 sm:h-6 rounded-md bg-slate-800/95 hover:bg-cyan-400 text-cyan-200 hover:text-slate-950 border border-slate-500/70 flex items-center justify-center shadow transition-colors cursor-pointer"
               >
-                {rank}
-              </span>
-            ))}
-          </div>
+                {expanded ? (
+                  <Minimize2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                )}
+              </button>
+            )}
 
-          <div className="relative aspect-square w-full border border-slate-700/90 rounded-md overflow-hidden shadow-inner">
-            <div className="grid grid-cols-8 grid-rows-8 w-full h-full">
-              {Array.from({ length: 64 }).map((_, idx) => {
-                const r = Math.floor(idx / 8);
-                const c = idx % 8;
-                const boardRow = orientation === 'white' ? r : 7 - r;
-                const boardCol = orientation === 'white' ? c : 7 - c;
-                const sqName = `${FILES[boardCol]}${RANKS[boardRow]}`;
-                const isLight = (boardRow + boardCol) % 2 === 0;
-                const cell = boardGrid[boardRow][boardCol];
-                const isLast = lastMove && (lastMove.from === sqName || lastMove.to === sqName);
-                const isHintFrom = hintSquares?.from === sqName;
-                const isHintTo = hintSquares?.to === sqName;
-                const isSelected = selectedSquare === sqName;
-                const isLegalTarget = legalTargets.has(sqName);
-                const isCheckedKing = checkSquare === sqName;
-                const hasOwnPiece = Boolean(cell && cell.color === turn);
+            <div aria-hidden="true" />
+            <div className="grid grid-cols-8 items-center">
+              {orderedFiles.map((file) => (
+                <span
+                  key={`top-${file}`}
+                  className={`text-center ${
+                    isOversized ? 'text-[11px] sm:text-xs' : 'text-[10px] sm:text-xs'
+                  } font-mono font-semibold text-slate-300 leading-none`}
+                >
+                  {file}
+                </span>
+              ))}
+            </div>
+            <div aria-hidden="true" />
 
-                let bgClass = isLight ? 'bg-[#EEEED2]' : 'bg-[#5B8B56]';
-                if (isLast) {
-                  bgClass = isLight ? 'bg-amber-200/95' : 'bg-amber-500/88';
-                }
-                if (isHintFrom) {
-                  bgClass = 'bg-cyan-500/80';
-                }
-                if (isHintTo) {
-                  bgClass = 'bg-emerald-500/80';
-                }
-                if (isSelected) {
-                  bgClass = 'bg-cyan-400/90';
-                }
-                if (isCheckedKing) {
-                  bgClass = 'bg-rose-600/90';
-                }
-
-                const pieceCode = cell
-                  ? (`${cell.color}${cell.type.toUpperCase()}` as PieceCode)
-                  : null;
-
-                return (
-                  <button
-                    key={sqName}
-                    type="button"
-                    onClick={() => handleSquareClick(sqName, hasOwnPiece)}
-                    aria-label={t.squareAria(sqName)}
-                    className={`relative flex items-center justify-center p-0.5 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${bgClass} ${
-                      !disabled && (hasOwnPiece || isLegalTarget) ? 'cursor-pointer' : 'cursor-default'
-                    }`}
-                  >
-
-                  {pieceCode && (
-                    <ChessPieceSvg
-                      piece={pieceCode}
-                      className="w-[89%] h-[89%] pointer-events-none relative z-10"
-                    />
-                  )}
-
-                  {(isHintFrom || isHintTo) && (
-                    <span
-                      className={`absolute inset-0.5 rounded-sm border-2 pointer-events-none z-20 ${
-                        isHintFrom ? 'border-cyan-300' : 'border-emerald-300'
-                      }`}
-                    />
-                  )}
-
-                  {isLegalTarget && !pieceCode && (
-                    <span className="w-3 h-3 rounded-full bg-cyan-900/45 pointer-events-none" />
-                  )}
-                  {isLegalTarget && pieceCode && (
-                    <span className="absolute inset-1 rounded-full border-[3px] border-cyan-500/75 pointer-events-none" />
-                  )}
-                </button>
-                );
-              })}
+            <div className="grid grid-rows-8 items-center">
+              {orderedRanks.map((rank) => (
+                <span
+                  key={`left-${rank}`}
+                  className={`text-center ${
+                    isOversized ? 'text-[11px] sm:text-xs' : 'text-[10px] sm:text-xs'
+                  } font-mono font-semibold text-slate-300 leading-none`}
+                >
+                  {rank}
+                </span>
+              ))}
             </div>
 
-            {arrowGeom && (
-              <svg
-                viewBox="0 0 100 100"
-                className="absolute inset-0 w-full h-full pointer-events-none z-30"
-                aria-hidden="true"
-              >
-                <motion.g
-                  key={arrowGeom.key}
-                  initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.94 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                  style={{ transformOrigin: `${arrowGeom.from.x}% ${arrowGeom.from.y}%` }}
+            <div
+              onDoubleClick={handleBoardDoubleClick}
+              className="relative aspect-square w-full border border-slate-700/90 rounded-md overflow-hidden shadow-inner"
+            >
+              <div className="grid grid-cols-8 grid-rows-8 w-full h-full">
+                {Array.from({ length: 64 }).map((_, idx) => {
+                  const r = Math.floor(idx / 8);
+                  const c = idx % 8;
+                  const boardRow = orientation === 'white' ? r : 7 - r;
+                  const boardCol = orientation === 'white' ? c : 7 - c;
+                  const sqName = `${FILES[boardCol]}${RANKS[boardRow]}`;
+                  const isLight = (boardRow + boardCol) % 2 === 0;
+                  const cell = boardGrid[boardRow][boardCol];
+                  const isLast = lastMove && (lastMove.from === sqName || lastMove.to === sqName);
+                  const isHintFrom = hintSquares?.from === sqName;
+                  const isHintTo = hintSquares?.to === sqName;
+                  const isSelected = selectedSquare === sqName;
+                  const isLegalTarget = legalTargets.has(sqName);
+                  const isCheckedKing = checkSquare === sqName;
+                  const hasOwnPiece = Boolean(cell && cell.color === turn);
+
+                  let bgClass = isLight ? 'bg-[#EEEED2]' : 'bg-[#5B8B56]';
+                  if (isLast) {
+                    bgClass = isLight ? 'bg-amber-200/95' : 'bg-amber-500/88';
+                  }
+                  if (isHintFrom) {
+                    bgClass = 'bg-cyan-500/80';
+                  }
+                  if (isHintTo) {
+                    bgClass = 'bg-emerald-500/80';
+                  }
+                  if (isSelected) {
+                    bgClass = 'bg-cyan-400/90';
+                  }
+                  if (isCheckedKing) {
+                    bgClass = 'bg-rose-600/90';
+                  }
+
+                  const pieceCode = cell
+                    ? (`${cell.color}${cell.type.toUpperCase()}` as PieceCode)
+                    : null;
+
+                  return (
+                    <button
+                      key={sqName}
+                      type="button"
+                      data-chess-square="true"
+                      onClick={() => handleSquareClick(sqName, hasOwnPiece)}
+                      aria-label={t.squareAria(sqName)}
+                      className={`relative flex items-center justify-center p-0.5 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${bgClass} ${
+                        !disabled && (hasOwnPiece || isLegalTarget) ? 'cursor-pointer' : 'cursor-default'
+                      }`}
+                    >
+                      {pieceCode && (
+                        <ChessPieceSvg
+                          piece={pieceCode}
+                          className="w-[89%] h-[89%] pointer-events-none relative z-10"
+                        />
+                      )}
+
+                      {(isHintFrom || isHintTo) && (
+                        <span
+                          className={`absolute inset-0.5 rounded-sm border-2 pointer-events-none z-20 ${
+                            isHintFrom ? 'border-cyan-300' : 'border-emerald-300'
+                          }`}
+                        />
+                      )}
+
+                      {isLegalTarget && !pieceCode && (
+                        <span className="w-3 h-3 rounded-full bg-cyan-900/45 pointer-events-none" />
+                      )}
+                      {isLegalTarget && pieceCode && (
+                        <span className="absolute inset-1 rounded-full border-[3px] border-cyan-500/75 pointer-events-none" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {arrowGeom && (
+                <svg
+                  viewBox="0 0 100 100"
+                  className="absolute inset-0 w-full h-full pointer-events-none z-30"
+                  aria-hidden="true"
                 >
-                  <circle
-                    cx={arrowGeom.to.x}
-                    cy={arrowGeom.to.y}
-                    r="4.8"
-                    fill="none"
-                    stroke={arrowGeom.color}
-                    strokeOpacity="0.55"
-                    strokeWidth="0.7"
-                  />
-                  <polygon
-                    points={arrowGeom.points}
-                    fill={arrowGeom.color}
-                    fillOpacity="0.88"
-                    stroke="#022C22"
-                    strokeWidth="0.45"
-                    strokeLinejoin="round"
-                  />
-                </motion.g>
-              </svg>
-            )}
-          </div>
+                  <motion.g
+                    key={arrowGeom.key}
+                    initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.94 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                    style={{ transformOrigin: `${arrowGeom.from.x}% ${arrowGeom.from.y}%` }}
+                  >
+                    <circle
+                      cx={arrowGeom.to.x}
+                      cy={arrowGeom.to.y}
+                      r="4.8"
+                      fill="none"
+                      stroke={arrowGeom.color}
+                      strokeOpacity="0.55"
+                      strokeWidth="0.7"
+                    />
+                    <polygon
+                      points={arrowGeom.points}
+                      fill={arrowGeom.color}
+                      fillOpacity="0.88"
+                      stroke="#022C22"
+                      strokeWidth="0.45"
+                      strokeLinejoin="round"
+                    />
+                  </motion.g>
+                </svg>
+              )}
+            </div>
 
-          <div className="grid grid-rows-8 items-center">
-            {orderedRanks.map((rank) => (
-              <span
-                key={`right-${rank}`}
-                className={`text-center ${
-                  isOversized ? 'text-[11px] sm:text-xs' : 'text-[10px] sm:text-xs'
-                } font-mono font-semibold text-slate-300 leading-none`}
-              >
-                {rank}
-              </span>
-            ))}
-          </div>
+            <div className="grid grid-rows-8 items-center">
+              {orderedRanks.map((rank) => (
+                <span
+                  key={`right-${rank}`}
+                  className={`text-center ${
+                    isOversized ? 'text-[11px] sm:text-xs' : 'text-[10px] sm:text-xs'
+                  } font-mono font-semibold text-slate-300 leading-none`}
+                >
+                  {rank}
+                </span>
+              ))}
+            </div>
 
-          <div aria-hidden="true" />
-          <div className="grid grid-cols-8 items-center">
-            {orderedFiles.map((file) => (
-              <span
-                key={`bottom-${file}`}
-                className={`text-center ${
-                  isOversized ? 'text-[11px] sm:text-xs' : 'text-[10px] sm:text-xs'
-                } font-mono font-semibold text-slate-300 leading-none`}
-              >
-                {file}
-              </span>
-            ))}
+            <div aria-hidden="true" />
+            <div className="grid grid-cols-8 items-center">
+              {orderedFiles.map((file) => (
+                <span
+                  key={`bottom-${file}`}
+                  className={`text-center ${
+                    isOversized ? 'text-[11px] sm:text-xs' : 'text-[10px] sm:text-xs'
+                  } font-mono font-semibold text-slate-300 leading-none`}
+                >
+                  {file}
+                </span>
+              ))}
+            </div>
+            <div aria-hidden="true" />
           </div>
-          <div aria-hidden="true" />
         </div>
       </div>
-    </div>
-  );
+    );
+  };
+
+  if (!isManagedFullscreen && internalFullscreen) {
+    return (
+      <>
+        {renderBoardRow(false)}
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={fullscreenTitle ?? fullscreenCopy.expand}
+          className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#060911]/97 backdrop-blur-lg flex flex-col overflow-hidden"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-slate-700/75 bg-[#0A101C]/95 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              {fullscreenTitle && (
+                <span className="text-xs sm:text-sm font-bold text-white truncate">
+                  {fullscreenTitle}
+                </span>
+              )}
+              <span className="px-2 py-0.5 text-[11px] sm:text-xs font-semibold rounded bg-slate-800/90 text-slate-100 border border-slate-600/70 whitespace-nowrap">
+                {t.turnPrefix} {turn === 'w' ? t.whiteName : t.blackName}
+              </span>
+              {showEvalBar && (
+                <span
+                  className="text-xs sm:text-sm font-mono font-bold text-cyan-200 tabular-nums"
+                  dir="ltr"
+                >
+                  {evaluationLabel}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+              {fullscreenHeaderExtra}
+              <button
+                type="button"
+                onClick={() => setInternalFullscreen(false)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap transition-colors cursor-pointer"
+              >
+                <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{fullscreenCopy.exitBtn}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 w-full p-1.5 sm:p-3 flex items-center justify-center overflow-hidden [container-type:size]">
+            {renderBoardRow(true)}
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  return renderBoardRow(effectiveFullscreen);
 };

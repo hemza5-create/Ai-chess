@@ -7,20 +7,15 @@ import {
 } from 'firebase/app-check';
 import {
   createUserWithEmailAndPassword,
-  FacebookAuthProvider,
-  getRedirectResult,
   sendPasswordResetEmail,
-  signInWithCredential,
   signInWithEmailAndPassword,
-  signInWithPopup,
-  signInWithRedirect,
   signOut,
   updateProfile,
   type User,
-  type UserCredential,
 } from 'firebase/auth';
 import {
   doc,
+  enableNetwork,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
@@ -29,12 +24,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import {
-  auth,
-  facebookProvider,
-  firebaseApp as app,
-  signInWithFacebook,
-} from '../auth.ts';
+import { auth, firebaseApp as app } from '../auth.ts';
 
 const configuredAppCheckSiteKey = (
   (import.meta.env?.VITE_FIREBASE_APP_CHECK_SITE_KEY as string | undefined) ||
@@ -86,6 +76,17 @@ export async function getFirebaseIdToken(forceRefresh = false): Promise<string |
   }
 }
 
+export async function refreshFirebaseAuthToken(): Promise<boolean> {
+  const current = auth.currentUser;
+  if (!current) return true;
+  try {
+    await current.getIdToken(true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function createResilientFirestore(): Firestore {
   try {
     const canUseIndexedDb =
@@ -115,7 +116,7 @@ function createResilientFirestore(): Firestore {
 }
 
 export const db: Firestore = createResilientFirestore();
-export { auth, facebookProvider };
+export { auth };
 
 export enum OperationType {
   CREATE = 'create',
@@ -200,6 +201,15 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
 }
 
+export async function refreshFirestoreConnection(): Promise<boolean> {
+  try {
+    await enableNetwork(db).catch(() => undefined);
+  } catch {
+    // ignore enableNetwork errors when already online
+  }
+  return testFirestoreConnection();
+}
+
 export async function signInWithEmail(email: string, password: string): Promise<User> {
   const result = await signInWithEmailAndPassword(auth, email.trim(), password);
   return result.user;
@@ -214,39 +224,13 @@ export async function registerWithEmail(
   const cleanedName = displayName?.trim().slice(0, 24);
   if (cleanedName) {
     await updateProfile(result.user, { displayName: cleanedName }).catch(() => undefined);
+    await result.user.reload().catch(() => undefined);
   }
   return result.user;
 }
 
 export async function sendPasswordReset(email: string): Promise<void> {
   await sendPasswordResetEmail(auth, email.trim());
-}
-
-export async function signInWithFacebookPopupRaw(): Promise<UserCredential> {
-  return signInWithPopup(auth, facebookProvider);
-}
-
-export async function signInWithFacebookRedirect(): Promise<void> {
-  await signInWithRedirect(auth, facebookProvider);
-}
-
-export async function getAuthRedirectResult(): Promise<UserCredential | null> {
-  return getRedirectResult(auth);
-}
-
-export async function signInWithFacebookPopup(): Promise<User> {
-  return signInWithFacebook();
-}
-
-export async function signInWithFacebookCredential(accessToken: string): Promise<User> {
-  const credential = FacebookAuthProvider.credential(accessToken);
-  const result = await signInWithCredential(auth, credential);
-  return result.user;
-}
-
-export function extractFacebookOAuthAccessToken(result: UserCredential): string {
-  const cred = FacebookAuthProvider.credentialFromResult(result);
-  return cred?.accessToken ?? '';
 }
 
 export interface ParsedFirebaseAuthError {
@@ -270,10 +254,7 @@ export function parseFirebaseAuthError(err: unknown): ParsedFirebaseAuthError {
 
   const knownCodes = [
     'auth/unauthorized-domain',
-    'auth/popup-blocked',
-    'auth/popup-closed-by-user',
     'auth/network-request-failed',
-    'auth/cancelled-popup-request',
     'auth/operation-not-supported-in-this-environment',
     'auth/operation-not-allowed',
     'auth/invalid-email',
@@ -283,9 +264,6 @@ export function parseFirebaseAuthError(err: unknown): ParsedFirebaseAuthError {
     'auth/email-already-in-use',
     'auth/weak-password',
     'auth/too-many-requests',
-    'auth/account-exists-with-different-credential',
-    'auth/mobile-bridge-unconfigured',
-    'auth/mobile-bridge-unreachable',
   ];
 
   const matchedKnownCode = knownCodes.find((candidate) => rawMessage.includes(candidate));
