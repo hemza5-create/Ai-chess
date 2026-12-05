@@ -3,7 +3,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
     // Pillar 4 (Phase 4.1): Global Safety Net (Default Deny)
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
     }
 
     // Explicit Admin Directory (Server / Console managed only; user may check own admin membership)
