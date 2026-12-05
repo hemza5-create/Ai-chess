@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   auth,
+  FIREBASE_PROJECT_ID,
   parseFirebaseAuthError,
   refreshFirebaseAuthToken,
   refreshFirestoreConnection,
@@ -9,8 +10,21 @@ import {
   sendPasswordReset as sendPasswordResetRaw,
   signInWithEmail as signInWithEmailRaw,
   signOutFirebase,
+  updateFirebaseDisplayName,
   type ParsedFirebaseAuthError,
 } from './firebaseApp.ts';
+import {
+  AuthSessionConflictError,
+  claimUserSessionLock,
+  heartbeatUserSessionLock,
+  probeSameBrowserOwner,
+  releaseBrowserTabLock,
+  releaseUserSessionLock,
+  runPreSignOutCleanups,
+  SESSION_HEARTBEAT_MS,
+  startBrowserTabOwnership,
+  subscribeUserSessionLock,
+} from './sessionLockService.ts';
 
 interface FirebaseContextValue {
   user: User | null;
@@ -23,6 +37,7 @@ interface FirebaseContextValue {
   recheckCloudConnection: (force?: boolean) => Promise<boolean>;
   signInWithEmail: (email: string, password: string) => Promise<User | null>;
   registerWithEmail: (email: string, password: string, displayName?: string) => Promise<User | null>;
+  updateAccountDisplayName: (displayName: string) => Promise<boolean>;
   sendPasswordReset: (email: string) => Promise<boolean>;
   signOut: () => Promise<void>;
   clearAuthError: () => void;
@@ -39,10 +54,24 @@ const FirebaseContext = createContext<FirebaseContextValue>({
   recheckCloudConnection: async () => true,
   signInWithEmail: async () => null,
   registerWithEmail: async () => null,
+  updateAccountDisplayName: async () => false,
   sendPasswordReset: async () => false,
   signOut: async () => undefined,
   clearAuthError: () => undefined,
 });
+
+function buildConflictErrorInfo(message: string): ParsedFirebaseAuthError {
+  const hostname =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : 'localhost';
+  return {
+    code: 'auth/session-already-active',
+    message,
+    hostname,
+    consoleUrl: `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`,
+  };
+}
 
 function normalizeRuntimeError(err: unknown): {
   message: string;
@@ -111,6 +140,12 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const cloudReachableRef = useRef<boolean>(true);
   const lastVerifiedAtRef = useRef<number>(0);
 
+  // Tracks single-active-session verification so duplicate logins/tabs are never admitted
+  const explicitAuthInProgressRef = useRef<boolean>(false);
+  const activeVerifiedUidRef = useRef<string | null>(null);
+  const inFlightClaimRef = useRef<Map<string, Promise<boolean>>>(new Map());
+  const blockedSameBrowserUidRef = useRef<string | null>(null);
+
   const recheckCloudConnection = useCallback(async (force = false): Promise<boolean> => {
     if (isCheckingRef.current) return cloudReachableRef.current;
     const now = Date.now();
@@ -145,11 +180,99 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, []);
 
+  const verifyAndActivateSession = useCallback(
+    async (candidateUser: User, explicitAttempt: boolean): Promise<boolean> => {
+      const uid = candidateUser.uid;
+      const existingPromise = inFlightClaimRef.current.get(uid);
+      if (existingPromise) {
+        return existingPromise;
+      }
+
+      const task = (async (): Promise<boolean> => {
+        try {
+          await claimUserSessionLock(uid);
+          blockedSameBrowserUidRef.current = null;
+          activeVerifiedUidRef.current = uid;
+          setUser(candidateUser);
+          setAuthError(null);
+          setAuthErrorInfo(null);
+          if (!cloudReachableRef.current) {
+            void recheckCloudConnection(true);
+          }
+          return true;
+        } catch (err) {
+          activeVerifiedUidRef.current = null;
+          setUser(null);
+
+          if (err instanceof AuthSessionConflictError) {
+            setAuthError(err.message);
+            setAuthErrorInfo(buildConflictErrorInfo(err.message));
+            if (err.origin === 'same_browser') {
+              // Never call signOut(auth) when Tab 1 in the same browser shares IndexedDB auth
+              blockedSameBrowserUidRef.current = uid;
+            } else {
+              blockedSameBrowserUidRef.current = null;
+              await signOutFirebase().catch(() => undefined);
+            }
+            return false;
+          }
+
+          // Fail-closed for explicit sign-in attempts if the lock cannot be verified
+          const parsed = parseFirebaseAuthError(err);
+          if (explicitAttempt) {
+            setAuthError(parsed.message);
+            setAuthErrorInfo(parsed);
+            await signOutFirebase().catch(() => undefined);
+          } else {
+            console.warn('[SessionLock] Could not verify session lock yet:', parsed.message);
+          }
+          return false;
+        } finally {
+          inFlightClaimRef.current.delete(uid);
+        }
+      })();
+
+      inFlightClaimRef.current.set(uid, task);
+      return task;
+    },
+    [recheckCloudConnection]
+  );
+
+  const handleActiveSessionRevoked = useCallback(
+    async (uid: string, origin: 'same_browser' | 'other_device') => {
+      if (activeVerifiedUidRef.current !== uid) return;
+      activeVerifiedUidRef.current = null;
+      releaseBrowserTabLock(uid);
+      setUser(null);
+      const conflictErr = new AuthSessionConflictError(origin);
+      setAuthError(conflictErr.message);
+      setAuthErrorInfo(buildConflictErrorInfo(conflictErr.message));
+      if (origin === 'same_browser') {
+        blockedSameBrowserUidRef.current = uid;
+      } else {
+        blockedSameBrowserUidRef.current = null;
+        await signOutFirebase().catch(() => undefined);
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     void recheckCloudConnection(true);
 
     const handleOnline = () => {
-      void recheckCloudConnection(true);
+      void recheckCloudConnection(true).then((ok) => {
+        const pendingUser = auth.currentUser;
+        if (
+          ok &&
+          pendingUser &&
+          activeVerifiedUidRef.current !== pendingUser.uid &&
+          blockedSameBrowserUidRef.current !== pendingUser.uid &&
+          !explicitAuthInProgressRef.current
+        ) {
+          void verifyAndActivateSession(pendingUser, false);
+        }
+      });
     };
 
     const handleVisible = () => {
@@ -195,11 +318,28 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const unsub = onAuthStateChanged(
       auth,
       (nextUser) => {
-        setUser(nextUser);
-        setAuthReady(true);
-        if (nextUser && !cloudReachableRef.current) {
-          void recheckCloudConnection(true);
+        if (!nextUser) {
+          activeVerifiedUidRef.current = null;
+          blockedSameBrowserUidRef.current = null;
+          setUser(null);
+          setAuthReady(true);
+          return;
         }
+
+        // Skip duplicate verification while signInWithEmail / registerWithEmail owns the claim
+        if (explicitAuthInProgressRef.current) {
+          return;
+        }
+
+        if (activeVerifiedUidRef.current === nextUser.uid) {
+          setUser(nextUser);
+          setAuthReady(true);
+          return;
+        }
+
+        void verifyAndActivateSession(nextUser, false).finally(() => {
+          setAuthReady(true);
+        });
       },
       (err) => {
         const parsed = parseFirebaseAuthError(err);
@@ -219,7 +359,46 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         document.removeEventListener('visibilitychange', handleVisible);
       }
     };
-  }, [recheckCloudConnection]);
+  }, [recheckCloudConnection, verifyAndActivateSession]);
+
+  // Enforce active session lease heartbeat, same-browser tab guard, and remote takeover listener
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!uid) return;
+
+    const stopBrowserOwnership = startBrowserTabOwnership(uid, () => {
+      void handleActiveSessionRevoked(uid, 'same_browser');
+    });
+
+    const unsubLock = subscribeUserSessionLock(uid, () => {
+      void handleActiveSessionRevoked(uid, 'other_device');
+    });
+
+    const heartbeatId = globalThis.setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void heartbeatUserSessionLock(uid).then((status) => {
+        if (status === 'conflict') {
+          void handleActiveSessionRevoked(uid, 'other_device');
+        }
+      });
+    }, SESSION_HEARTBEAT_MS);
+
+    const handlePageHide = () => {
+      void releaseUserSessionLock(uid);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', handlePageHide);
+    }
+
+    return () => {
+      globalThis.clearInterval(heartbeatId);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', handlePageHide);
+      }
+      unsubLock();
+      stopBrowserOwnership();
+    };
+  }, [handleActiveSessionRevoked, user?.uid]);
 
   // Auto-reconnect polling only while cloud connectivity is degraded
   useEffect(() => {
@@ -246,42 +425,72 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => globalThis.clearInterval(tokenRefreshId);
   }, [user]);
 
-  const signInWithEmail = useCallback(async (email: string, password: string): Promise<User | null> => {
-    setAuthBusy(true);
-    setAuthError(null);
-    setAuthErrorInfo(null);
-    try {
-      return await signInWithEmailRaw(email, password);
-    } catch (err) {
-      const parsed = parseFirebaseAuthError(err);
-      setAuthError(parsed.message);
-      setAuthErrorInfo(parsed);
-      return null;
-    } finally {
-      setAuthBusy(false);
-    }
-  }, []);
-
-  const registerWithEmail = useCallback(
-    async (email: string, password: string, displayName?: string): Promise<User | null> => {
+  const signInWithEmail = useCallback(
+    async (email: string, password: string): Promise<User | null> => {
       setAuthBusy(true);
       setAuthError(null);
       setAuthErrorInfo(null);
+      explicitAuthInProgressRef.current = true;
       try {
-        const createdUser = await registerWithEmailRaw(email, password, displayName);
-        setProfileTick((n) => n + 1);
-        return createdUser;
+        const signedUser = await signInWithEmailRaw(email, password);
+        const claimed = await verifyAndActivateSession(signedUser, true);
+        setAuthReady(true);
+        return claimed ? signedUser : null;
       } catch (err) {
         const parsed = parseFirebaseAuthError(err);
         setAuthError(parsed.message);
         setAuthErrorInfo(parsed);
         return null;
       } finally {
+        explicitAuthInProgressRef.current = false;
         setAuthBusy(false);
       }
     },
-    []
+    [verifyAndActivateSession]
   );
+
+  const registerWithEmail = useCallback(
+    async (email: string, password: string, displayName?: string): Promise<User | null> => {
+      setAuthBusy(true);
+      setAuthError(null);
+      setAuthErrorInfo(null);
+      explicitAuthInProgressRef.current = true;
+      try {
+        const createdUser = await registerWithEmailRaw(email, password, displayName);
+        const claimed = await verifyAndActivateSession(createdUser, true);
+        setAuthReady(true);
+        if (claimed) {
+          setProfileTick((n) => n + 1);
+          return createdUser;
+        }
+        return null;
+      } catch (err) {
+        const parsed = parseFirebaseAuthError(err);
+        setAuthError(parsed.message);
+        setAuthErrorInfo(parsed);
+        return null;
+      } finally {
+        explicitAuthInProgressRef.current = false;
+        setAuthBusy(false);
+      }
+    },
+    [verifyAndActivateSession]
+  );
+
+  const updateAccountDisplayName = useCallback(async (displayName: string): Promise<boolean> => {
+    const cleanedName = displayName.trim().slice(0, 24);
+    if (!cleanedName || !auth.currentUser) return false;
+    try {
+      await updateFirebaseDisplayName(cleanedName);
+      if (auth.currentUser) {
+        setUser(auth.currentUser);
+      }
+      setProfileTick((n) => n + 1);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
 
   const sendPasswordReset = useCallback(async (email: string): Promise<boolean> => {
     setAuthBusy(true);
@@ -301,10 +510,28 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const signOut = useCallback(async () => {
+    const activeUid = activeVerifiedUidRef.current || auth.currentUser?.uid || '';
+    if (activeUid && (await probeSameBrowserOwner(activeUid))) {
+      // If another active tab owns IndexedDB auth, clear only local state instead of killing Tab 1
+      blockedSameBrowserUidRef.current = null;
+      activeVerifiedUidRef.current = null;
+      setUser(null);
+      setAuthError(null);
+      setAuthErrorInfo(null);
+      return;
+    }
+
     setAuthBusy(true);
     setAuthError(null);
     setAuthErrorInfo(null);
     try {
+      if (activeUid) {
+        await runPreSignOutCleanups(activeUid);
+        await releaseUserSessionLock(activeUid);
+      }
+      activeVerifiedUidRef.current = null;
+      blockedSameBrowserUidRef.current = null;
+      setUser(null);
       await signOutFirebase();
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Sign out failed.');
@@ -331,6 +558,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         recheckCloudConnection,
         signInWithEmail,
         registerWithEmail,
+        updateAccountDisplayName,
         sendPasswordReset,
         signOut,
         clearAuthError,

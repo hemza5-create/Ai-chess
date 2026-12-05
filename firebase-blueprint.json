@@ -401,6 +401,41 @@
         }
       },
       "required": ["matchId", "appliedAt"]
+    },
+    "UserSessionLock": {
+      "title": "UserSessionLock",
+      "description": "Exclusive active session lease preventing simultaneous logins or usage of the same account across devices or browsers.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["web", "android", "ios", "desktop", "pwa"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "sessionId", "active", "platform", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -427,6 +462,10 @@
     "/roomCodes/{code}": {
       "schema": { "$ref": "#/entities/RoomCodeIndex" },
       "description": "Get-only room code directory mapping 6-character invite codes to match IDs."
+    },
+    "/userSessions/{uid}": {
+      "schema": { "$ref": "#/entities/UserSessionLock" },
+      "description": "Exclusive per-user session lock enforcing single active login/usage per account."
     }
   }
 }

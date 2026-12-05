@@ -2363,3 +2363,71 @@ export async function deleteCloudMatchAndArtifacts(
     return 'not_found';
   }
 }
+
+export async function deleteFinishedCloudMatchWhenReady(
+  match: FirestoreMatchDoc,
+  selfUid: string
+): Promise<void> {
+  if (!selfUid || !match.matchId) return;
+  const oppUid =
+    match.whiteUid === selfUid
+      ? match.blackUid
+      : match.blackUid === selfUid
+      ? match.whiteUid
+      : '';
+
+  // Waiting/solo rooms have no opponent Elo settlement to wait for
+  if (!oppUid) {
+    await deleteCloudMatchAndArtifacts(match.matchId, match.code);
+    return;
+  }
+
+  // Wait briefly (polling at 250ms, 650ms, 1200ms) for opponent Elo commit, then delete immediately
+  const waitOffsets = [250, 400, 550];
+  for (const stepMs of waitOffsets) {
+    await delayMs(stepMs);
+    if (!auth.currentUser || auth.currentUser.uid !== selfUid) {
+      return;
+    }
+    const oppRankSnap = await getDocFromServer(doc(db, 'rankings', oppUid)).catch(() => null);
+    if (oppRankSnap?.exists()) {
+      const oppLastMatchId = String((oppRankSnap.data() as Record<string, unknown>).lastMatchId ?? '');
+      if (oppLastMatchId === match.matchId) {
+        break;
+      }
+    }
+  }
+
+  await deleteCloudMatchAndArtifacts(match.matchId, match.code);
+}
+
+export async function cleanupOwnLingeringCloudMatches(uid: string): Promise<void> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
+  try {
+    const [whiteSnap, blackSnap] = await Promise.all([
+      getDocsPreferServer(query(collection(db, 'matches'), where('whiteUid', '==', uid), limit(25))),
+      getDocsPreferServer(query(collection(db, 'matches'), where('blackUid', '==', uid), limit(25))),
+    ]);
+
+    const seen = new Set<string>();
+    const now = Date.now();
+    for (const d of [...whiteSnap.docs, ...blackSnap.docs]) {
+      const m = d.data() as FirestoreMatchDoc;
+      if (!m?.matchId || seen.has(m.matchId)) continue;
+      seen.add(m.matchId);
+
+      if (m.status === 'finished') {
+        await commitCloudMatchRating(m, uid).catch(() => undefined);
+        const ageMs = Math.max(0, now - toMs(m.updatedAt ?? m.createdAt));
+        if (ageMs >= 2000) {
+          await deleteCloudMatchAndArtifacts(m.matchId, m.code);
+        } else {
+          await deleteFinishedCloudMatchWhenReady(m, uid);
+        }
+      }
+    }
+  } catch {
+    // Best-effort cleanup of lingering finished rooms
+  }
+}
+

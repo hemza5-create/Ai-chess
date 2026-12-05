@@ -76,13 +76,16 @@ import {
   type MultiCloudConfig,
 } from '../utils/networkAndServer.ts';
 import { useFirebase } from '../firebase/FirebaseContext.tsx';
+import { registerPreSignOutCleanup } from '../firebase/sessionLockService.ts';
 import {
   cancelCloudQueueSearch,
   claimCloudTimeout,
   claimQueueCandidateAtomically,
+  cleanupOwnLingeringCloudMatches,
   commitCloudMatchRating,
   createCloudRoom,
   deleteCloudMatchAndArtifacts,
+  deleteFinishedCloudMatchWhenReady,
   deleteWaitingCloudMatch,
   ensureCloudRankingProfile,
   extractCloudErrorDetails,
@@ -1226,6 +1229,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     signOut,
     clearAuthError,
     recheckCloudConnection,
+    updateAccountDisplayName,
   } = useFirebase();
 
   const isCloudMode = authReady;
@@ -1456,6 +1460,8 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         setErrorBanner('حظر المتصفح نافذة تسجيل الدخول. جارٍ التحويل أو يرجى السماح بالنوافذ المنبثقة.');
       } else if (code === 'auth/network-request-failed') {
         setErrorBanner('فشل اتصال الشبكة أثناء تسجيل الدخول.');
+      } else if (code === 'auth/session-already-active') {
+        setErrorBanner('هذا الحساب مستخدم حالياً من قِبل مستخدم أو جهاز أو نافذة أخرى. يُمنع الدخول بنفس الحساب في آن واحد.');
       } else {
         setErrorBanner(authError);
       }
@@ -1472,20 +1478,33 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     };
   }, [clientPlatform, countryCode, displayName]);
 
-  // Seed default displayName from signed-in account if stored name is generic
+  // Sync default displayName and country from signed-in account / cloud ranking profile when local name is missing or generic
   useEffect(() => {
-    if (!isCloudMode || !user?.displayName) return;
-    const cleaned = user.displayName.trim().slice(0, 24);
-    if (!cleaned) return;
-    try {
-      const stored = globalThis.localStorage?.getItem(PLAYER_NAME_KEY);
-      if (!stored) {
-        setDisplayName((prev) => cleaned || prev);
+    if (!isCloudMode || !user) return;
+    const cloudName = cloudSelfProfile?.name?.trim().slice(0, 24) || '';
+    const authName = user.displayName?.trim().slice(0, 24) || '';
+    const preferredName = cloudName || authName;
+    if (preferredName) {
+      try {
+        const stored = globalThis.localStorage?.getItem(PLAYER_NAME_KEY)?.trim() ?? '';
+        if (!stored || stored === 'Player' || stored === 'لاعب شطرنج' || stored === 'GrandPlayer') {
+          setDisplayName(preferredName);
+        }
+      } catch {
+        setDisplayName((prev) => preferredName || prev);
       }
-    } catch {
-      // ignore
     }
-  }, [isCloudMode, user?.displayName]);
+    if (cloudSelfProfile?.country) {
+      try {
+        const storedCountry = globalThis.localStorage?.getItem(PLAYER_COUNTRY_KEY)?.trim() ?? '';
+        if (!storedCountry) {
+          setCountryCode(cloudSelfProfile.country);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, [cloudSelfProfile?.country, cloudSelfProfile?.name, isCloudMode, user]);
 
   // Public Firebase Cloud subscriptions (rankings & public lobby rooms; attached once per session)
   useEffect(() => {
@@ -1579,6 +1598,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         if (!cancelled) {
           setCloudSelfProfile(profile);
         }
+        void cleanupOwnLingeringCloudMatches(activePlayerId);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -2003,10 +2023,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       }
       if (!scheduledCleanupMatchIdsRef.current.has(matchSnapshot.matchId)) {
         scheduledCleanupMatchIdsRef.current.add(matchSnapshot.matchId);
-        // Brief sync grace window so opponent snapshot receives final result and settles Elo before removal
-        globalThis.setTimeout(() => {
-          void deleteCloudMatchAndArtifacts(matchSnapshot.matchId, matchSnapshot.code);
-        }, 3200);
+        void deleteFinishedCloudMatchWhenReady(matchSnapshot, activePlayerId);
       }
     };
 
@@ -2478,8 +2495,12 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
       if (isCloudMode && user && activePlayerId) {
         try {
+          await updateAccountDisplayName(cleanedName);
           const updated = await ensureCloudRankingProfile(
-            activePlayerIdentity,
+            {
+              uid: activePlayerId,
+              displayName: cleanedName,
+            },
             cleanedName,
             countryCode,
             clientPlatform
@@ -2648,11 +2669,96 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     onLiveMatchLockChange?.(isLiveMatchLocked);
   }, [isLiveMatchLocked, onLiveMatchLockChange]);
 
+  const activeRoomLifecycleRef = useRef<{
+    uid: string;
+    matchDoc: FirestoreMatchDoc | null;
+    side: 'w' | 'b' | 'spectator' | null;
+    explicitlySignedOut: boolean;
+  }>({
+    uid: activePlayerId,
+    matchDoc: activeCloudMatchDoc,
+    side: playerSide,
+    explicitlySignedOut: false,
+  });
+
+  useEffect(() => {
+    activeRoomLifecycleRef.current = {
+      uid: activePlayerId,
+      matchDoc: activeCloudMatchDoc,
+      side: playerSide,
+      explicitlySignedOut: false,
+    };
+  }, [activeCloudMatchDoc, activePlayerId, playerSide]);
+
+  const forfeitOrCleanupMatchNow = useCallback(async (uid: string, docSnap: FirestoreMatchDoc, side: 'w' | 'b' | 'spectator' | null) => {
+    if (!uid || !docSnap?.matchId) return;
+    try {
+      globalThis.sessionStorage?.removeItem(`${ACTIVE_MATCH_SESSION_KEY_PREFIX}${uid}`);
+    } catch {
+      // ignore
+    }
+
+    if (docSnap.status === 'waiting' && docSnap.createdByUid === uid) {
+      const outcome = await deleteWaitingCloudMatch(docSnap.matchId, docSnap.code).catch(() => 'deleted' as const);
+      if (outcome !== 'already_playing') return;
+      const latest = await fetchCloudMatchSnapshot(docSnap.matchId).catch(() => null);
+      if (!latest || latest.status !== 'playing') return;
+      docSnap = latest;
+      side = latest.whiteUid === uid ? 'w' : latest.blackUid === uid ? 'b' : 'spectator';
+    }
+
+    if (docSnap.status === 'playing' && (side === 'w' || side === 'b')) {
+      await resignCloudMatch(docSnap.matchId, side, 'abandoned').catch(() => undefined);
+      const finishedSnapshot: FirestoreMatchDoc = {
+        ...docSnap,
+        status: 'finished',
+        winner: side === 'w' ? 'b' : 'w',
+        endReason: 'abandoned',
+      };
+      if (!committedRatingMatchIdsRef.current.has(docSnap.matchId)) {
+        committedRatingMatchIdsRef.current.add(docSnap.matchId);
+        await commitCloudMatchRating(finishedSnapshot, uid).catch(() => {
+          committedRatingMatchIdsRef.current.delete(docSnap.matchId);
+        });
+      }
+      scheduledCleanupMatchIdsRef.current.add(docSnap.matchId);
+      await deleteFinishedCloudMatchWhenReady(finishedSnapshot, uid);
+      return;
+    }
+
+    if (docSnap.status === 'finished' && (docSnap.whiteUid === uid || docSnap.blackUid === uid)) {
+      if (!committedRatingMatchIdsRef.current.has(docSnap.matchId)) {
+        committedRatingMatchIdsRef.current.add(docSnap.matchId);
+        await commitCloudMatchRating(docSnap, uid).catch(() => {
+          committedRatingMatchIdsRef.current.delete(docSnap.matchId);
+        });
+      }
+      scheduledCleanupMatchIdsRef.current.add(docSnap.matchId);
+      await deleteFinishedCloudMatchWhenReady(docSnap, uid);
+    }
+  }, []);
+
+  // Ensure any active or waiting room is ended & deleted if user signs out from anywhere (including header)
+  useEffect(() => {
+    return registerPreSignOutCleanup(async (uid) => {
+      const snap = activeRoomLifecycleRef.current;
+      snap.explicitlySignedOut = true;
+      if (snap.matchDoc && snap.uid === uid) {
+        await forfeitOrCleanupMatchNow(uid, snap.matchDoc, snap.side);
+      }
+    });
+  }, [forfeitOrCleanupMatchNow]);
+
+  // If leaving the Online Arena tab (component unmount), forfeit active match & auto-delete room immediately
   useEffect(() => {
     return () => {
       onLiveMatchLockChange?.(false);
+      const snap = activeRoomLifecycleRef.current;
+      if (!snap.explicitlySignedOut && snap.uid && snap.matchDoc) {
+        void forfeitOrCleanupMatchNow(snap.uid, snap.matchDoc, snap.side);
+      }
     };
-  }, [onLiveMatchLockChange]);
+  }, [forfeitOrCleanupMatchNow, onLiveMatchLockChange]);
 
   // Clear pending exit modal if the match finishes naturally
   useEffect(() => {
@@ -2734,9 +2840,24 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           }
           if (!scheduledCleanupMatchIdsRef.current.has(matchSnapshot.matchId)) {
             scheduledCleanupMatchIdsRef.current.add(matchSnapshot.matchId);
-            globalThis.setTimeout(() => {
-              void deleteCloudMatchAndArtifacts(matchSnapshot.matchId, matchSnapshot.code);
-            }, 3000);
+            const finishedDoc: FirestoreMatchDoc = {
+              ...matchSnapshot,
+              status: 'finished',
+              winner: playerSide === 'w' ? 'b' : 'w',
+              endReason: 'abandoned',
+            };
+            if (mode === 'sign_out') {
+              await deleteFinishedCloudMatchWhenReady(finishedDoc, activePlayerId);
+            } else {
+              void deleteFinishedCloudMatchWhenReady(finishedDoc, activePlayerId);
+            }
+          }
+        }
+        if (activePlayerId) {
+          try {
+            globalThis.sessionStorage?.removeItem(`${ACTIVE_MATCH_SESSION_KEY_PREFIX}${activePlayerId}`);
+          } catch {
+            // ignore
           }
         }
         lastObservedMatchRef.current = null;
@@ -2777,6 +2898,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       setPendingExitAction({ type: 'leave_to_tab', targetTab: 'analyzer' });
       return;
     }
+    if (isCloudMode && activeCloudMatchDoc?.status === 'waiting') {
+      void handleLeaveRoom();
+    }
     onBackToMain();
   };
 
@@ -2793,7 +2917,12 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       setPendingExitAction({ type: 'sign_out' });
       return;
     }
-    void signOut();
+    void (async () => {
+      if (isCloudMode && activeCloudMatchDoc?.status === 'waiting') {
+        await handleLeaveRoom();
+      }
+      await signOut();
+    })();
   };
 
   const handleAttemptSwitchViewTab = (nextTab: 'arena' | 'rankings') => {
@@ -2943,7 +3072,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   const handleResign = async () => {
     if (!effectiveActiveRoom || !isCloudMode || (playerSide !== 'w' && playerSide !== 'b')) return;
     try {
-      await resignCloudMatch(effectiveActiveRoom.roomId, playerSide);
+      await resignCloudMatch(effectiveActiveRoom.roomId, playerSide, 'resignation');
       setConfirmingResign(false);
     } catch (err) {
       setErrorBanner(formatCloudError(err));
@@ -3080,6 +3209,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
   const filteredRooms = useMemo(() => {
     return effectiveRooms.filter((room) => {
+      if (room.status === 'finished') {
+        return false;
+      }
       if (lobbyTimeFilter !== 'ALL' && room.timeControlId !== lobbyTimeFilter) {
         return false;
       }

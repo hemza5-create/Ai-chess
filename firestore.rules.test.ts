@@ -28,4 +28,5 @@ export const SECURITY_RULES_TEST_SCENARIOS = [
   { id: 22, name: 'Room code pointer hijack (roomCodes/{code} -> foreign matchId)', path: '/roomCodes/ABC123', expected: 'PERMISSION_DENIED' },
   { id: 23, name: 'Move validation or profile mutation without Firebase ID token / wrong turn UID', path: '/api/v2/chess/validate-move', expected: 'HTTP_401_OR_403' },
   { id: 24, name: 'WebSocket hello spoofing playerId or joining private room without waiting invite code', path: '/ws/online-chess', expected: 'WS_4001_OR_ROOM_ACCESS_DENIED' },
+  { id: 25, name: 'Concurrent login overwrite/delete on active /userSessions/{uid} lease from second sessionId', path: '/userSessions/u1', expected: 'PERMISSION_DENIED' },
 ] as const;

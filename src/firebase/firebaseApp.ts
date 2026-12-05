@@ -219,6 +219,15 @@ export async function registerWithEmail(
   return result.user;
 }
 
+export async function updateFirebaseDisplayName(displayName: string): Promise<string | null> {
+  const currentUser = auth.currentUser;
+  const cleanedName = displayName.trim().slice(0, 24);
+  if (!currentUser || !cleanedName) return null;
+  await updateProfile(currentUser, { displayName: cleanedName });
+  await currentUser.reload().catch(() => undefined);
+  return currentUser.displayName?.trim().slice(0, 24) || cleanedName;
+}
+
 export async function sendPasswordReset(email: string): Promise<void> {
   await sendPasswordResetEmail(auth, email.trim());
 }

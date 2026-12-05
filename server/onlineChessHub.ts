@@ -30,6 +30,7 @@ type OnlineWsClientMessage =
       type: 'hello';
       serverId?: string;
       firebaseToken?: string;
+      sessionId?: string;
       playerId: string;
       name: string;
       country: string;
@@ -143,6 +144,7 @@ interface ClientSession {
   ws: WebSocket;
   authenticated: boolean;
   playerId: string | null;
+  sessionId: string | null;
   activeRoomId: string | null;
   isAlive: boolean;
 }
@@ -389,7 +391,7 @@ export class OnlineChessHub {
   public getPublicLobbyRooms(): OnlineRoomSummary[] {
     const list: OnlineRoomSummary[] = [];
     for (const room of this.rooms.values()) {
-      if (room.isPrivate) continue;
+      if (room.isPrivate || room.status === 'finished') continue;
       list.push(this.toRoomSummary(room));
     }
     list.sort((a, b) => {
@@ -467,6 +469,7 @@ export class OnlineChessHub {
         ws,
         authenticated: false,
         playerId: null,
+        sessionId: null,
         activeRoomId: null,
         isAlive: true,
       };
@@ -714,6 +717,49 @@ export class OnlineChessHub {
       }
 
       const playerId = verifiedUid;
+      const incomingSessionId =
+        typeof msg.sessionId === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(msg.sessionId.trim())
+          ? msg.sessionId.trim()
+          : `ws_${crypto.randomBytes(8).toString('hex')}`;
+
+      const existingSockets = this.playerSockets.get(playerId);
+      if (existingSockets && existingSockets.size > 0) {
+        let hasDifferentActiveSession = false;
+        const staleSameSessionSockets: WebSocket[] = [];
+        for (const existingWs of existingSockets) {
+          if (existingWs.readyState !== WebSocket.OPEN) {
+            staleSameSessionSockets.push(existingWs);
+            continue;
+          }
+          const existingSess = this.sessions.get(existingWs);
+          if (existingSess && existingSess.sessionId && existingSess.sessionId !== incomingSessionId) {
+            hasDifferentActiveSession = true;
+            break;
+          }
+          staleSameSessionSockets.push(existingWs);
+        }
+
+        if (hasDifferentActiveSession) {
+          this.send(ws, {
+            type: 'error',
+            code: 'account_already_in_use',
+            message: 'هذا الحساب قيد الاستخدام حالياً من قِبل مستخدم أو جلسة أخرى.',
+          });
+          ws.close(4009, 'account_already_in_use');
+          return;
+        }
+
+        for (const oldWs of staleSameSessionSockets) {
+          existingSockets.delete(oldWs);
+          this.sessions.delete(oldWs);
+          try {
+            oldWs.close(4000, 'replaced_by_reconnect');
+          } catch {
+            // ignore
+          }
+        }
+      }
+
       const name = sanitizeDisplayName(msg.name);
       const country = sanitizeCountryCode(msg.country);
       const platform = sanitizePlatform(msg.platform);
@@ -721,6 +767,7 @@ export class OnlineChessHub {
 
       session.authenticated = true;
       session.playerId = playerId;
+      session.sessionId = incomingSessionId;
 
       let sockets = this.playerSockets.get(playerId);
       if (!sockets) {
@@ -1346,17 +1393,9 @@ export class OnlineChessHub {
     }
 
     this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
+    this.rooms.delete(room.roomId);
     this.broadcastLobby();
     this.broadcastLeaderboard();
-
-    const finishedRoomId = room.roomId;
-    globalThis.setTimeout(() => {
-      const existing = this.rooms.get(finishedRoomId);
-      if (existing && existing.status === 'finished') {
-        this.rooms.delete(finishedRoomId);
-        this.broadcastLobby();
-      }
-    }, 2500).unref?.();
   }
 
   private leaveCurrentRoom(playerId: string): void {

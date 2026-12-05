@@ -35,6 +35,7 @@ const AUTH_COPY: Record<
     invalidCredError: string;
     emailInUseError: string;
     invalidEmailError: string;
+    sessionAlreadyActiveError: string;
   }
 > = {
   ar: {
@@ -64,6 +65,8 @@ const AUTH_COPY: Record<
     emailInUseError:
       'هذا البريد الإلكتروني مستخدم بالفعل. يمكنك تسجيل الدخول بدلاً من ذلك.',
     invalidEmailError: 'صيغة البريد الإلكتروني غير صالحة.',
+    sessionAlreadyActiveError:
+      'هذا الحساب مستخدم حالياً من قِبل مستخدم أو جهاز أو نافذة أخرى. يُمنع الدخول بنفس الحساب في آن واحد.',
   },
   en: {
     title: 'Email Account Sign In',
@@ -91,6 +94,8 @@ const AUTH_COPY: Record<
     invalidCredError: 'Invalid email address or password.',
     emailInUseError: 'This email is already registered. Try signing in instead.',
     invalidEmailError: 'Please enter a valid email address.',
+    sessionAlreadyActiveError:
+      'This account is currently in use on another device, browser, or tab. Simultaneous logins with the same account are not allowed.',
   },
   fr: {
     title: 'Compte par E-mail',
@@ -118,6 +123,8 @@ const AUTH_COPY: Record<
     invalidCredError: 'E-mail ou mot de passe incorrect.',
     emailInUseError: 'Cet e-mail est déjà utilisé. Essayez de vous connecter.',
     invalidEmailError: 'Adresse e-mail invalide.',
+    sessionAlreadyActiveError:
+      'Ce compte est actuellement utilisé sur un autre appareil, navigateur ou onglet. Les connexions simultanées sont interdites.',
   },
   ru: {
     title: 'Вход и регистрация по Email',
@@ -145,6 +152,8 @@ const AUTH_COPY: Record<
     invalidCredError: 'Неверный Email или пароль.',
     emailInUseError: 'Этот Email уже зарегистрирован.',
     invalidEmailError: 'Некорректный адрес Email.',
+    sessionAlreadyActiveError:
+      'Этот аккаунт уже используется на другом устройстве, в браузере или во вкладке. Одновременный вход запрещён.',
   },
   zh: {
     title: '电子邮箱账号',
@@ -171,6 +180,8 @@ const AUTH_COPY: Record<
     invalidCredError: '邮箱或密码错误。',
     emailInUseError: '该邮箱已注册，请直接登录。',
     invalidEmailError: '电子邮箱格式无效。',
+    sessionAlreadyActiveError:
+      '此账号当前已在其他设备、浏览器或标签页中使用，禁止同一账号同时登录。',
   },
 };
 
@@ -221,6 +232,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     if (code === 'auth/email-already-in-use') return copy.emailInUseError;
     if (code === 'auth/invalid-email') return copy.invalidEmailError;
     if (code === 'auth/weak-password') return copy.invalidPasswordLength;
+    if (code === 'auth/session-already-active') return copy.sessionAlreadyActiveError;
     return authError;
   })();
 

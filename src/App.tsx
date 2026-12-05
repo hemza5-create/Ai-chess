@@ -18,6 +18,8 @@ import {
   Swords,
   LogOut,
   LogIn,
+  ShieldAlert,
+  X,
 } from 'lucide-react';
 import { DigitalBoard } from './components/DigitalBoard.tsx';
 import { AnalysisAndVoicePanel } from './components/AnalysisAndVoicePanel.tsx';
@@ -89,7 +91,15 @@ async function parseJsonResponse<T>(
 
 export default function App() {
   const { language, meta, t } = useLanguage();
-  const { user: firebaseUser, authReady, authBusy, signOut: signOutUser } = useFirebase();
+  const {
+    user: firebaseUser,
+    authReady,
+    authBusy,
+    authError,
+    authErrorInfo,
+    signOut: signOutUser,
+    clearAuthError,
+  } = useFirebase();
 
   const initialRoomParam =
     (typeof window !== 'undefined'
@@ -934,6 +944,36 @@ export default function App() {
           }}
           onOpenDeveloperPortal={() => setShowDeveloperPortal(true)}
         />
+
+        {authError && !showHeaderAuthModal && activeWorkspaceTab !== 'online' && (
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-3 p-3 rounded-xl border border-rose-400/55 bg-rose-950/75 text-rose-100 text-xs sm:text-sm shadow-lg"
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <ShieldAlert className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+              <span className="leading-relaxed">
+                {authErrorInfo?.code === 'auth/session-already-active' && language !== 'ar'
+                  ? language === 'fr'
+                    ? 'Ce compte est actuellement utilisé sur un autre appareil, navigateur ou onglet. Les connexions simultanées sont interdites.'
+                    : language === 'ru'
+                    ? 'Этот аккаунт уже используется на другом устройстве, в браузере или во вкладке. Одновременный вход запрещён.'
+                    : language === 'zh'
+                    ? '此账号当前已在其他设备、浏览器或标签页中使用，禁止同一账号同时登录。'
+                    : 'This account is currently in use on another device, browser, or tab. Simultaneous logins with the same account are not allowed.'
+                  : authError}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={clearAuthError}
+              aria-label="Close"
+              className="p-1 rounded-lg text-rose-200 hover:text-white hover:bg-rose-900/60 shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Online Multiplayer Quick Entry Banner */}
         <div className="max-w-4xl mx-auto">
