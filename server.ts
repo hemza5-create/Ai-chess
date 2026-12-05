@@ -603,28 +603,6 @@ async function startServer() {
     ]);
   });
 
-  app.get('/.well-known/apple-app-site-association', (_req: Request, res: Response) => {
-    const teamId = (process.env.IOS_DEVELOPMENT_TEAM ?? '').trim();
-    const fullAppId = teamId ? `${teamId}.${mobileAppBundleId}` : mobileAppBundleId;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=300');
-    res.json({
-      applinks: {
-        details: [
-          {
-            appIDs: [fullAppId],
-            components: [
-              { '/': '/*', comment: 'Allow universal app routing for ChessVision UCI' },
-            ],
-          },
-        ],
-      },
-      webcredentials: {
-        apps: [fullAppId],
-      },
-    });
-  });
-
   app.use('/api', apiGeneralLimiter);
   app.use(express.json({ limit: '4mb' }));
 

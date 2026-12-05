@@ -4,7 +4,6 @@
   "webDir": "dist",
   "server": {
     "androidScheme": "https",
-    "iosScheme": "capacitor",
     "hostname": "localhost",
     "allowNavigation": [
       "sage-catbird-jg33w.firebaseapp.com",
@@ -18,10 +17,5 @@
     "allowMixedContent": false,
     "captureInput": true,
     "webContentsDebuggingEnabled": false
-  },
-  "ios": {
-    "contentInset": "automatic",
-    "allowsLinkPreview": false,
-    "scrollEnabled": true
   }
 }

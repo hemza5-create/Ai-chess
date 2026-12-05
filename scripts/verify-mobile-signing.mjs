@@ -27,9 +27,9 @@ if (fs.existsSync(capPath)) {
       'capacitor.config.json has an invalid reverse-DNS appId'
     );
     check(
-      cap.server?.androidScheme === 'https' && cap.server?.iosScheme === 'capacitor',
-      'Capacitor schemes configured (android=https, ios=capacitor)',
-      'capacitor.config.json missing androidScheme=https or iosScheme=capacitor'
+      cap.server?.androidScheme === 'https',
+      'Capacitor Android scheme configured (https)',
+      'capacitor.config.json missing server.androidScheme=https'
     );
     check(
       cap.android?.allowMixedContent === false,
@@ -43,9 +43,8 @@ if (fs.existsSync(capPath)) {
   errors.push('capacitor.config.json is missing');
 }
 
-// 2. Verify configure-android.mjs & configure-ios.mjs exist and enforce signing/TLS rules
+// 2. Verify configure-android.mjs exists and enforces signing/TLS rules
 const androidScript = path.join(rootDir, 'scripts', 'configure-android.mjs');
-const iosScript = path.join(rootDir, 'scripts', 'configure-ios.mjs');
 if (fs.existsSync(androidScript)) {
   const src = fs.readFileSync(androidScript, 'utf8');
   check(
@@ -62,18 +61,7 @@ if (fs.existsSync(androidScript)) {
   errors.push('scripts/configure-android.mjs is missing');
 }
 
-if (fs.existsSync(iosScript)) {
-  const src = fs.readFileSync(iosScript, 'utf8');
-  check(
-    src.includes('NSAppTransportSecurity') && src.includes('App.entitlements') && src.includes('ExportOptions.plist'),
-    'iOS script configures Info.plist ATS, entitlements, Xcode signing & ExportOptions.plist',
-    'scripts/configure-ios.mjs is missing required iOS signing/ATS setup'
-  );
-} else {
-  errors.push('scripts/configure-ios.mjs is missing');
-}
-
-// 3. Verify generated native folders when present
+// 3. Verify generated Android manifest when present
 const androidManifest = path.join(rootDir, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
 if (fs.existsSync(androidManifest)) {
   const xml = fs.readFileSync(androidManifest, 'utf8');
@@ -85,18 +73,6 @@ if (fs.existsSync(androidManifest)) {
   );
 } else {
   warnings.push('android/ directory not generated locally (will run during Capacitor CI build)');
-}
-
-const iosPlist = path.join(rootDir, 'ios', 'App', 'App', 'Info.plist');
-if (fs.existsSync(iosPlist)) {
-  const plist = fs.readFileSync(iosPlist, 'utf8');
-  check(
-    plist.includes('NSAppTransportSecurity') && plist.includes('ITSAppUsesNonExemptEncryption'),
-    'Generated iOS Info.plist enforces ATS & export compliance',
-    'Run `node scripts/configure-ios.mjs` to update iOS Info.plist'
-  );
-} else {
-  warnings.push('ios/ directory not generated locally (will run during Capacitor macOS CI build)');
 }
 
 for (const msg of passed) console.log(`PASS: ${msg}`);

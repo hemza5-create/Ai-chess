@@ -742,9 +742,9 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
     <>
       <div
         dir={meta.dir}
-        className="h-full max-w-[1720px] mx-auto px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4"
+        className="rounded-2xl border border-slate-400/35 bg-[#0D1119]/35 backdrop-blur-md shadow-xl px-3 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4"
       >
-        {/* Left/Start: Live Cloud & System Readiness */}
+        {/* Start: Live Cloud & System Readiness */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <span
             className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold truncate ${
@@ -773,7 +773,7 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
             <button
               type="button"
               onClick={() => setShowReportModal(true)}
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-[11px] font-mono text-slate-200 tabular-nums transition-colors cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-[11px] font-mono text-slate-200 tabular-nums transition-colors cursor-pointer"
             >
               <ShieldCheck className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
               <span>{copy.lastReportBtn}</span>
@@ -786,14 +786,14 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
           )}
         </div>
 
-        {/* Right/End: Pinned Smart Refresh Action */}
+        {/* End: Smart Refresh Action */}
         <div className="flex items-center gap-2 shrink-0">
           {report && (
             <button
               type="button"
               onClick={() => setShowReportModal(true)}
               aria-label={copy.lastReportBtn}
-              className="sm:hidden inline-flex items-center justify-center min-h-[38px] px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs font-semibold text-slate-200 cursor-pointer"
+              className="sm:hidden inline-flex items-center justify-center min-h-[40px] px-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-xs font-semibold text-slate-200 cursor-pointer"
             >
               <ShieldCheck className="w-4 h-4 text-cyan-300" />
             </button>
@@ -822,7 +822,7 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
           aria-label={copy.modalTitle}
           dir={meta.dir}
           onClick={() => setShowReportModal(false)}
-          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
         >
           <div
             onClick={(e) => e.stopPropagation()}
