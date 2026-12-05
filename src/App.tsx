@@ -29,6 +29,7 @@ import { OnlinePlayPage, type OnlineWorkspaceTabTarget } from './components/Onli
 import { DeveloperPortalModal } from './components/DeveloperPortalModal.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { LanguageSwitcher } from './components/LanguageSwitcher.tsx';
+import { SmartTopRefreshBar } from './components/SmartTopRefreshBar.tsx';
 import { useFirebase } from './firebase/FirebaseContext.tsx';
 import { useLanguage } from './i18n/LanguageContext.tsx';
 import type { TranslationDictionary } from './i18n/translations.ts';
@@ -668,11 +669,28 @@ export default function App() {
         <div className="absolute inset-0 bg-gradient-to-b from-[#0B0E14]/38 via-[#0B0E14]/22 to-[#0B0E14]/45" />
       </div>
 
-      {/* Empty Fixed Black Top Bar */}
-      <header
-        aria-hidden="true"
-        className="fixed top-0 inset-x-0 z-40 h-12 sm:h-14 bg-black border-b border-neutral-800 shadow-[0_8px_24px_-8px_rgba(0,0,0,0.85)]"
-      />
+      {/* Pinned Fixed Top Bar with Smart Refresh */}
+      <header className="fixed top-0 inset-x-0 z-40 h-12 sm:h-14 bg-black/95 backdrop-blur-md border-b border-neutral-800 shadow-[0_8px_24px_-8px_rgba(0,0,0,0.85)]">
+        <SmartTopRefreshBar
+          isOnline={isOnline}
+          isLiveMatchLocked={activeWorkspaceTab === 'online' && isLiveMatchLocked}
+          externalServerUrl={externalServerUrl}
+          externalServerId={externalServerId}
+          remoteServerStatus={remoteServerStatus}
+          vaultAdminToken={vaultAdminToken}
+          onServerHealthSynced={() => void probeAndAutoConnectServer()}
+          onEngineVerified={(result) => {
+            setLocalEngineVerify(result);
+            if (result.backend) {
+              setActiveEngineSource(result.backend === 'asm' ? 'local-asm' : 'local-wasm');
+            }
+          }}
+          onEngineUpdated={() => {
+            void runStockfishAnalysis(chessRef.current.fen(), searchDepth, null);
+          }}
+          onOpenDeveloperPortal={() => setShowDeveloperPortal(true)}
+        />
+      </header>
 
       {/* Main Workspace Container */}
       <main

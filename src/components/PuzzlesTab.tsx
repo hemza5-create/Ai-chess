@@ -842,6 +842,8 @@ export const PuzzlesTab: React.FC = () => {
             bestMoveArrow={activeBestMoveArrow}
             evaluationLabel={analysisResult?.evaluationLabel ?? '0.00'}
             winProbabilityWhite={analysisResult?.winProbabilityWhite ?? 50}
+            whitePlayerName={t.whiteName}
+            blackPlayerName={t.blackName}
             showEvalBar={true}
             disabled={Boolean(previewState) || status === 'solved' || status === 'opponentReply'}
             fullscreenTitle={t.puzzlesNumberLabel(activePuzzle.id, TOTAL_PUZZLES_COUNT)}

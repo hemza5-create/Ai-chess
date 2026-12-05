@@ -114,7 +114,7 @@ if (missingLines.length > 0) {
   console.log('[configure-android] Added permissions & features to AndroidManifest.xml');
 }
 
-// 1b. Ensure Android 11+ <queries> covers HTTPS browsers, Firebase Auth handler path, Facebook OAuth, and app callback scheme
+// 1b. Ensure Android 11+ <queries> covers HTTPS browsers, Firebase Auth handler path, and app callback scheme
 const queriesBlock = `    <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -134,11 +134,6 @@ const queriesBlock = `    <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
-            <data android:scheme="fbconnect" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="${configuredPackageId}" android:host="auth-complete" />
         </intent>
     </queries>`;
@@ -151,6 +146,35 @@ if (/<queries>[\s\S]*?<\/queries>/.test(manifest)) {
   fs.writeFileSync(manifestPath, manifest, 'utf8');
   console.log('[configure-android] Added Firebase & HTTPS browser <queries> to AndroidManifest.xml');
 }
+
+// 1b-2. Enforce Network Security Config (TLS only) & disable cleartext/unencrypted backup leaks
+const xmlResDir = path.join(androidMainDir, 'res', 'xml');
+fs.mkdirSync(xmlResDir, { recursive: true });
+const networkSecurityPath = path.join(xmlResDir, 'network_security_config.xml');
+const networkSecurityXml = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+`;
+fs.writeFileSync(networkSecurityPath, networkSecurityXml, 'utf8');
+
+const ensureAppAttribute = (src, attrName, attrVal) => {
+  const regex = new RegExp(`(<application\\b[^>]*\\b${attrName}=["'])([^"']*)(["'])`);
+  if (regex.test(src)) {
+    return src.replace(regex, `$1${attrVal}$3`);
+  }
+  return src.replace(/<application\b/, `<application\n        ${attrName}="${attrVal}"`);
+};
+
+manifest = ensureAppAttribute(manifest, 'android:networkSecurityConfig', '@xml/network_security_config');
+manifest = ensureAppAttribute(manifest, 'android:usesCleartextTraffic', 'false');
+manifest = ensureAppAttribute(manifest, 'android:allowBackup', 'false');
+fs.writeFileSync(manifestPath, manifest, 'utf8');
+console.log('[configure-android] Applied network_security_config.xml, usesCleartextTraffic=false, allowBackup=false');
 
 // 1c. Ensure deep-link return intent-filter for com.hemza.aichess://auth-complete, android:exported="true", and singleTask launchMode
 if (!manifest.includes('android:launchMode=')) {
@@ -243,10 +267,6 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
         if (uri == null) return false;
         String urlStr = uri.toString();
         if (urlStr.contains("mobileAuthSession=")
-                || urlStr.contains("facebook.com/")
-                || urlStr.contains("m.facebook.com/")
-                || urlStr.contains("l.facebook.com/")
-                || urlStr.contains("lm.facebook.com/")
                 || urlStr.contains("__/auth/")) {
             try {
                 Intent browserIntent = new Intent(Intent.ACTION_VIEW, uri);
@@ -378,10 +398,6 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
     private fun openExternalAuthIfNeeded(uri: Uri?): Boolean {
         val urlStr = uri?.toString() ?: return false
         if (urlStr.contains("mobileAuthSession=")
-            || urlStr.contains("facebook.com/")
-            || urlStr.contains("m.facebook.com/")
-            || urlStr.contains("l.facebook.com/")
-            || urlStr.contains("lm.facebook.com/")
             || urlStr.contains("__/auth/")) {
             return try {
                 val browserIntent = Intent(Intent.ACTION_VIEW, uri)
@@ -569,9 +585,51 @@ if (fs.existsSync(pkgPath) && targetGradlePath) {
         : `android {\n    androidResources {\n        noCompress 'wasm'\n    }`;
       gradleSrc = gradleSrc.replace(/android\s*\{/, noCompressBlock);
     }
+
+    // Inject universal v1/v2/v3/v4 APK & AAB digital signing configuration (reads keystore.properties or env vars)
+    if (!gradleSrc.includes('CVSU_SIGNING_CONFIGURED')) {
+      if (targetGradlePath.endsWith('.kts')) {
+        const ktsSigningHeader = `import java.util.Properties\nimport java.io.FileInputStream\n\n// CVSU_SIGNING_CONFIGURED\nval cvsuKeystoreProps = Properties()\nval cvsuKeystorePropsFile = rootProject.file("keystore.properties")\nif (cvsuKeystorePropsFile.exists()) {\n    cvsuKeystoreProps.load(FileInputStream(cvsuKeystorePropsFile))\n}\n`;
+        gradleSrc = ktsSigningHeader + gradleSrc;
+        const ktsSigningBlock = `android {\n    signingConfigs {\n        create("release") {\n            val ksPath = cvsuKeystoreProps.getProperty("storeFile") ?: System.getenv("ANDROID_KEYSTORE_PATH")\n            if (!ksPath.isNullOrBlank()) {\n                storeFile = file(ksPath)\n                storePassword = cvsuKeystoreProps.getProperty("storePassword") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""\n                keyAlias = cvsuKeystoreProps.getProperty("keyAlias") ?: System.getenv("ANDROID_KEY_ALIAS") ?: ""\n                keyPassword = cvsuKeystoreProps.getProperty("keyPassword") ?: System.getenv("ANDROID_KEY_PASSWORD") ?: ""\n            }\n            enableV1Signing = true\n            enableV2Signing = true\n            enableV3Signing = true\n            enableV4Signing = true\n        }\n    }`;
+        gradleSrc = gradleSrc.replace(/android\s*\{/, ktsSigningBlock);
+        gradleSrc = gradleSrc.replace(
+          /getByName\("release"\)\s*\{/,
+          `getByName("release") {\n            val releaseCfg = signingConfigs.getByName("release")\n            if (releaseCfg.storeFile != null) { signingConfig = releaseCfg }`
+        );
+      } else {
+        const groovySigningHeader = `// CVSU_SIGNING_CONFIGURED\ndef cvsuKeystoreProps = new Properties()\ndef cvsuKeystorePropsFile = rootProject.file('keystore.properties')\nif (cvsuKeystorePropsFile.exists()) {\n    cvsuKeystoreProps.load(new FileInputStream(cvsuKeystorePropsFile))\n}\n`;
+        gradleSrc = groovySigningHeader + gradleSrc;
+        const groovySigningBlock = `android {\n    signingConfigs {\n        release {\n            def ksPath = cvsuKeystoreProps['storeFile'] ?: System.getenv('ANDROID_KEYSTORE_PATH')\n            if (ksPath) {\n                storeFile file(ksPath)\n                storePassword(cvsuKeystoreProps['storePassword'] ?: System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: '')\n                keyAlias(cvsuKeystoreProps['keyAlias'] ?: System.getenv('ANDROID_KEY_ALIAS') ?: '')\n                keyPassword(cvsuKeystoreProps['keyPassword'] ?: System.getenv('ANDROID_KEY_PASSWORD') ?: '')\n            }\n            v1SigningEnabled true\n            v2SigningEnabled true\n            enableV3Signing = true\n            enableV4Signing = true\n        }\n    }`;
+        gradleSrc = gradleSrc.replace(/android\s*\{/, groovySigningBlock);
+        gradleSrc = gradleSrc.replace(
+          /buildTypes\s*\{\s*\n?\s*release\s*\{/,
+          `buildTypes {\n        release {\n            if (signingConfigs.release.storeFile != null) {\n                signingConfig signingConfigs.release\n            }`
+        );
+      }
+    }
+
+    // Write android/keystore.properties cleanly at build time only when env vars are set
+    const envKsPath = (process.env.ANDROID_KEYSTORE_PATH || '').trim();
+    const envKsPass = (process.env.ANDROID_KEYSTORE_PASSWORD || '').trim();
+    const envKeyAlias = (process.env.ANDROID_KEY_ALIAS || '').trim();
+    const envKeyPass = (process.env.ANDROID_KEY_PASSWORD || '').trim();
+    if (envKsPath && envKsPass && envKeyAlias) {
+      const ksPropsDest = path.join(rootDir, 'android', 'keystore.properties');
+      const resolvedKsPath = path.isAbsolute(envKsPath) ? envKsPath : path.resolve(rootDir, envKsPath);
+      const propsContent = [
+        `storeFile=${resolvedKsPath.replace(/\\/g, '/')}`,
+        `storePassword=${envKsPass}`,
+        `keyAlias=${envKeyAlias}`,
+        `keyPassword=${envKeyPass || envKsPass}`,
+      ].join('\n');
+      fs.writeFileSync(ksPropsDest, propsContent + '\n', { encoding: 'utf8', mode: 0o600 });
+      console.log('[configure-android] Provisioned android/keystore.properties from build environment variables');
+    }
+
     fs.writeFileSync(targetGradlePath, gradleSrc, 'utf8');
     console.log(
-      `[configure-android] Synced ${path.basename(targetGradlePath)} (appId="${configuredPackageId}", versionName="${rawVersion}", versionCode=${versionCode})`
+      `[configure-android] Synced ${path.basename(targetGradlePath)} (appId="${configuredPackageId}", versionName="${rawVersion}", versionCode=${versionCode}, v1-v4 signing enabled)`
     );
   }
 }

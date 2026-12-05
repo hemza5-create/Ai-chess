@@ -263,6 +263,7 @@ const FIXED_CLIENT_API_ROUTES = {
   humanAuthConfig: '/api/v2/auth/human-config',
   humanAuthVerify: '/api/v2/auth/verify-human',
   chessValidateMove: '/api/v2/chess/validate-move',
+  systemSmartAudit: '/api/v2/system/smart-audit',
 } as const;
 
 const CONFIGURABLE_CLIENT_ROUTE_DEFAULTS = new Set<string>([
@@ -1169,5 +1170,200 @@ export function ensureClientFirstRunDefaults(): void {
     // Ignore restricted browser storage environments
   }
 }
+
+export function repairClientStorageConflicts(): {
+  repairedCount: number;
+  repairedItems: string[];
+} {
+  const repairedItems: string[] = [];
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return { repairedCount: 0, repairedItems };
+
+    // 1. Validate API route overrides against fixed/reserved paths and duplicate targets
+    const rawRoutes = storage.getItem(API_ROUTES_STORAGE_KEY);
+    if (rawRoutes !== null) {
+      let needsRemoval = false;
+      try {
+        const parsed = JSON.parse(rawRoutes) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          needsRemoval = true;
+        } else {
+          const seen = new Set<string>([
+            '/api/health',
+            '/api/v2/healthz',
+            ...Object.values(FIXED_CLIENT_API_ROUTES),
+          ]);
+          for (const [, val] of Object.entries(parsed)) {
+            if (typeof val !== 'string' || !val.startsWith('/api/') || seen.has(val)) {
+              needsRemoval = true;
+              break;
+            }
+            seen.add(val);
+          }
+        }
+      } catch {
+        needsRemoval = true;
+      }
+      if (needsRemoval) {
+        storage.removeItem(API_ROUTES_STORAGE_KEY);
+        repairedItems.push('api_route_overrides');
+      }
+    }
+
+    // 2. Validate external server ID and clear retired/invalid values
+    const rawServerId = storage.getItem(EXTERNAL_SERVER_ID_STORAGE_KEY);
+    if (rawServerId !== null) {
+      const cleaned = normalizeServerId(rawServerId);
+      if (!cleaned || isLegacyInvalidServerId(cleaned)) {
+        storage.setItem(EXTERNAL_SERVER_ID_STORAGE_KEY, DEFAULT_EXTERNAL_SERVER_ID);
+        repairedItems.push('server_id');
+      }
+    }
+
+    // 3. Validate Multi-Cloud config JSON structure
+    const rawMultiCloud = storage.getItem(MULTI_CLOUD_CONFIG_KEY);
+    if (rawMultiCloud !== null) {
+      try {
+        const parsed = JSON.parse(rawMultiCloud) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          storage.removeItem(MULTI_CLOUD_CONFIG_KEY);
+          storage.setItem(MULTI_CLOUD_CONFIG_KEY, JSON.stringify(getStoredMultiCloudConfig()));
+          repairedItems.push('multi_cloud_config');
+        }
+      } catch {
+        storage.removeItem(MULTI_CLOUD_CONFIG_KEY);
+        storage.setItem(MULTI_CLOUD_CONFIG_KEY, JSON.stringify(getStoredMultiCloudConfig()));
+        repairedItems.push('multi_cloud_config');
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+
+  return {
+    repairedCount: repairedItems.length,
+    repairedItems,
+  };
+}
+
+export interface SmartLibraryAuditItem {
+  name: string;
+  currentVersion: string;
+  latestVersion: string | null;
+  outdated: boolean;
+  registryError: string | null;
+}
+
+export interface SmartSystemAuditResponse {
+  ok: boolean;
+  serverTime: number;
+  serverVersion: string;
+  serverId: string;
+  cloud: {
+    provider: 'gcp' | 'local';
+    region: string;
+    healthy: boolean;
+  };
+  session: {
+    ed25519Valid: boolean;
+    scope: string | null;
+    expiresAt: number | null;
+    adminAuthorized: boolean;
+    firebase: {
+      present: boolean;
+      valid: boolean;
+      uid: string | null;
+      errorCode?: string;
+    };
+  };
+  conflicts: {
+    routesTotal: number;
+    routesUnique: boolean;
+    stockfishAssetsHealthy: boolean;
+    missingCriticalAssets: string[];
+    repairedPaths: string[];
+    conflictsResolved: number;
+    warnings: string[];
+  };
+  stockfish: {
+    installedVersion: string;
+    installedSource: 'official-auto-update' | 'bundled';
+    latestWasmVersion: string | null;
+    officialReleaseTag: string | null;
+    updateAvailable: boolean;
+    updatedNow: boolean;
+    updateError: string | null;
+  };
+  libraries: {
+    checkedCount: number;
+    outdatedCount: number;
+    items: SmartLibraryAuditItem[];
+  };
+}
+
+export async function runServerSmartAudit(
+  options: {
+    adminToken?: string;
+    firebaseIdToken?: string | null;
+    autoUpdateStockfish?: boolean;
+  } = {},
+  externalServerUrl?: string,
+  externalServerId?: string
+): Promise<SafeJsonResult<SmartSystemAuditResponse>> {
+  const url = buildApiUrl(getConfiguredApiRoutes().systemSmartAudit, externalServerUrl);
+  if (!url) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: 'No backend API server URL configured.',
+      isEmpty: true,
+      isHtmlFallback: false,
+    };
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(await getAuthorizedClientHeaders(externalServerUrl, externalServerId)),
+  };
+  if (options.firebaseIdToken) {
+    headers['X-Firebase-Id-Token'] = options.firebaseIdToken;
+  }
+  if (options.adminToken) {
+    headers['X-Vault-Admin-Token'] = options.adminToken;
+  }
+
+  try {
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        cache: 'no-store',
+        headers,
+        body: JSON.stringify({
+          autoUpdateStockfish: Boolean(options.autoUpdateStockfish),
+        }),
+      },
+      15_000
+    );
+    const parsed = await safeParseJsonBody<SmartSystemAuditResponse>(
+      res,
+      'Smart server audit failed'
+    );
+    updateServerClockOffsetFromResponse(res, parsed.data?.serverTime);
+    return parsed;
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: err instanceof Error ? err.message : 'Smart audit request timed out.',
+      isEmpty: true,
+      isHtmlFallback: false,
+    };
+  }
+}
+
 
 

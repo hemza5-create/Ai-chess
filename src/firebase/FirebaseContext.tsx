@@ -20,7 +20,7 @@ interface FirebaseContextValue {
   authBusy: boolean;
   authError: string | null;
   authErrorInfo: ParsedFirebaseAuthError | null;
-  recheckCloudConnection: () => Promise<boolean>;
+  recheckCloudConnection: (force?: boolean) => Promise<boolean>;
   signInWithEmail: (email: string, password: string) => Promise<User | null>;
   registerWithEmail: (email: string, password: string, displayName?: string) => Promise<User | null>;
   sendPasswordReset: (email: string) => Promise<boolean>;
@@ -87,13 +87,15 @@ function normalizeRuntimeError(err: unknown): {
     lower.includes('network error') ||
     lower.includes('fetch') ||
     lower.includes('firestore') ||
+    lower.includes('internal assertion failed') ||
+    lower.includes('unexpected state') ||
     lower.includes('aborted');
 
   return { message, isTransientFirebaseOrNetwork };
 }
 
-const FIRESTORE_KEEPALIVE_INTERVAL_MS = 30_000;
-const FIRESTORE_RECONNECT_INTERVAL_MS = 10_000;
+const FIRESTORE_RECONNECT_INTERVAL_MS = 12_000;
+const FIRESTORE_VISIBILITY_RECHECK_COOLDOWN_MS = 15_000;
 const AUTH_TOKEN_REFRESH_INTERVAL_MS = 40 * 60_000;
 
 export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -106,34 +108,53 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [authError, setAuthError] = useState<string | null>(null);
   const [authErrorInfo, setAuthErrorInfo] = useState<ParsedFirebaseAuthError | null>(null);
   const isCheckingRef = useRef<boolean>(false);
+  const cloudReachableRef = useRef<boolean>(true);
+  const lastVerifiedAtRef = useRef<number>(0);
 
-  const recheckCloudConnection = useCallback(async (): Promise<boolean> => {
-    if (isCheckingRef.current) return cloudReachable;
+  const recheckCloudConnection = useCallback(async (force = false): Promise<boolean> => {
+    if (isCheckingRef.current) return cloudReachableRef.current;
+    const now = Date.now();
+    if (
+      !force &&
+      cloudReachableRef.current &&
+      lastVerifiedAtRef.current > 0 &&
+      now - lastVerifiedAtRef.current < FIRESTORE_VISIBILITY_RECHECK_COOLDOWN_MS
+    ) {
+      return true;
+    }
     isCheckingRef.current = true;
     try {
       const ok = await refreshFirestoreConnection();
+      cloudReachableRef.current = ok;
       setCloudReachable(ok);
       if (ok) {
-        setLastSyncAt(Date.now());
+        const verifiedAt = Date.now();
+        lastVerifiedAtRef.current = verifiedAt;
+        setLastSyncAt(verifiedAt);
         if (auth.currentUser) {
           void refreshFirebaseAuthToken();
         }
       }
       return ok;
     } catch {
+      cloudReachableRef.current = false;
       setCloudReachable(false);
       return false;
     } finally {
       isCheckingRef.current = false;
     }
-  }, [cloudReachable]);
+  }, []);
 
   useEffect(() => {
-    void recheckCloudConnection();
+    void recheckCloudConnection(true);
 
-    const handleOnlineOrVisible = () => {
+    const handleOnline = () => {
+      void recheckCloudConnection(true);
+    };
+
+    const handleVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void recheckCloudConnection();
+      void recheckCloudConnection(false);
     };
 
     const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
@@ -163,12 +184,12 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
 
     if (typeof window !== 'undefined') {
-      window.addEventListener('online', handleOnlineOrVisible);
+      window.addEventListener('online', handleOnline);
       window.addEventListener('unhandledrejection', handleUnhandledRejection);
       window.addEventListener('error', handleWindowError);
     }
     if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleOnlineOrVisible);
+      document.addEventListener('visibilitychange', handleVisible);
     }
 
     const unsub = onAuthStateChanged(
@@ -176,8 +197,8 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       (nextUser) => {
         setUser(nextUser);
         setAuthReady(true);
-        if (nextUser) {
-          void recheckCloudConnection();
+        if (nextUser && !cloudReachableRef.current) {
+          void recheckCloudConnection(true);
         }
       },
       (err) => {
@@ -190,31 +211,28 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => {
       unsub();
       if (typeof window !== 'undefined') {
-        window.removeEventListener('online', handleOnlineOrVisible);
+        window.removeEventListener('online', handleOnline);
         window.removeEventListener('unhandledrejection', handleUnhandledRejection);
         window.removeEventListener('error', handleWindowError);
       }
       if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleOnlineOrVisible);
+        document.removeEventListener('visibilitychange', handleVisible);
       }
     };
   }, [recheckCloudConnection]);
 
-  // Continuous Firebase connection keepalive & fast auto-reconnect loop
+  // Auto-reconnect polling only while cloud connectivity is degraded
   useEffect(() => {
-    const intervalMs = cloudReachable
-      ? FIRESTORE_KEEPALIVE_INTERVAL_MS
-      : FIRESTORE_RECONNECT_INTERVAL_MS;
+    if (cloudReachable) return;
 
-    const keepaliveId = globalThis.setInterval(() => {
+    const reconnectId = globalThis.setInterval(() => {
       const online = typeof navigator === 'undefined' || navigator.onLine !== false;
-      const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
-      if (online && (visible || !cloudReachable)) {
-        void recheckCloudConnection();
+      if (online) {
+        void recheckCloudConnection(true);
       }
-    }, intervalMs);
+    }, FIRESTORE_RECONNECT_INTERVAL_MS);
 
-    return () => globalThis.clearInterval(keepaliveId);
+    return () => globalThis.clearInterval(reconnectId);
   }, [cloudReachable, recheckCloudConnection]);
 
   // Proactive Firebase Auth ID token refresh while user session is active

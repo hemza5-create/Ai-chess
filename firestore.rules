@@ -672,7 +672,14 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(matchId)
-        && ((existing().status == 'waiting' && isActorId(existing().createdByUid)) || isAdmin());
+        && (
+          isAdmin()
+          || (existing().status == 'waiting' && isActorId(existing().createdByUid))
+          || (
+            existing().status == 'finished'
+            && (isMatchSideActor(existing().whiteUid) || isMatchSideActor(existing().blackUid))
+          )
+        );
 
       match /chat/{messageId} {
         allow get: if isValidId(matchId) && isValidId(messageId) && isMatchParticipant(matchId);
@@ -683,7 +690,16 @@ service cloud.firestore {
           && isMatchParticipant(matchId)
           && isActorId(incoming().uid)
           && incoming().createdAt == request.time;
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isValidId(matchId)
+          && isValidId(messageId)
+          && (
+            isAdmin()
+            || (
+              isMatchParticipant(matchId)
+              && get(/databases/$(database)/documents/matches/$(matchId)).data.status in ['waiting', 'finished']
+            )
+          );
       }
     }
 
@@ -712,7 +728,24 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/matches/$(incoming().matchId)).data.createdByUid == incoming().createdByUid;
 
       allow update: if false;
-      allow delete: if isActorId(existing().createdByUid) || isAdmin();
+      allow delete: if isSignedIn()
+        && (
+          isAdmin()
+          || isActorId(existing().createdByUid)
+          || (
+            isValidId(existing().matchId)
+            && (
+              !exists(/databases/$(database)/documents/matches/$(existing().matchId))
+              || (
+                get(/databases/$(database)/documents/matches/$(existing().matchId)).data.status == 'finished'
+                && (
+                  isMatchSideActor(get(/databases/$(database)/documents/matches/$(existing().matchId)).data.whiteUid)
+                  || isMatchSideActor(get(/databases/$(database)/documents/matches/$(existing().matchId)).data.blackUid)
+                )
+              )
+            )
+          )
+        );
     }
   }
 }

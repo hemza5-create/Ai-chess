@@ -12,3 +12,13 @@ coverage/
 *.key
 *.secret
 *.map
+*.keystore
+*.jks
+*.p12
+*.cer
+*.mobileprovision
+keystore.properties
+.signing/
+ios/App/App/GoogleService-Info.plist
+android/app/google-services.json
+

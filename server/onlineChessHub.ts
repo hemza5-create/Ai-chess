@@ -1348,6 +1348,15 @@ export class OnlineChessHub {
     this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
     this.broadcastLobby();
     this.broadcastLeaderboard();
+
+    const finishedRoomId = room.roomId;
+    globalThis.setTimeout(() => {
+      const existing = this.rooms.get(finishedRoomId);
+      if (existing && existing.status === 'finished') {
+        this.rooms.delete(finishedRoomId);
+        this.broadcastLobby();
+      }
+    }, 2500).unref?.();
   }
 
   private leaveCurrentRoom(playerId: string): void {
@@ -1371,12 +1380,9 @@ export class OnlineChessHub {
     if (isWhite) room.white = null;
     if (isBlack) room.black = null;
 
-    if (!room.white && !room.black) {
-      this.rooms.delete(room.roomId);
-      return;
-    }
-
+    this.rooms.delete(room.roomId);
     this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
+    this.broadcastLobby();
   }
 
   private handleDisconnect(ws: WebSocket, session: ClientSession): void {

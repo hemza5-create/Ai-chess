@@ -491,6 +491,9 @@ export function extractCloudErrorDetails(err: unknown): CloudErrorDetails {
   }
 
   const lower = `${code} ${message}`.toLowerCase();
+  const isSdkAssertion =
+    lower.includes('internal assertion failed') ||
+    lower.includes('unexpected state');
   const isQuota = lower.includes('quota exceeded');
   const isTimeout =
     code === 'deadline-exceeded' ||
@@ -518,6 +521,7 @@ export function extractCloudErrorDetails(err: unknown): CloudErrorDetails {
     code === 'not-found';
 
   const isRetryable =
+    !isSdkAssertion &&
     !isQuota &&
     !nonRetryableChess &&
     code !== 'permission-denied' &&
@@ -2291,5 +2295,71 @@ export async function deleteWaitingCloudMatch(
     return result;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteCloudMatchAndArtifacts(
+  matchId: string,
+  code?: string
+): Promise<'deleted' | 'still_playing' | 'not_found'> {
+  const selfUid = auth.currentUser?.uid;
+  if (!selfUid || !matchId) return 'not_found';
+
+  const matchRef = doc(db, 'matches', matchId);
+  const safeCode = code && /^[A-Z0-9]{6}$/.test(code) ? code : undefined;
+
+  try {
+    const snap = await getDocFromServer(matchRef).catch(() => getDoc(matchRef));
+    if (!snap.exists()) {
+      if (safeCode) {
+        await deleteDoc(doc(db, 'roomCodes', safeCode)).catch(() => undefined);
+      }
+      return 'not_found';
+    }
+
+    const data = snap.data() as FirestoreMatchDoc;
+    if (data.status === 'playing') {
+      return 'still_playing';
+    }
+    if (data.status === 'waiting' && data.createdByUid !== selfUid) {
+      return 'still_playing';
+    }
+    if (data.status === 'finished' && data.whiteUid !== selfUid && data.blackUid !== selfUid) {
+      return 'still_playing';
+    }
+
+    const resolvedCode =
+      safeCode ?? (data.code && /^[A-Z0-9]{6}$/.test(data.code) ? data.code : undefined);
+
+    const roomCodeRef = resolvedCode ? doc(db, 'roomCodes', resolvedCode) : null;
+    const [chatSnap, roomCodeSnap] = await Promise.all([
+      getDocs(query(collection(db, 'matches', matchId, 'chat'), limit(100))).catch(() => null),
+      roomCodeRef ? getDoc(roomCodeRef).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    const batch = writeBatch(db);
+    if (chatSnap && !chatSnap.empty) {
+      chatSnap.docs.forEach((chatDoc) => {
+        batch.delete(chatDoc.ref);
+      });
+    }
+    if (roomCodeRef && roomCodeSnap?.exists()) {
+      batch.delete(roomCodeRef);
+    }
+    batch.delete(matchRef);
+    await batch.commit();
+    return 'deleted';
+  } catch (error) {
+    const details = extractCloudErrorDetails(error);
+    if (details.code === 'not-found') {
+      return 'not_found';
+    }
+    // Concurrent delete by opponent can trigger permission-denied if parent match just vanished
+    const checkSnap = await getDoc(matchRef).catch(() => null);
+    if (checkSnap && !checkSnap.exists()) {
+      return 'deleted';
+    }
+    console.warn('[CloudCleanup] Could not auto-delete match artifacts:', details.message);
+    return 'not_found';
   }
 }

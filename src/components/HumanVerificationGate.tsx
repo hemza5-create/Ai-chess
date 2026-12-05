@@ -204,7 +204,7 @@ export const HumanVerificationGate: React.FC<HumanVerificationGateProps> = ({
       )
         .then(() => {
           if (cancelled || !widgetContainerRef.current || !window.turnstile) return;
-          widgetContainerRef.current.innerHTML = '';
+          widgetContainerRef.current.replaceChildren();
           turnstileWidgetId = window.turnstile.render(widgetContainerRef.current, {
             sitekey: siteKey,
             theme: 'dark',
@@ -235,7 +235,7 @@ export const HumanVerificationGate: React.FC<HumanVerificationGateProps> = ({
           if (cancelled || !widgetContainerRef.current || !window.grecaptcha) return;
           window.grecaptcha.ready(() => {
             if (cancelled || !widgetContainerRef.current || !window.grecaptcha) return;
-            widgetContainerRef.current.innerHTML = '';
+            widgetContainerRef.current.replaceChildren();
             window.grecaptcha.render(widgetContainerRef.current, {
               sitekey: siteKey,
               theme: 'dark',

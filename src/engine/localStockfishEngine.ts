@@ -62,6 +62,54 @@ function formatEvaluationLabel(scoreType: 'cp' | 'mate', whiteVal: number): stri
   return `${sign}${pawns.toFixed(2)}`;
 }
 
+export interface BoardWinPercentages {
+  whitePct: number;
+  blackPct: number;
+  whiteLabel: string;
+  blackLabel: string;
+}
+
+export function resolveBoardWinPercentages(
+  fen: string,
+  rawWinProbabilityWhite?: number | null
+): BoardWinPercentages {
+  try {
+    const chess = new Chess(fen);
+    if (chess.isCheckmate()) {
+      const whitePct = chess.turn() === 'w' ? 0 : 100;
+      const blackPct = 100 - whitePct;
+      return {
+        whitePct,
+        blackPct,
+        whiteLabel: `${whitePct.toFixed(1)}%`,
+        blackLabel: `${blackPct.toFixed(1)}%`,
+      };
+    }
+    if (chess.isGameOver()) {
+      return {
+        whitePct: 50,
+        blackPct: 50,
+        whiteLabel: '50.0%',
+        blackLabel: '50.0%',
+      };
+    }
+  } catch {
+    // Fall back to Stockfish evaluation below if FEN parsing throws
+  }
+
+  const baseWhite =
+    typeof rawWinProbabilityWhite === 'number' && Number.isFinite(rawWinProbabilityWhite)
+      ? Math.max(0.5, Math.min(99.5, Number(rawWinProbabilityWhite.toFixed(1))))
+      : 50;
+  const baseBlack = Number((100 - baseWhite).toFixed(1));
+  return {
+    whitePct: baseWhite,
+    blackPct: baseBlack,
+    whiteLabel: `${baseWhite.toFixed(1)}%`,
+    blackLabel: `${baseBlack.toFixed(1)}%`,
+  };
+}
+
 interface WorkerCandidate {
   url: string;
   backend: 'wasm' | 'asm';

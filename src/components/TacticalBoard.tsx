@@ -5,6 +5,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { ChessPieceSvg, type PieceCode } from './ChessPieces.tsx';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
+import { resolveBoardWinPercentages } from '../engine/localStockfishEngine.ts';
 import type { BoardOrientation } from '../types/chess.ts';
 
 interface TacticalBoardProps {
@@ -15,6 +16,10 @@ interface TacticalBoardProps {
   bestMoveArrow?: { from: string; to: string; color?: string } | null;
   evaluationLabel?: string;
   winProbabilityWhite?: number;
+  whitePlayerName?: string;
+  blackPlayerName?: string;
+  showPlayerWinBars?: boolean;
+  hideInlinePlayerBars?: boolean;
   showEvalBar?: boolean;
   showHintArrow?: boolean;
   disabled?: boolean;
@@ -95,6 +100,10 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   bestMoveArrow = null,
   evaluationLabel = '0.00',
   winProbabilityWhite = 50,
+  whitePlayerName,
+  blackPlayerName,
+  showPlayerWinBars = true,
+  hideInlinePlayerBars = false,
   showEvalBar = true,
   showHintArrow = true,
   disabled = false,
@@ -110,6 +119,13 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [internalFullscreen, setInternalFullscreen] = useState<boolean>(false);
   const prefersReducedMotion = useReducedMotion();
+
+  const winPercentages = useMemo(
+    () => resolveBoardWinPercentages(fen, winProbabilityWhite),
+    [fen, winProbabilityWhite]
+  );
+  const resolvedWhiteName = whitePlayerName?.trim() || t.whiteName;
+  const resolvedBlackName = blackPlayerName?.trim() || t.blackName;
 
   const isManagedFullscreen = typeof onToggleFullscreen === 'function';
   const effectiveFullscreen = isManagedFullscreen
@@ -281,18 +297,91 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
     [orientation]
   );
 
+  const renderPlayerStrip = (side: 'w' | 'b', expanded: boolean) => {
+    const name = side === 'w' ? resolvedWhiteName : resolvedBlackName;
+    const pct = side === 'w' ? winPercentages.whitePct : winPercentages.blackPct;
+    const pctLabel = side === 'w' ? winPercentages.whiteLabel : winPercentages.blackLabel;
+    const isActiveTurn = turn === side;
+    return (
+      <div
+        className={`w-full flex items-center justify-between gap-2 px-2.5 sm:px-3 ${
+          expanded ? 'h-8' : 'py-1.5'
+        } rounded-lg border transition-colors ${
+          isActiveTurn
+            ? 'border-cyan-400/55 bg-slate-900/90'
+            : 'border-slate-700/65 bg-[#0B111C]/80'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={`w-3 h-3 rounded-sm border shrink-0 ${
+              side === 'w'
+                ? 'bg-slate-100 border-slate-300'
+                : 'bg-slate-900 border-slate-400'
+            }`}
+          />
+          <span className="text-xs sm:text-sm font-bold text-white truncate">
+            {name}
+          </span>
+          <span
+            dir="ltr"
+            title="Stockfish Win %"
+            className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] sm:text-xs font-mono font-bold tabular-nums border shrink-0 ${
+              pct >= 55
+                ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/55'
+                : pct <= 45
+                ? 'bg-rose-500/15 text-rose-200 border-rose-400/45'
+                : 'bg-slate-800/90 text-cyan-200 border-slate-600/70'
+            }`}
+          >
+            {pctLabel}
+          </span>
+        </div>
+        {isActiveTurn && (
+          <span
+            className="w-2 h-2 rounded-full bg-cyan-400 shrink-0 shadow-[0_0_8px_rgba(34,211,238,0.85)]"
+            aria-label={`${t.turnPrefix} ${name}`}
+          />
+        )}
+      </div>
+    );
+  };
+
   const renderBoardRow = (expanded: boolean) => {
     const isOversized = expanded || boardSize === 'large';
+    const shouldShowBars = showPlayerWinBars && (expanded || !hideInlinePlayerBars);
+    const topSide: 'w' | 'b' = orientation === 'white' ? 'b' : 'w';
+    const bottomSide: 'w' | 'b' = orientation === 'white' ? 'w' : 'b';
 
     const boardFrameWidthClass = expanded
-      ? showEvalBar
+      ? shouldShowBars
+        ? showEvalBar
+          ? 'w-[min(calc(100cqw_-_2.25rem),calc(100cqh_-_5.5rem))] sm:w-[min(calc(100cqw_-_3rem),calc(100cqh_-_5.5rem))] shrink-0'
+          : 'w-[min(calc(100cqw_-_0.25rem),calc(100cqh_-_5.5rem))] shrink-0'
+        : showEvalBar
         ? 'w-[min(calc(100cqw_-_2.25rem),calc(100cqh_-_0.25rem))] sm:w-[min(calc(100cqw_-_3rem),calc(100cqh_-_0.25rem))] shrink-0'
         : 'w-[min(calc(100cqw_-_0.25rem),calc(100cqh_-_0.25rem))] shrink-0'
       : boardSize === 'large'
       ? 'flex-1 w-full max-w-[min(90vw,78vh)] lg:max-w-[min(100%,82vh)]'
       : 'flex-1 max-w-[348px] sm:max-w-[504px]';
 
+    const rowContainerWidthClass = expanded
+      ? 'max-w-full max-h-full'
+      : boardSize === 'large'
+      ? 'w-full'
+      : 'w-full max-w-[392px] sm:max-w-[548px] mx-auto';
+
     return (
+      <div
+        className={`${
+          expanded ? 'max-w-full max-h-full flex flex-col items-center justify-center gap-1.5' : 'w-full flex flex-col items-center gap-2'
+        }`}
+      >
+        {shouldShowBars && (
+          <div className={rowContainerWidthClass}>
+            {renderPlayerStrip(topSide, expanded)}
+          </div>
+        )}
       <div
         className={`${
           expanded ? 'max-w-full max-h-full' : 'w-full'
@@ -310,7 +399,7 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
               className="absolute inset-x-0 bottom-0 bg-slate-100/85 transition-transform duration-300 ease-out origin-bottom"
               style={{
                 height: '100%',
-                transform: `scaleY(${Math.max(4, Math.min(96, winProbabilityWhite)) / 100})`,
+                transform: `scaleY(${Math.max(4, Math.min(96, winPercentages.whitePct)) / 100})`,
               }}
             />
             <span className="relative z-10 text-[9px] sm:text-[11px] font-mono font-bold text-center pt-1 text-slate-100 mix-blend-difference">
@@ -525,6 +614,12 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
             <div aria-hidden="true" />
           </div>
         </div>
+      </div>
+        {shouldShowBars && (
+          <div className={rowContainerWidthClass}>
+            {renderPlayerStrip(bottomSide, expanded)}
+          </div>
+        )}
       </div>
     );
   };

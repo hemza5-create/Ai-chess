@@ -1,7 +1,7 @@
 # Security Summary
 
-**Reviewed Files**: 7
-**Issues Resolved**: 6
+**Reviewed Files**: 14
+**Issues Resolved**: 8
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
@@ -12,14 +12,16 @@
 | Private Match Probing & Unbound Room Creation | `firestore.rules` | 452, 488, 704 | Unauthenticated callers could read `isPrivate == true` waiting rooms or look up `/roomCodes/{code}`, and `waiting` matches did not verify atomic `/roomCodes/{code}` binding at creation time. | Medium | Fixed | Restricted `/roomCodes/{code}` `allow get` and `isPrivate == true` match reads to signed-in callers, blocked non-participant `match_` / spectator joins on private cloud rooms, and enforced `existsAfter`/`getAfter` `/roomCodes/{code}` binding on `waiting` match creation. |
 | Client-Supplied Elo & Clock Manipulation | `firestore.rules` | 70, 474, 496 | Match and queue creation accepted arbitrary Elo values within broad bounds (`400..3500`) and any initial clock up to 2 hours regardless of `timeControlId`. | Medium | Fixed | Added `expectedPlayerElo(uid)` matching `/rankings/{uid}.elo` (or `1200`) and `initialTimeMsForControl(timeControlId)` on match creation and seat joins. |
 | Self-Winner Resignation, Draw, Queue & Rating Guards | `firestore.rules` | 259, 427, 633 | Previous match termination and queue rules required stronger ownership, timestamp, and `bestElo`/`streak` validation. | High | Fixed | Preserved opponent-only resignation/abandonment winners, opposite-side `drawOfferBy`, server timestamp timeout verification, atomic `getAfter` queue pairing, and replay-proof `appliedMatches` Elo/streak progression. |
+| Firestore Watch State Crash (`b815`/`ca9`) & Keepalive Churn | `src/firebase/firebaseApp.ts`, `src/firebase/FirebaseContext.tsx`, `src/components/OnlinePlayPage.tsx` | 91, 110, 1456 | `persistentMultipleTabManager()` IndexedDB watch target state desynchronized under `onAuthStateChanged` / `onSnapshot` re-subscription churn and 30s unconditional `enableNetwork()` + `getDocFromServer()` polling. | High | Fixed | Switched Firestore to `memoryLocalCache()`, checked connectivity before calling `enableNetwork()`, stabilized `recheckCloudConnection` and `onSnapshot` effects with ref-backed callbacks and primitive dependencies, removed healthy-state `getDocFromServer` polling, added a 2.5s cooldown on timeout claims, and excluded SDK assertion errors from snapshot retry loops. |
+| DOM Container Reset Hygiene | `src/components/HumanVerificationGate.tsx` | 207, 238 | Turnstile and reCAPTCHA mount cleanup cleared the container using `.innerHTML = ''`. | Low | Fixed | Replaced `.innerHTML = ''` with `.replaceChildren()`, eliminating all `innerHTML` assignments across `src/`. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
 |---|---|---|
-| Guest Entry & Authenticated Room Flows | `src/App.tsx`, `src/firebase/cloudMatchmakingService.ts`, `src/components/OnlinePlayPage.tsx`, `src/components/AuthModal.tsx` | Visitors enter directly as guests into all playing and analysis tools (`analyzer`, `coach`, `puzzles`, public lobby/leaderboard) without mandatory registration, while room creation, matchmaking queue claims, seat joins, and `/api/v2/chess/validate-move` prompt optional Email/Facebook sign-in and enforce `auth.currentUser?.uid`. |
+| Guest Entry & Email-Only Account Flows | `src/App.tsx`, `src/firebase/cloudMatchmakingService.ts`, `src/components/OnlinePlayPage.tsx`, `src/components/AuthModal.tsx` | Visitors enter directly as guests into all playing and analysis tools (`analyzer`, `coach`, `puzzles`, public lobby/leaderboard) without mandatory registration, while room creation, matchmaking queue claims, seat joins, and `/api/v2/chess/validate-move` prompt Email/Password sign-in (with chosen display name on registration) and enforce `auth.currentUser?.uid`. |
 | Firestore Default Deny & Admin Isolation | `firestore.rules` | Global catch-all `allow read, write: if false;`, explicit `/admins/{uid}` read-own/deny-write rule requiring `email_verified == true`, public non-PII reads on `/rankings` & `isPrivate == false` matches only, and strict `keys().hasOnly(...)` schema allowlists. |
-| First-Startup Runtime Provisioning | `server/startupBootstrap.ts` | Confined workspace path verification, non-destructive exclusive creation (`flag: 'wx'`, `0o600` for state JSON), symlink rejection, and static middleware dotfile blocking without generating plaintext secrets. |
-| API Keys, Headers & RTMP Relay | `server.ts`, `vite.config.ts`, `server/rtmpRelayHub.ts` | Secrets remain in `process.env`, never in `VITE_*` variables or production sourcemaps; Helmet headers, strict CORS origins, rate limiting, `chess.js` move verification, and SSRF-hardened FFmpeg spawning remain active. |
+| First-Startup Runtime Provisioning & Route Integrity | `server/startupBootstrap.ts`, `server.ts`, `vite.config.ts` | Confined workspace path verification, non-destructive exclusive creation (`flag: 'wx'`, `0o600` for state JSON), symlink rejection, static middleware dotfile blocking, API/Stockfish 404 guards preventing SPA HTML fallback leakage, and conflict-free `/api/*` & `/healthz` routing. |
+| API Keys, Headers & Bot Verification | `server.ts`, `vite.config.ts`, `src/components/HumanVerificationGate.tsx` | Secrets remain in `process.env`, never in `VITE_*` variables or production sourcemaps; Helmet headers, strict CORS origins, rate limiting, `chess.js` move verification, and Turnstile/reCAPTCHA/proof human verification remain active. |
 
 ---
 

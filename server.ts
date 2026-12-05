@@ -83,6 +83,7 @@ const RESERVED_FIXED_SERVER_ROUTES = {
   humanAuthConfig: '/api/v2/auth/human-config',
   humanAuthVerify: '/api/v2/auth/verify-human',
   chessValidateMove: '/api/v2/chess/validate-move',
+  systemSmartAudit: '/api/v2/system/smart-audit',
 } as const;
 
 const CONFIGURABLE_ROUTE_DEFAULTS = new Set<string>([
@@ -544,7 +545,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-ChessVision-Server-Id, X-API-Key, X-Firebase-Id-Token, X-Firebase-AppCheck, X-Requested-With'
+        'Content-Type, Authorization, X-ChessVision-Server-Id, X-API-Key, X-Firebase-Id-Token, X-Firebase-AppCheck, X-Vault-Admin-Token, X-Requested-With'
       );
       res.setHeader('Access-Control-Max-Age', '86400');
       if (req.method === 'OPTIONS') {
@@ -569,6 +570,60 @@ async function startServer() {
       });
     }
   );
+
+  // Android App Links & iOS Universal Links verification manifests
+  const mobileAppBundleId = (() => {
+    try {
+      const capRaw = fs.readFileSync(path.resolve(process.cwd(), 'capacitor.config.json'), 'utf8');
+      const cap = JSON.parse(capRaw) as { appId?: unknown };
+      return typeof cap.appId === 'string' && cap.appId.trim()
+        ? cap.appId.trim()
+        : 'com.hemza.aichess';
+    } catch {
+      return 'com.hemza.aichess';
+    }
+  })();
+
+  app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
+    const fingerprints = (process.env.ANDROID_SHA256_CERT_FINGERPRINTS ?? '')
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter((s) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(s));
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json([
+      {
+        relation: ['delegate_permission/common.handle_all_urls'],
+        target: {
+          namespace: 'android_app',
+          package_name: mobileAppBundleId,
+          sha256_cert_fingerprints: fingerprints,
+        },
+      },
+    ]);
+  });
+
+  app.get('/.well-known/apple-app-site-association', (_req: Request, res: Response) => {
+    const teamId = (process.env.IOS_DEVELOPMENT_TEAM ?? '').trim();
+    const fullAppId = teamId ? `${teamId}.${mobileAppBundleId}` : mobileAppBundleId;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json({
+      applinks: {
+        details: [
+          {
+            appIDs: [fullAppId],
+            components: [
+              { '/': '/*', comment: 'Allow universal app routing for ChessVision UCI' },
+            ],
+          },
+        ],
+      },
+      webcredentials: {
+        apps: [fullAppId],
+      },
+    });
+  });
 
   app.use('/api', apiGeneralLimiter);
   app.use(express.json({ limit: '4mb' }));
@@ -777,6 +832,252 @@ async function startServer() {
           error instanceof Error ? error.message : 'فشل التحديث التلقائي لمحرك Stockfish.';
         console.error(`[${SERVER_ROUTES.engineAutoUpdate}]`, sanitizeErrorForLog(message));
         res.status(502).json({ error: message });
+      }
+    }
+  );
+
+  // Smart Top-Bar System Audit & Self-Healing Endpoint
+  const SMART_AUDIT_PACKAGE_ALLOWLIST = [
+    'stockfish',
+    'firebase',
+    'firebase-admin',
+    'chess.js',
+    'express',
+    '@google/genai',
+    'react',
+    'react-dom',
+    'lucide-react',
+    'motion',
+    'vite',
+  ] as const;
+
+  const parseSemverParts = (raw: string): [number, number, number] | null => {
+    const cleaned = raw.trim().replace(/^[^0-9]*/, '').split(/[-+]/)[0] ?? '';
+    const parts = cleaned.split('.');
+    if (parts.length < 2) return null;
+    const major = Number.parseInt(parts[0] ?? '0', 10);
+    const minor = Number.parseInt(parts[1] ?? '0', 10);
+    const patch = Number.parseInt(parts[2] ?? '0', 10);
+    if (!Number.isFinite(major) || !Number.isFinite(minor) || !Number.isFinite(patch)) {
+      return null;
+    }
+    return [major, minor, patch];
+  };
+
+  const isSemverOlder = (current: string, latest: string): boolean => {
+    const a = parseSemverParts(current);
+    const b = parseSemverParts(latest);
+    if (!a || !b) return false;
+    if (a[0] !== b[0]) return a[0] < b[0];
+    if (a[1] !== b[1]) return a[1] < b[1];
+    return a[2] < b[2];
+  };
+
+  app.post(
+    SERVER_ROUTES.systemSmartAudit,
+    requireVerifiedCaller,
+    async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+          autoUpdateStockfish?: unknown;
+        };
+        const wantAutoUpdateStockfish = body.autoUpdateStockfish === true;
+
+        // 1. Cloud & filesystem check + repair
+        const bootstrapStatus = ensureStartupFilesystem(SERVER_APP_VERSION);
+        const cloudRuntime = detectServerCloudRuntime();
+
+        // 2. Session integrity verification
+        const bearer = extractBearerToken(req);
+        const adminHeaderToken = extractHeaderValue(req, 'x-vault-admin-token');
+        const bearerVerified = bearer ? cryptoKeyVault.verifySignedToken(bearer) : null;
+        const adminAuthorized =
+          (bearer ? cryptoKeyVault.verifyAdminSession(bearer) : false) ||
+          (adminHeaderToken ? cryptoKeyVault.verifyAdminSession(adminHeaderToken) : false);
+
+        const fbIdToken = extractHeaderValue(req, 'x-firebase-id-token');
+        let firebaseSession: {
+          present: boolean;
+          valid: boolean;
+          uid: string | null;
+          errorCode?: string;
+        } = {
+          present: Boolean(fbIdToken),
+          valid: false,
+          uid: null,
+        };
+        if (fbIdToken) {
+          const fbRes = await verifyFirebaseIdTokenDetailed(fbIdToken);
+          if (fbRes.ok) {
+            firebaseSession = { present: true, valid: true, uid: fbRes.uid };
+          } else {
+            firebaseSession = {
+              present: true,
+              valid: false,
+              uid: null,
+              errorCode: fbRes.errorCode,
+            };
+          }
+        }
+
+        // 3. Server route & engine asset conflict verification
+        const routeValues = Object.values(SERVER_ROUTES);
+        const uniqueRouteCount = new Set(routeValues).size;
+        const routesUnique = uniqueRouteCount === routeValues.length;
+        const activeEngine = getActiveEngineDescriptors();
+        const wasmAsset = resolveStockfishAssetPath(activeEngine.wasmScript);
+        const nodeEngineExists = fs.existsSync(activeEngine.nodeEnginePath);
+        const conflictItems: string[] = [];
+        let conflictsResolved = bootstrapStatus.createdItems.length;
+        if (bootstrapStatus.createdItems.length > 0) {
+          conflictItems.push(
+            `repaired-paths:${bootstrapStatus.createdItems.join(',')}`
+          );
+        }
+        if (!routesUnique) {
+          conflictItems.push('route-table-duplicate-detected');
+        }
+        if (!wasmAsset || !nodeEngineExists) {
+          conflictItems.push('stockfish-runtime-asset-warning');
+        }
+        if (bootstrapStatus.missingCriticalAssets.length > 0) {
+          conflictItems.push(
+            `missing-assets:${bootstrapStatus.missingCriticalAssets.join(',')}`
+          );
+        }
+
+        // 4. Installed packages vs npm latest registry check (strict allowlist only)
+        let declaredDeps: Record<string, string> = {};
+        try {
+          const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8');
+          const pkgJson = JSON.parse(pkgRaw) as {
+            dependencies?: Record<string, string>;
+            devDependencies?: Record<string, string>;
+          };
+          declaredDeps = {
+            ...(pkgJson.dependencies ?? {}),
+            ...(pkgJson.devDependencies ?? {}),
+          };
+        } catch {
+          declaredDeps = {};
+        }
+
+        let stockfishStatus = await checkStockfishOfficialVersion();
+        let stockfishUpdated = false;
+        let stockfishUpdateError: string | null = null;
+
+        if (wantAutoUpdateStockfish && adminAuthorized && stockfishStatus.updateAvailable) {
+          try {
+            const updateResult = await performStockfishAutoUpdate();
+            stockfishStatus = updateResult.status;
+            stockfishUpdated = !updateResult.alreadyLatest;
+            if (stockfishUpdated) {
+              conflictsResolved += 1;
+            }
+          } catch (err) {
+            stockfishUpdateError =
+              err instanceof Error ? err.message : 'Stockfish update failed.';
+          }
+        }
+
+        const libraryResults = await Promise.all(
+          SMART_AUDIT_PACKAGE_ALLOWLIST.map(async (pkgName) => {
+            const rawDeclared = declaredDeps[pkgName] ?? '';
+            const currentClean =
+              pkgName === 'stockfish'
+                ? stockfishStatus.installedVersion
+                : rawDeclared.replace(/^[^0-9]*/, '') || 'unknown';
+            let latestVersion: string | null = null;
+            let registryError: string | null = null;
+            try {
+              const npmRes = await fetch(
+                `https://registry.npmjs.org/${encodeURIComponent(pkgName).replace('%40', '@')}/latest`,
+                {
+                  headers: {
+                    Accept: 'application/json',
+                    'User-Agent': 'ChessVision-UCI-Audit/1.0',
+                  },
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(3500),
+                }
+              );
+              if (npmRes.ok) {
+                const meta = (await npmRes.json()) as { version?: unknown };
+                if (typeof meta.version === 'string' && meta.version.trim()) {
+                  latestVersion = meta.version.trim();
+                }
+              } else {
+                registryError = `HTTP ${npmRes.status}`;
+              }
+            } catch (err) {
+              registryError = err instanceof Error ? err.message : 'lookup_failed';
+            }
+
+            const outdated =
+              Boolean(latestVersion) &&
+              currentClean !== 'unknown' &&
+              isSemverOlder(currentClean, latestVersion as string);
+
+            return {
+              name: pkgName,
+              currentVersion: currentClean,
+              latestVersion,
+              outdated,
+              registryError,
+            };
+          })
+        );
+
+        const outdatedCount = libraryResults.filter((item) => item.outdated).length;
+
+        res.json({
+          ok: true,
+          serverTime: Date.now(),
+          serverVersion: SERVER_APP_VERSION,
+          serverId: getExpectedServerId(),
+          cloud: {
+            provider: cloudRuntime.provider,
+            region: cloudRuntime.region,
+            healthy: true,
+          },
+          session: {
+            ed25519Valid: Boolean(bearerVerified?.valid || hasValidServerApiKey(req)),
+            scope: bearerVerified?.payload?.scope ?? (hasValidServerApiKey(req) ? 'server:api-key' : null),
+            expiresAt:
+              typeof bearerVerified?.payload?.exp === 'number'
+                ? bearerVerified.payload.exp * 1000
+                : null,
+            adminAuthorized,
+            firebase: firebaseSession,
+          },
+          conflicts: {
+            routesTotal: routeValues.length,
+            routesUnique,
+            stockfishAssetsHealthy: Boolean(wasmAsset && nodeEngineExists),
+            missingCriticalAssets: bootstrapStatus.missingCriticalAssets,
+            repairedPaths: bootstrapStatus.createdItems,
+            conflictsResolved,
+            warnings: conflictItems,
+          },
+          stockfish: {
+            installedVersion: stockfishStatus.installedVersion,
+            installedSource: stockfishStatus.installedSource,
+            latestWasmVersion: stockfishStatus.latestWasmVersion,
+            officialReleaseTag: stockfishStatus.officialReleaseTag,
+            updateAvailable: stockfishStatus.updateAvailable,
+            updatedNow: stockfishUpdated,
+            updateError: stockfishUpdateError,
+          },
+          libraries: {
+            checkedCount: libraryResults.length,
+            outdatedCount,
+            items: libraryResults,
+          },
+        });
+      } catch (err) {
+        console.error(`[${SERVER_ROUTES.systemSmartAudit}]`, sanitizeErrorForLog(err));
+        res.status(500).json({ error: 'تعذر تنفيذ الفحص الذكي الشامل على الخادم.' });
       }
     }
   );

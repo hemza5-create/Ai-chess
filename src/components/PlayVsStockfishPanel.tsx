@@ -436,6 +436,19 @@ export const PlayVsStockfishPanel: React.FC = () => {
     [evalResult, fen, language, movesSan]
   );
   const fullscreenLabel = isFullscreenBoard ? t.widenFrameRestoreBtn : t.widenFrameBtn;
+  const selfPlayerLabel =
+    language === 'ar'
+      ? 'أنت'
+      : language === 'fr'
+      ? 'Vous'
+      : language === 'ru'
+      ? 'Вы'
+      : language === 'zh'
+      ? '您'
+      : 'You';
+  const stockfishOpponentLabel = `Stockfish · ${t.playAiLevels[aiTier]}`;
+  const resolvedWhiteName = playerColor === 'w' ? selfPlayerLabel : stockfishOpponentLabel;
+  const resolvedBlackName = playerColor === 'b' ? selfPlayerLabel : stockfishOpponentLabel;
 
   return (
     <div className="space-y-3.5 sm:space-y-5">
@@ -582,6 +595,8 @@ export const PlayVsStockfishPanel: React.FC = () => {
             showHintArrow={false}
             evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
             winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
+            whitePlayerName={resolvedWhiteName}
+            blackPlayerName={resolvedBlackName}
             showEvalBar={true}
             disabled={isAiThinking || Boolean(gameOverKey) || currentTurn !== playerColor}
             onMoveAttempt={handleMoveAttempt}
@@ -811,6 +826,8 @@ export const PlayVsStockfishPanel: React.FC = () => {
                 showHintArrow={false}
                 evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
                 winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
+                whitePlayerName={resolvedWhiteName}
+                blackPlayerName={resolvedBlackName}
                 showEvalBar={true}
                 disabled={isAiThinking || Boolean(gameOverKey) || currentTurn !== playerColor}
                 onMoveAttempt={handleMoveAttempt}

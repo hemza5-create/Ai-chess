@@ -19,8 +19,7 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -89,23 +88,10 @@ export async function refreshFirebaseAuthToken(): Promise<boolean> {
 
 function createResilientFirestore(): Firestore {
   try {
-    const canUseIndexedDb =
-      typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined';
-    if (canUseIndexedDb) {
-      return initializeFirestore(
-        app,
-        {
-          localCache: persistentLocalCache({
-            tabManager: persistentMultipleTabManager(),
-          }),
-          experimentalAutoDetectLongPolling: true,
-        },
-        firebaseConfig.firestoreDatabaseId
-      );
-    }
     return initializeFirestore(
       app,
       {
+        localCache: memoryLocalCache(),
         experimentalAutoDetectLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId
@@ -202,10 +188,14 @@ export async function testFirestoreConnection(): Promise<boolean> {
 }
 
 export async function refreshFirestoreConnection(): Promise<boolean> {
+  const alreadyReachable = await testFirestoreConnection();
+  if (alreadyReachable) {
+    return true;
+  }
   try {
     await enableNetwork(db).catch(() => undefined);
   } catch {
-    // ignore enableNetwork errors when already online
+    // ignore enableNetwork errors when recovering connectivity
   }
   return testFirestoreConnection();
 }

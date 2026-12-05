@@ -1145,6 +1145,24 @@ export const ChessOpeningsPanel: React.FC = () => {
             bestMoveArrow={boardArrow}
             evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
             winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
+            whitePlayerName={
+              practiceMode === 'continueGame'
+                ? playerSide === 'w'
+                  ? language === 'ar'
+                    ? 'أنت'
+                    : 'You'
+                  : `Stockfish (${coachElo})`
+                : t.whiteName
+            }
+            blackPlayerName={
+              practiceMode === 'continueGame'
+                ? playerSide === 'b'
+                  ? language === 'ar'
+                    ? 'أنت'
+                    : 'You'
+                  : `Stockfish (${coachElo})`
+                : t.blackName
+            }
             showEvalBar={true}
             disabled={
               practiceMode === 'continueGame' &&
@@ -1877,6 +1895,24 @@ export const ChessOpeningsPanel: React.FC = () => {
                 bestMoveArrow={boardArrow}
                 evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
                 winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
+                whitePlayerName={
+                  practiceMode === 'continueGame'
+                    ? playerSide === 'w'
+                      ? language === 'ar'
+                        ? 'أنت'
+                        : 'You'
+                      : `Stockfish (${coachElo})`
+                    : t.whiteName
+                }
+                blackPlayerName={
+                  practiceMode === 'continueGame'
+                    ? playerSide === 'b'
+                      ? language === 'ar'
+                        ? 'أنت'
+                        : 'You'
+                      : `Stockfish (${coachElo})`
+                    : t.blackName
+                }
                 showEvalBar={true}
                 disabled={
                   practiceMode === 'continueGame' &&

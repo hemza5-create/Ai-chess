@@ -18,6 +18,7 @@ import {
 import { ChessPieceSvg, type PieceCode } from './ChessPieces.tsx';
 import { DualChessClock, useSystemDualChessClock } from './DualChessClock.tsx';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
+import { resolveBoardWinPercentages } from '../engine/localStockfishEngine.ts';
 import type { BoardOrientation, StockfishAnalysisResult } from '../types/chess.ts';
 
 interface DigitalBoardProps {
@@ -214,7 +215,11 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
     }
   };
 
-  const whiteBarPct = analysis ? analysis.winProbabilityWhite : 50;
+  const winPercentages = useMemo(
+    () => resolveBoardWinPercentages(fen, analysis?.winProbabilityWhite ?? 50),
+    [analysis?.winProbabilityWhite, fen]
+  );
+  const whiteBarPct = winPercentages.whitePct;
   const bestArrow = useMemo(() => {
     if (!showBestArrow || !analysis?.bestMove || analysis.bestMove.length < 4) return null;
     const from = squareCenterPercent(analysis.bestMove.slice(0, 2), orientation);
@@ -293,8 +298,57 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
     : 'flex flex-col border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl overflow-hidden shadow-lg';
 
   const boardSizeWrapperClasses = isFullscreenBoard
-    ? 'w-[min(calc(100cqw_-_2.25rem),calc(100cqh_-_0.25rem))] sm:w-[min(calc(100cqw_-_3.375rem),calc(100cqh_-_0.25rem))] shrink-0 select-none'
+    ? 'w-[min(calc(100cqw_-_2.25rem),calc(100cqh_-_5.5rem))] sm:w-[min(calc(100cqw_-_3.375rem),calc(100cqh_-_5.5rem))] shrink-0 select-none'
     : 'flex-1 w-full max-w-[min(95vw,84dvh)] lg:max-w-[min(100%,84dvh)] select-none';
+
+  const topPlayerSide: 'w' | 'b' = orientation === 'white' ? 'b' : 'w';
+  const bottomPlayerSide: 'w' | 'b' = orientation === 'white' ? 'w' : 'b';
+
+  const renderAnalyzerPlayerStrip = (side: 'w' | 'b') => {
+    const label = side === 'w' ? t.whiteName : t.blackName;
+    const pct = side === 'w' ? winPercentages.whitePct : winPercentages.blackPct;
+    const pctLabel = side === 'w' ? winPercentages.whiteLabel : winPercentages.blackLabel;
+    const isActive = turn === side;
+    return (
+      <div
+        className={`w-full flex items-center justify-between gap-2 px-3 ${
+          isFullscreenBoard ? 'h-8' : 'py-1.5'
+        } rounded-lg border transition-colors ${
+          isActive
+            ? 'border-cyan-400/55 bg-slate-900/85'
+            : 'border-slate-700/65 bg-[#0A101B]/75'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={`w-3 h-3 rounded-sm border shrink-0 ${
+              side === 'w' ? 'bg-slate-100 border-slate-300' : 'bg-slate-900 border-slate-400'
+            }`}
+          />
+          <span className="text-xs sm:text-sm font-bold text-white truncate">{label}</span>
+          <span
+            dir="ltr"
+            title="Stockfish Win %"
+            className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] sm:text-xs font-mono font-bold tabular-nums border shrink-0 ${
+              pct >= 55
+                ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/55'
+                : pct <= 45
+                ? 'bg-rose-500/15 text-rose-200 border-rose-400/45'
+                : 'bg-slate-800/90 text-cyan-200 border-slate-600/70'
+            }`}
+          >
+            {pctLabel}
+          </span>
+        </div>
+        {isActive && (
+          <span
+            className="w-2 h-2 rounded-full bg-cyan-400 shrink-0 shadow-[0_0_8px_rgba(34,211,238,0.85)]"
+            aria-label={`${t.turnPrefix} ${label}`}
+          />
+        )}
+      </div>
+    );
+  };
 
   return (
     <section
@@ -519,12 +573,15 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
       <div
         className={
           isFullscreenBoard
-            ? 'flex-1 min-h-0 w-full p-1 sm:p-2 flex items-center justify-center overflow-hidden [container-type:size]'
-            : 'p-2 sm:p-4 flex items-stretch justify-center gap-2 sm:gap-3.5'
+            ? 'flex-1 min-h-0 w-full p-1 sm:p-2 flex flex-col items-center justify-center gap-1.5 overflow-hidden [container-type:size]'
+            : 'p-2 sm:p-4 flex flex-col items-center justify-center gap-2.5'
         }
-        dir="ltr"
       >
+        <div className={isFullscreenBoard ? 'max-w-full w-full max-w-[min(95cqw,92dvh)]' : 'w-full'}>
+          {renderAnalyzerPlayerStrip(topPlayerSide)}
+        </div>
         <div
+          dir="ltr"
           className={
             isFullscreenBoard
               ? 'max-w-full max-h-full flex items-stretch justify-center gap-2 sm:gap-3.5'
@@ -739,6 +796,9 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
             <div aria-hidden="true" />
           </div>
         </div>
+        </div>
+        <div className={isFullscreenBoard ? 'max-w-full w-full max-w-[min(95cqw,92dvh)]' : 'w-full'}>
+          {renderAnalyzerPlayerStrip(bottomPlayerSide)}
         </div>
       </div>
 

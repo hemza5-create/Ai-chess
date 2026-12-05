@@ -9,7 +9,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "mobile:configure:android": "node scripts/configure-android.mjs",
+    "mobile:configure:ios": "node scripts/configure-ios.mjs",
+    "mobile:configure:all": "node scripts/configure-android.mjs && node scripts/configure-ios.mjs",
+    "mobile:verify:signing": "node scripts/verify-mobile-signing.mjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

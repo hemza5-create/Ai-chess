@@ -417,6 +417,8 @@ export const InteractiveCoachTab: React.FC = () => {
             bestMoveArrow={bestMoveArrow}
             evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
             winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
+            whitePlayerName={t.whiteName}
+            blackPlayerName={t.blackName}
             showEvalBar={true}
             disabled={outcome === 'correct' || outcome === 'coachSolved'}
             onMoveAttempt={(f, to, promo) => {
@@ -670,6 +672,8 @@ export const InteractiveCoachTab: React.FC = () => {
                 bestMoveArrow={bestMoveArrow}
                 evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
                 winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
+                whitePlayerName={t.whiteName}
+                blackPlayerName={t.blackName}
                 showEvalBar={true}
                 disabled={outcome === 'correct' || outcome === 'coachSolved'}
                 onMoveAttempt={(f, to, promo) => {
