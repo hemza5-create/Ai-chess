@@ -634,6 +634,105 @@ if (fs.existsSync(pkgPath) && targetGradlePath) {
   }
 }
 
+// 4a-1. Configure Google Services plugin in project-level build.gradle / build.gradle.kts
+const rootGradleGroovyPath = path.join(rootDir, 'android', 'build.gradle');
+const rootGradleKtsPath = path.join(rootDir, 'android', 'build.gradle.kts');
+const targetRootGradlePath = fs.existsSync(rootGradleGroovyPath)
+  ? rootGradleGroovyPath
+  : fs.existsSync(rootGradleKtsPath)
+  ? rootGradleKtsPath
+  : null;
+
+if (targetRootGradlePath) {
+  let rootGradleSrc = fs.readFileSync(targetRootGradlePath, 'utf8');
+  const isRootKts = targetRootGradlePath.endsWith('.kts');
+  const googleServicesVersion = '4.4.2';
+
+  if (
+    !rootGradleSrc.includes('com.google.gms:google-services') &&
+    !rootGradleSrc.includes('com.google.gms.google-services')
+  ) {
+    if (/(buildscript\s*\{[\s\S]*?dependencies\s*\{)/.test(rootGradleSrc)) {
+      const classpathLine = isRootKts
+        ? `classpath("com.google.gms:google-services:${googleServicesVersion}")`
+        : `classpath 'com.google.gms:google-services:${googleServicesVersion}'`;
+      rootGradleSrc = rootGradleSrc.replace(
+        /(buildscript\s*\{[\s\S]*?dependencies\s*\{)/,
+        `$1\n        ${classpathLine}`
+      );
+    } else if (/plugins\s*\{/.test(rootGradleSrc)) {
+      const pluginLine = isRootKts
+        ? `id("com.google.gms.google-services") version "${googleServicesVersion}" apply false`
+        : `id 'com.google.gms.google-services' version '${googleServicesVersion}' apply false`;
+      rootGradleSrc = rootGradleSrc.replace(
+        /(plugins\s*\{)/,
+        `$1\n    ${pluginLine}`
+      );
+    } else {
+      const buildscriptBlock = isRootKts
+        ? `buildscript {\n    repositories {\n        google()\n        mavenCentral()\n    }\n    dependencies {\n        classpath("com.google.gms:google-services:${googleServicesVersion}")\n    }\n}\n\n`
+        : `buildscript {\n    repositories {\n        google()\n        mavenCentral()\n    }\n    dependencies {\n        classpath 'com.google.gms:google-services:${googleServicesVersion}'\n    }\n}\n\n`;
+      rootGradleSrc = buildscriptBlock + rootGradleSrc;
+    }
+
+    fs.writeFileSync(targetRootGradlePath, rootGradleSrc, 'utf8');
+    console.log(
+      `[configure-android] Added Google Services Gradle plugin (${googleServicesVersion}) to project-level ${path.basename(targetRootGradlePath)}`
+    );
+  }
+}
+
+// 4a-2. Apply Google Services plugin & Firebase BoM libraries in app-level build.gradle / build.gradle.kts
+if (targetGradlePath) {
+  let appGradleSrc = fs.readFileSync(targetGradlePath, 'utf8');
+  const isAppKts = targetGradlePath.endsWith('.kts');
+  const firebaseBomVersion = '33.10.0';
+  let appGradleModified = false;
+
+  if (!appGradleSrc.includes('com.google.firebase:firebase-bom')) {
+    const firebaseDepsBlock = isAppKts
+      ? [
+          `    // Firebase BoM & SDKs`,
+          `    implementation(platform("com.google.firebase:firebase-bom:${firebaseBomVersion}"))`,
+          `    implementation("com.google.firebase:firebase-analytics")`,
+          `    implementation("com.google.firebase:firebase-auth")`,
+          `    implementation("com.google.firebase:firebase-firestore")`,
+        ].join('\n')
+      : [
+          `    // Firebase BoM & SDKs`,
+          `    implementation platform('com.google.firebase:firebase-bom:${firebaseBomVersion}')`,
+          `    implementation 'com.google.firebase:firebase-analytics'`,
+          `    implementation 'com.google.firebase:firebase-auth'`,
+          `    implementation 'com.google.firebase:firebase-firestore'`,
+        ].join('\n');
+
+    if (/\bdependencies\s*\{/.test(appGradleSrc)) {
+      appGradleSrc = appGradleSrc.replace(
+        /(\bdependencies\s*\{)/,
+        `$1\n${firebaseDepsBlock}`
+      );
+    } else {
+      appGradleSrc += `\n\ndependencies {\n${firebaseDepsBlock}\n}\n`;
+    }
+    appGradleModified = true;
+  }
+
+  if (!appGradleSrc.includes('com.google.gms.google-services')) {
+    const applyGoogleServicesBlock = isAppKts
+      ? `\nif (file("google-services.json").exists()) {\n    apply(plugin = "com.google.gms.google-services")\n}\n`
+      : `\nif (file('google-services.json').exists() && file('google-services.json').text.trim()) {\n    apply plugin: 'com.google.gms.google-services'\n}\n`;
+    appGradleSrc += applyGoogleServicesBlock;
+    appGradleModified = true;
+  }
+
+  if (appGradleModified) {
+    fs.writeFileSync(targetGradlePath, appGradleSrc, 'utf8');
+    console.log(
+      `[configure-android] Applied Google Services plugin & Firebase BoM (${firebaseBomVersion}) libraries in app-level ${path.basename(targetGradlePath)}`
+    );
+  }
+}
+
 // 4b. Prune unused debug screenshots from bundled Capacitor assets to keep APK fast & lean
 const bundledAistudioDir = path.join(androidMainDir, 'assets', 'public', 'assets', 'aistudio');
 if (fs.existsSync(bundledAistudioDir)) {

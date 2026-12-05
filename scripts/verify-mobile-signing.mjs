@@ -57,6 +57,13 @@ if (fs.existsSync(androidScript)) {
     'Android script enforces TLS via network_security_config.xml',
     'scripts/configure-android.mjs is missing network_security_config enforcement'
   );
+  check(
+    src.includes('com.google.gms:google-services') &&
+      src.includes('com.google.gms.google-services') &&
+      src.includes('com.google.firebase:firebase-bom'),
+    'Android Gradle script configures Google Services plugin & Firebase BoM libraries',
+    'scripts/configure-android.mjs is missing Google Services plugin or Firebase BoM setup'
+  );
 } else {
   errors.push('scripts/configure-android.mjs is missing');
 }
