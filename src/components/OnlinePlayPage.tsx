@@ -1827,6 +1827,12 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     const reconcileFromServer = async () => {
       if (cancelled) return;
       try {
+        
+        const batch = writeBatch(db);
+batch.update(doc(db, 'matches', matchId), { status: 'finished', result, endReason, updatedAt: serverTimestamp() });
+if (roomId) batch.update(doc(db, 'rooms', roomId), { status: 'closed' });
+await batch.commit();
+        
         const latest = await fetchCloudMatchSnapshot(activeCloudMatchId);
         if (cancelled) return;
         if (!latest) {
