@@ -2,13 +2,15 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // -------------------------------------------------------------------------
     // Global Safety Net (Default Deny)
+    // -------------------------------------------------------------------------
     match /{document=**} {
       allow read, write: if false;
     }
 
     // -------------------------------------------------------------------------
-    // Helpers
+    // Global Helpers
     // -------------------------------------------------------------------------
     function incoming() {
       return request.resource.data;
@@ -22,27 +24,12 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Guest = Firebase Anonymous Auth (has a real uid, no account)
-    function isGuest() {
-      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'anonymous';
-    }
-
-    // Any player: guest OR registered (login is optional)
-    function isPlayer() {
-      return isSignedIn();
-    }
-
     function isVerifiedUser() {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    // Real account with verified email (required for ranked / Elo)
-    function isRegistered() {
-      return isVerifiedUser() && !isGuest();
-    }
-
     function isAdmin() {
-      return isVerifiedUser() && !isGuest() && (
+      return isVerifiedUser() && (
         request.auth.token.email == 'hemzaharigui5@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
@@ -57,15 +44,27 @@ service cloud.firestore {
     }
 
     function isValidPlatform(val) {
-      return val is string && val in ['web', 'android', 'ios', 'desktop', 'pwa'];
+      return val is string && val.size() >= 3 && val.size() <= 10 && val in ['web', 'android', 'ios', 'desktop', 'pwa'];
     }
 
     function isValidPlatformFilter(val) {
-      return val is string && val in ['all', 'web', 'android', 'ios', 'desktop', 'pwa'];
+      return val is string && val.size() >= 3 && val.size() <= 10 && val in ['all', 'web', 'android', 'ios', 'desktop', 'pwa'];
+    }
+
+    function isValidCountryCode(val) {
+      return val is string && val.size() >= 2 && val.size() <= 8 && val.matches('^[A-Z]{2,8}$');
+    }
+
+    function isValidDisplayName(val) {
+      return val is string && val.size() >= 1 && val.size() <= 32;
+    }
+
+    function isValidRoomTitle(val) {
+      return val is string && val.size() >= 1 && val.size() <= 40;
     }
 
     function isValidTimeControl(val) {
-      return val is string && val in ['3+2', '5+0', '10+0', '15+10'];
+      return val is string && val.size() >= 3 && val.size() <= 6 && val in ['3+2', '5+0', '10+0', '15+10'];
     }
 
     function initialTimeMsForControl(tc) {
@@ -75,45 +74,19 @@ service cloud.firestore {
         : 900000;
     }
 
-    function maxIncrementMsForControl(tc) {
-      return tc == '3+2' ? 2000
-        : tc == '5+0' ? 0
-        : tc == '10+0' ? 0
-        : 10000;
-    }
-
-    // Guests have no ranking document -> default 1200
-    function expectedPlayerElo(uid) {
-      return exists(/databases/$(database)/documents/rankings/$(uid))
-        ? get(/databases/$(database)/documents/rankings/$(uid)).data.elo
-        : 1200;
-    }
-
-    function hasRanking(uid) {
-      return exists(/databases/$(database)/documents/rankings/$(uid));
-    }
-
-    function isValidDisplayName(val) {
-      return val is string && val.size() >= 1 && val.size() <= 24;
-    }
-
-    function isValidCountryCode(val) {
-      return val is string && val.matches('^[A-Z]{2,8}$');
+    function isValidRoomCode(val) {
+      return val is string && val.size() == 6 && val.matches('^[A-Z0-9]{6}$');
     }
 
     function isValidSquareOrEmpty(val) {
-      return val is string && (val == '' || (val.size() == 2 && val.matches('^[a-h][1-8]$')));
+      return val is string && val.size() <= 4 && (val == '' || (val.size() == 2 && val.matches('^[a-h][1-8]$')));
     }
 
     function isValidEndReason(val) {
-      return val is string && val in [
+      return val is string && val.size() <= 32 && val in [
         '', 'checkmate', 'stalemate', 'threefold', 'insufficient',
         'draw_agreement', 'fivefold_or_fifty', 'resignation', 'timeout', 'abandoned'
       ];
-    }
-
-    function isDecisiveReason(val) {
-      return val in ['checkmate', 'resignation', 'timeout', 'abandoned'];
     }
 
     function isDrawReason(val) {
@@ -131,169 +104,383 @@ service cloud.firestore {
       return fen == 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
     }
 
+    function isValidMovesSan(listVal) {
+      return listVal is list
+        && listVal.size() <= 300
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 16));
+    }
+
+    function expectedElo(uid) {
+      return exists(/databases/$(database)/documents/rankings/$(uid))
+        ? get(/databases/$(database)/documents/rankings/$(uid)).data.elo
+        : 1200;
+    }
+
     // -------------------------------------------------------------------------
-    // Admin directory (server / console managed only)
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserSession(data) {
+      return data.keys().hasAll(['uid', 'sessionId', 'active', 'platform', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'sessionId', 'active', 'platform', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isValidId(data.sessionId)
+        && data.sessionId.size() >= 8
+        && data.active is bool
+        && isValidPlatform(data.platform)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRanking(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'country', 'platform',
+          'elo', 'bestElo', 'wins', 'losses', 'draws', 'gamesPlayed', 'streak',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'country', 'platform',
+          'elo', 'bestElo', 'wins', 'losses', 'draws', 'gamesPlayed', 'streak',
+          'lastMatchId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidDisplayName(data.displayName)
+        && isValidCountryCode(data.country)
+        && isValidPlatform(data.platform)
+        && data.elo is int && data.elo >= 400 && data.elo <= 3500
+        && data.bestElo is int && data.bestElo >= 400 && data.bestElo <= 3500 && data.bestElo >= data.elo
+        && data.wins is int && data.wins >= 0
+        && data.losses is int && data.losses >= 0
+        && data.draws is int && data.draws >= 0
+        && data.gamesPlayed is int && data.gamesPlayed == data.wins + data.losses + data.draws
+        && data.streak is int
+        && (!('lastMatchId' in data.keys()) || isValidId(data.lastMatchId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppliedMatchMarker(data) {
+      return data.keys().hasAll(['matchId', 'appliedAt'])
+        && data.keys().hasOnly(['matchId', 'appliedAt'])
+        && isValidId(data.matchId)
+        && data.appliedAt is timestamp;
+    }
+
+    function isValidQueueTicket(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'country', 'platform', 'elo',
+          'timeControlId', 'targetPlatform', 'targetCountry',
+          'status', 'matchedMatchId', 'matchedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'country', 'platform', 'elo',
+          'timeControlId', 'targetPlatform', 'targetCountry',
+          'status', 'matchedMatchId', 'matchedByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidDisplayName(data.displayName)
+        && isValidCountryCode(data.country)
+        && isValidPlatform(data.platform)
+        && data.elo is int && data.elo >= 400 && data.elo <= 3500
+        && isValidTimeControl(data.timeControlId)
+        && isValidPlatformFilter(data.targetPlatform)
+        && isValidCountryCode(data.targetCountry)
+        && data.status is string && data.status.size() <= 16 && data.status in ['searching', 'matched']
+        && data.matchedMatchId is string && data.matchedMatchId.size() <= 128
+        && data.matchedByUid is string && data.matchedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCloudMatch(data) {
+      return data.keys().hasAll([
+          'matchId', 'code', 'title', 'timeControlId', 'isPrivate', 'status', 'createdByUid',
+          'whiteUid', 'whiteName', 'whiteCountry', 'whitePlatform', 'whiteElo',
+          'blackUid', 'blackName', 'blackCountry', 'blackPlatform', 'blackElo',
+          'fen', 'turn', 'whiteTimeMs', 'blackTimeMs',
+          'lastMoveFrom', 'lastMoveTo', 'lastMoveSan', 'moveCount', 'movesSan',
+          'winner', 'endReason', 'drawOfferBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'matchId', 'code', 'title', 'timeControlId', 'isPrivate', 'status', 'createdByUid',
+          'whiteUid', 'whiteName', 'whiteCountry', 'whitePlatform', 'whiteElo',
+          'blackUid', 'blackName', 'blackCountry', 'blackPlatform', 'blackElo',
+          'fen', 'turn', 'whiteTimeMs', 'blackTimeMs',
+          'lastMoveFrom', 'lastMoveTo', 'lastMoveSan', 'moveCount', 'movesSan',
+          'winner', 'endReason', 'drawOfferBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.matchId)
+        && isValidRoomCode(data.code)
+        && isValidRoomTitle(data.title)
+        && isValidTimeControl(data.timeControlId)
+        && data.isPrivate is bool
+        && data.status is string && data.status.size() <= 16 && data.status in ['waiting', 'playing', 'finished']
+        && isValidId(data.createdByUid)
+        && data.whiteUid is string && data.whiteUid.size() <= 128
+        && data.whiteName is string && data.whiteName.size() <= 32
+        && data.whiteCountry is string && data.whiteCountry.size() <= 8
+        && isValidPlatform(data.whitePlatform)
+        && data.whiteElo is int && data.whiteElo >= 0 && data.whiteElo <= 3500
+        && data.blackUid is string && data.blackUid.size() <= 128
+        && data.blackName is string && data.blackName.size() <= 32
+        && data.blackCountry is string && data.blackCountry.size() <= 8
+        && isValidPlatform(data.blackPlatform)
+        && data.blackElo is int && data.blackElo >= 0 && data.blackElo <= 3500
+        && isValidFenFormat(data.fen)
+        && data.turn is string && data.turn.size() == 1 && data.turn in ['w', 'b']
+        && data.whiteTimeMs is int && data.whiteTimeMs >= 0 && data.whiteTimeMs <= 3600000
+        && data.blackTimeMs is int && data.blackTimeMs >= 0 && data.blackTimeMs <= 3600000
+        && isValidSquareOrEmpty(data.lastMoveFrom)
+        && isValidSquareOrEmpty(data.lastMoveTo)
+        && data.lastMoveSan is string && data.lastMoveSan.size() <= 16
+        && data.moveCount is int && data.moveCount >= 0 && data.moveCount <= 1000
+        && isValidMovesSan(data.movesSan)
+        && data.winner is string && data.winner.size() <= 8 && data.winner in ['', 'w', 'b', 'draw']
+        && isValidEndReason(data.endReason)
+        && data.drawOfferBy is string && data.drawOfferBy.size() <= 2 && data.drawOfferBy in ['', 'w', 'b']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomCodeIndex(data) {
+      return data.keys().hasAll(['code', 'matchId', 'createdByUid', 'createdAt'])
+        && data.keys().hasOnly(['code', 'matchId', 'createdByUid', 'createdAt'])
+        && isValidRoomCode(data.code)
+        && isValidId(data.matchId)
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['uid', 'name', 'country', 'text', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'name', 'country', 'text', 'createdAt'])
+        && isValidId(data.uid)
+        && isValidDisplayName(data.name)
+        && isValidCountryCode(data.country)
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 180
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Admins & Connection Check
     // -------------------------------------------------------------------------
     match /admins/{uid} {
       allow get: if isVerifiedUser() && isValidId(uid) && uid == request.auth.uid;
       allow list, write: if false;
     }
 
-    // Health-check endpoint used by startup testConnection()
     match /test/connection {
       allow get: if true;
+      allow list, write: if false;
     }
 
     // -------------------------------------------------------------------------
-    // users/{uid}  -- public profile (guests and registered)
+    // userSessions/{uid} -- Single Active Session Enforcement (40s lease)
     // -------------------------------------------------------------------------
-    match /users/{uid} {
-      allow get: if isPlayer() && isValidId(uid);
-      allow list: if isAdmin();
+    match /userSessions/{uid} {
+      allow get: if isActorId(uid);
+      allow list: if false;
 
       allow create: if isActorId(uid)
-        && incoming().keys().hasOnly(['displayName', 'country', 'platform', 'isGuest', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasAll(['displayName', 'platform', 'isGuest', 'createdAt', 'updatedAt'])
-        && isValidDisplayName(incoming().displayName)
-        && isValidPlatform(incoming().platform)
-        && incoming().isGuest == isGuest()
+        && isValidUserSession(incoming())
+        && incoming().uid == uid
+        && incoming().active == true
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && (!('country' in incoming().keys()) || isValidCountryCode(incoming().country));
+        && incoming().updatedAt == request.time;
 
       allow update: if isActorId(uid)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'country', 'platform', 'isGuest', 'updatedAt'])
-        && isValidDisplayName(incoming().displayName)
-        && isValidPlatform(incoming().platform)
-        && incoming().isGuest == isGuest()          // becomes false after linkWithCredential
+        && isValidUserSession(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['sessionId', 'active', 'platform', 'updatedAt'])
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (!('country' in incoming().keys()) || isValidCountryCode(incoming().country));
-
-      allow delete: if isActorId(uid) || isAdmin();
-    }
-
-    // -------------------------------------------------------------------------
-    // rankings/{uid}  -- Elo. Registered users only. Guests are unranked.
-    // Elo changes after games must come from the server (Admin SDK / Cloud Function).
-    // -------------------------------------------------------------------------
-    match /rankings/{uid} {
-      allow get, list: if isPlayer();
-
-      allow create: if isRegistered()
-        && isActorId(uid)
-        && incoming().keys().hasOnly(['elo', 'wins', 'losses', 'draws', 'country', 'updatedAt'])
-        && incoming().keys().hasAll(['elo', 'wins', 'losses', 'draws', 'updatedAt'])
-        && incoming().elo == 1200
-        && incoming().wins == 0
-        && incoming().losses == 0
-        && incoming().draws == 0
-        && incoming().updatedAt == request.time
-        && (!('country' in incoming().keys()) || isValidCountryCode(incoming().country));
-
-      // Owner may only change the country flag; everything else is server-only
-      allow update: if (isRegistered()
-          && isActorId(uid)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['country', 'updatedAt'])
-          && isValidCountryCode(incoming().country)
-          && incoming().updatedAt == request.time)
-        || isAdmin();
+        && (
+          // Owner session refreshing heartbeat or releasing on sign-out
+          incoming().sessionId == existing().sessionId
+          ||
+          // Re-claiming cleanly released session
+          (existing().active == false && incoming().active == true)
+          ||
+          // Claiming an expired lease after 40s inactivity
+          (existing().active == true
+            && incoming().active == true
+            && request.time >= existing().updatedAt + duration.value(40, 's'))
+        );
 
       allow delete: if isAdmin();
     }
 
     // -------------------------------------------------------------------------
-    // queue/{uid}  -- live matchmaking (guests and registered)
+    // rankings/{uid} & rankings/{uid}/appliedMatches/{matchId}
     // -------------------------------------------------------------------------
-    match /queue/{uid} {
-      allow get, list: if isPlayer();
-
-      allow create, update: if isPlayer()
-        && isActorId(uid)
-        && incoming().keys().hasOnly(['uid', 'displayName', 'elo', 'timeControl', 'platform', 'platformFilter', 'country', 'isGuest', 'createdAt'])
-        && incoming().keys().hasAll(['uid', 'displayName', 'elo', 'timeControl', 'platform', 'platformFilter', 'isGuest', 'createdAt'])
-        && incoming().uid == request.auth.uid
-        && isValidDisplayName(incoming().displayName)
-        && incoming().elo == expectedPlayerElo(request.auth.uid)
-        && isValidTimeControl(incoming().timeControl)
-        && isValidPlatform(incoming().platform)
-        && isValidPlatformFilter(incoming().platformFilter)
-        && incoming().isGuest == isGuest()
-        && incoming().createdAt == request.time
-        && (!('country' in incoming().keys()) || isValidCountryCode(incoming().country));
-
-      // Owner leaves the queue; the opponent who pairs with them may also remove the entry
-      allow delete: if isPlayer() || isAdmin();
-    }
-
-    // -------------------------------------------------------------------------
-    // rooms/{roomId}  -- private rooms (invite code = roomId)
-    // -------------------------------------------------------------------------
-    match /rooms/{roomId} {
-      allow get: if isPlayer() && isValidId(roomId);
-
-      allow list: if isPlayer()
-        && (existing().hostUid == request.auth.uid
-          || existing().guestUid == request.auth.uid
-          || existing().status == 'waiting');
-
-      allow create: if isPlayer()
-        && isValidId(roomId)
-        && incoming().keys().hasOnly(['hostUid', 'hostName', 'guestUid', 'timeControl', 'platform', 'status', 'matchId', 'createdAt'])
-        && incoming().keys().hasAll(['hostUid', 'hostName', 'guestUid', 'timeControl', 'platform', 'status', 'matchId', 'createdAt'])
-        && incoming().hostUid == request.auth.uid
-        && isValidDisplayName(incoming().hostName)
-        && incoming().guestUid == ''
-        && isValidTimeControl(incoming().timeControl)
-        && isValidPlatform(incoming().platform)
-        && incoming().status == 'waiting'
-        && incoming().matchId == ''
-        && incoming().createdAt == request.time;
-
-      allow update: if isPlayer() && (
-        // 1) A second player joins an open room
-        (existing().status == 'waiting'
-          && existing().guestUid == ''
-          && existing().hostUid != request.auth.uid
-          && incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'status'])
-          && incoming().guestUid == request.auth.uid
-          && incoming().status == 'playing')
-        ||
-        // 2) Host links the created match
-        (existing().hostUid == request.auth.uid
-          && existing().status == 'playing'
-          && existing().matchId == ''
-          && incoming().diff(existing()).affectedKeys().hasOnly(['matchId'])
-          && isValidId(incoming().matchId))
-        ||
-        // 3) Close the room (never reopened; closed rooms accept no updates)
-        (existing().status != 'closed'
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
-          && incoming().status == 'closed'
+    match /rankings/{uid} {
+      function isValidMatchSettlementDoc(matchDoc) {
+        let isWhite = matchDoc.whiteUid == uid;
+        let isBlack = matchDoc.blackUid == uid;
+        let won = (matchDoc.winner == 'w' && isWhite) || (matchDoc.winner == 'b' && isBlack);
+        let lost = (matchDoc.winner == 'w' && isBlack) || (matchDoc.winner == 'b' && isWhite);
+        let drew = matchDoc.winner == 'draw';
+        return matchDoc.status == 'finished'
+          && (isWhite || isBlack)
+          && incoming().elo - existing().elo >= -48
+          && incoming().elo - existing().elo <= 48
+          && incoming().bestElo == (incoming().elo > existing().bestElo ? incoming().elo : existing().bestElo)
+          && incoming().gamesPlayed == existing().gamesPlayed + 1
           && (
-            // host cancels a room nobody joined
-            (existing().status == 'waiting' && existing().hostUid == request.auth.uid)
-            // host cleans up if the match was never created
-            || (existing().status == 'playing' && existing().matchId == ''
-                && existing().hostUid == request.auth.uid)
-            // match ended (checkmate / draw / timeout / resignation / abandon):
-            // either side closes the room in the SAME batch that finishes the match
-            || (existing().status == 'playing' && existing().matchId != ''
-                && (existing().hostUid == request.auth.uid || existing().guestUid == request.auth.uid)
-                && getAfter(/databases/$(database)/documents/matches/$(existing().matchId)).data.status == 'finished')
-          ))
+            (won
+              && incoming().wins == existing().wins + 1
+              && incoming().losses == existing().losses
+              && incoming().draws == existing().draws
+              && incoming().streak == (existing().streak >= 0 ? existing().streak + 1 : 1))
+            || (lost
+              && incoming().wins == existing().wins
+              && incoming().losses == existing().losses + 1
+              && incoming().draws == existing().draws
+              && incoming().streak == (existing().streak <= 0 ? existing().streak - 1 : -1))
+            || (drew
+              && incoming().wins == existing().wins
+              && incoming().losses == existing().losses
+              && incoming().draws == existing().draws + 1
+              && incoming().streak == 0)
+          );
+      }
+
+      function isValidMatchSettlement() {
+        let mId = incoming().lastMatchId;
+        let matchPath = /databases/$(database)/documents/matches/$(mId);
+        return incoming().diff(existing()).affectedKeys().hasOnly([
+            'elo', 'bestElo', 'wins', 'losses', 'draws', 'gamesPlayed', 'streak', 'lastMatchId', 'updatedAt'
+          ])
+          && isValidId(mId)
+          && !exists(/databases/$(database)/documents/rankings/$(uid)/appliedMatches/$(mId))
+          && existsAfter(/databases/$(database)/documents/rankings/$(uid)/appliedMatches/$(mId))
+          && exists(matchPath)
+          && isValidMatchSettlementDoc(get(matchPath).data);
+      }
+
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if isSignedIn() && existing().elo >= 400;
+
+      allow create: if isActorId(uid)
+        && isValidRanking(incoming())
+        && incoming().uid == uid
+        && incoming().elo == 1200
+        && incoming().bestElo == 1200
+        && incoming().wins == 0
+        && incoming().losses == 0
+        && incoming().draws == 0
+        && incoming().gamesPlayed == 0
+        && incoming().streak == 0
+        && !('lastMatchId' in incoming().keys())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() && isValidId(uid) && isValidRanking(incoming()) && (
+        isAdmin()
+        || (
+          isActorId(uid)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Profile details update only
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'country', 'platform', 'updatedAt'])
+            ||
+            // Idempotent, match-verified Elo settlement
+            isValidMatchSettlement()
+          )
+        )
       );
 
-      allow delete: if (isPlayer() && existing().hostUid == request.auth.uid) || isAdmin();
+      allow delete: if isAdmin();
+
+      match /appliedMatches/{matchId} {
+        allow get: if isActorId(uid) && isValidId(matchId);
+        allow list: if false;
+
+        allow create: if isActorId(uid)
+          && isValidId(matchId)
+          && isValidAppliedMatchMarker(incoming())
+          && incoming().matchId == matchId
+          && incoming().appliedAt == request.time
+          && exists(/databases/$(database)/documents/rankings/$(uid))
+          && getAfter(/databases/$(database)/documents/rankings/$(uid)).data.lastMatchId == matchId;
+
+        allow update, delete: if false;
+      }
     }
 
     // -------------------------------------------------------------------------
-    // matches/{matchId}  -- live games (guests and registered)
+    // matchmakingQueue/{queueId}
+    // -------------------------------------------------------------------------
+    match /matchmakingQueue/{queueId} {
+      function isValidOpponentClaim() {
+        let matchedMatch = getAfter(/databases/$(database)/documents/matches/$(incoming().matchedMatchId)).data;
+        return existing().uid != request.auth.uid
+          && existing().status == 'searching'
+          && incoming().status == 'matched'
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'matchedMatchId', 'matchedByUid', 'updatedAt'
+          ])
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && isValidId(incoming().matchedMatchId)
+          && incoming().matchedByUid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && matchedMatch.status == 'playing'
+          && matchedMatch.isPrivate == false
+          && matchedMatch.timeControlId == existing().timeControlId
+          && (
+            (matchedMatch.whiteUid == queueId && matchedMatch.blackUid == request.auth.uid) ||
+            (matchedMatch.blackUid == queueId && matchedMatch.whiteUid == request.auth.uid)
+          );
+      }
+
+      allow get: if isSignedIn() && isValidId(queueId);
+      allow list: if isSignedIn() && (existing().uid == request.auth.uid || existing().status == 'searching');
+
+      allow create: if isActorId(queueId)
+        && isValidQueueTicket(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().elo == expectedElo(request.auth.uid)
+        && incoming().status == 'searching'
+        && incoming().matchedMatchId == ''
+        && incoming().matchedByUid == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() && isValidId(queueId) && isValidQueueTicket(incoming()) && (
+        isAdmin()
+        || (
+          isActorId(queueId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (existing().status == 'searching'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']))
+            || (incoming().status == 'searching'
+              && incoming().matchedMatchId == ''
+              && incoming().matchedByUid == ''
+              && incoming().elo == expectedElo(request.auth.uid)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'country', 'platform', 'elo',
+                'timeControlId', 'targetPlatform', 'targetCountry',
+                'status', 'matchedMatchId', 'matchedByUid', 'updatedAt'
+              ]))
+          )
+        )
+        || isValidOpponentClaim()
+      );
+
+      allow delete: if isActorId(queueId) || isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // matches/{matchId} & matches/{matchId}/chat/{messageId}
     // -------------------------------------------------------------------------
     match /matches/{matchId} {
-
-      function isSide() {
-        return isSignedIn()
-          && (existing().whiteUid == request.auth.uid || existing().blackUid == request.auth.uid);
+      function isParticipant() {
+        return isSignedIn() && (existing().whiteUid == request.auth.uid || existing().blackUid == request.auth.uid);
       }
 
       function isMoverSide() {
@@ -301,146 +488,308 @@ service cloud.firestore {
           || (existing().turn == 'b' && existing().blackUid == request.auth.uid);
       }
 
-      // If the match belongs to a room, finishing it MUST close that room in the same batch
-      function roomClosedWithMatch() {
-        return existing().roomId == ''
-          || (getAfter(/databases/$(database)/documents/rooms/$(existing().roomId)).data.status == 'closed'
-              && getAfter(/databases/$(database)/documents/rooms/$(existing().roomId)).data.matchId == matchId);
-      }
-
-      // Mover's clock may only grow by the increment; opponent's clock is untouched
       function clocksValidForMove() {
-        let inc = maxIncrementMsForControl(existing().timeControl);
         return existing().turn == 'w'
-          ? (incoming().whiteTimeMs >= 0
-              && incoming().whiteTimeMs <= existing().whiteTimeMs + inc
+          ? (incoming().whiteTimeMs <= existing().whiteTimeMs + 15000
               && incoming().blackTimeMs == existing().blackTimeMs)
-          : (incoming().blackTimeMs >= 0
-              && incoming().blackTimeMs <= existing().blackTimeMs + inc
+          : (incoming().blackTimeMs <= existing().blackTimeMs + 15000
               && incoming().whiteTimeMs == existing().whiteTimeMs);
       }
 
-      function isValidNormalMove() {
-        return existing().status == 'active'
-          && incoming().status == 'active'
-          && incoming().result == ''
+      function isValidWaitingCreate() {
+        let initMs = initialTimeMsForControl(incoming().timeControlId);
+        let codeDoc = getAfter(/databases/$(database)/documents/roomCodes/$(incoming().code)).data;
+        let singleWhite = incoming().whiteUid == request.auth.uid
+          && incoming().whiteElo == expectedElo(request.auth.uid)
+          && incoming().blackUid == ''
+          && incoming().blackElo == 0;
+        let singleBlack = incoming().blackUid == request.auth.uid
+          && incoming().blackElo == expectedElo(request.auth.uid)
+          && incoming().whiteUid == ''
+          && incoming().whiteElo == 0;
+        return incoming().status == 'waiting'
+          && incoming().createdByUid == request.auth.uid
+          && (singleWhite || singleBlack)
+          && incoming().whiteTimeMs == initMs
+          && incoming().blackTimeMs == initMs
+          && isStandardStartingFen(incoming().fen)
+          && incoming().turn == 'w'
+          && incoming().moveCount == 0
+          && incoming().movesSan.size() == 0
+          && incoming().lastMoveFrom == ''
+          && incoming().lastMoveTo == ''
+          && incoming().lastMoveSan == ''
+          && incoming().winner == ''
           && incoming().endReason == ''
+          && incoming().drawOfferBy == ''
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && codeDoc.matchId == matchId
+          && codeDoc.createdByUid == request.auth.uid;
+      }
+
+      function isValidMatchmakingCreate() {
+        let initMs = initialTimeMsForControl(incoming().timeControlId);
+        let oppUid = incoming().whiteUid == request.auth.uid ? incoming().blackUid : incoming().whiteUid;
+        let oppTicket = getAfter(/databases/$(database)/documents/matchmakingQueue/$(oppUid)).data;
+        return incoming().status == 'playing'
+          && incoming().isPrivate == false
+          && incoming().createdByUid == request.auth.uid
+          && isValidId(incoming().whiteUid)
+          && isValidId(incoming().blackUid)
+          && incoming().whiteUid != incoming().blackUid
+          && (incoming().whiteUid == request.auth.uid || incoming().blackUid == request.auth.uid)
+          && incoming().whiteElo == expectedElo(incoming().whiteUid)
+          && incoming().blackElo == expectedElo(incoming().blackUid)
+          && incoming().whiteTimeMs == initMs
+          && incoming().blackTimeMs == initMs
+          && isStandardStartingFen(incoming().fen)
+          && incoming().turn == 'w'
+          && incoming().moveCount == 0
+          && incoming().movesSan.size() == 0
+          && incoming().lastMoveFrom == ''
+          && incoming().lastMoveTo == ''
+          && incoming().lastMoveSan == ''
+          && incoming().winner == ''
+          && incoming().endReason == ''
+          && incoming().drawOfferBy == ''
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && oppTicket.status == 'matched'
+          && oppTicket.matchedMatchId == matchId
+          && oppTicket.matchedByUid == request.auth.uid;
+      }
+
+      function isValidJoinWaiting() {
+        let joinWhite = existing().whiteUid == ''
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'whiteUid', 'whiteName', 'whiteCountry', 'whitePlatform', 'whiteElo', 'status', 'updatedAt'
+          ])
+          && incoming().whiteUid == request.auth.uid
+          && incoming().whiteElo == expectedElo(request.auth.uid)
+          && existing().blackUid != request.auth.uid;
+        let joinBlack = existing().blackUid == ''
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'blackUid', 'blackName', 'blackCountry', 'blackPlatform', 'blackElo', 'status', 'updatedAt'
+          ])
+          && incoming().blackUid == request.auth.uid
+          && incoming().blackElo == expectedElo(request.auth.uid)
+          && existing().whiteUid != request.auth.uid;
+        return existing().status == 'waiting'
+          && incoming().status == 'playing'
+          && incoming().updatedAt == request.time
+          && (joinWhite || joinBlack);
+      }
+
+      function isValidNormalMove() {
+        return existing().status == 'playing'
+          && incoming().status == 'playing'
           && isMoverSide()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fen', 'turn', 'whiteTimeMs', 'blackTimeMs',
+            'lastMoveFrom', 'lastMoveTo', 'lastMoveSan',
+            'moveCount', 'movesSan', 'drawOfferBy', 'status', 'winner', 'endReason', 'updatedAt'
+          ])
           && incoming().moveCount == existing().moveCount + 1
           && incoming().turn == (existing().turn == 'w' ? 'b' : 'w')
-          && isValidFenFormat(incoming().fen)
           && incoming().fen.split(' ')[1] == incoming().turn
-          && isValidSquareOrEmpty(incoming().lastFrom)
-          && isValidSquareOrEmpty(incoming().lastTo)
-          && clocksValidForMove();
-      }
-
-      // The mover's last move ends the game (checkmate / stalemate / draw rules)
-      function isValidFinishingMove() {
-        return existing().status == 'active'
-          && incoming().status == 'finished'
-          && roomClosedWithMatch()
-          && isMoverSide()
-          && incoming().moveCount == existing().moveCount + 1
-          && isValidFenFormat(incoming().fen)
-          && isValidSquareOrEmpty(incoming().lastFrom)
-          && isValidSquareOrEmpty(incoming().lastTo)
+          && incoming().winner == ''
+          && incoming().endReason == ''
+          && incoming().drawOfferBy == ''
           && clocksValidForMove()
-          && ((incoming().endReason == 'checkmate'
-                && incoming().result == (existing().turn == 'w' ? '1-0' : '0-1'))
-              || (isDrawReason(incoming().endReason) && incoming().result == '1/2-1/2'));
+          && incoming().updatedAt == request.time;
       }
 
-      // Resignation / timeout / abandonment / agreed draw (no board change)
-      function isValidFinishNoMove() {
-        return existing().status == 'active'
+      function isValidFinishingMove() {
+        return existing().status == 'playing'
           && incoming().status == 'finished'
-          && roomClosedWithMatch()
-          && isSide()
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'result', 'endReason', 'updatedAt'])
-          && ((incoming().endReason == 'resignation'
-                && ((incoming().result == '0-1' && existing().whiteUid == request.auth.uid)
-                    || (incoming().result == '1-0' && existing().blackUid == request.auth.uid)))
-              || (incoming().endReason in ['timeout', 'abandoned']
-                && incoming().result in ['1-0', '0-1'])
-              || (incoming().endReason == 'draw_agreement' && incoming().result == '1/2-1/2'));
+          && isMoverSide()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fen', 'turn', 'whiteTimeMs', 'blackTimeMs',
+            'lastMoveFrom', 'lastMoveTo', 'lastMoveSan',
+            'moveCount', 'movesSan', 'drawOfferBy', 'status', 'winner', 'endReason', 'updatedAt'
+          ])
+          && incoming().moveCount == existing().moveCount + 1
+          && incoming().drawOfferBy == ''
+          && clocksValidForMove()
+          && incoming().updatedAt == request.time
+          && (
+            (incoming().endReason == 'checkmate' && incoming().winner == existing().turn)
+            || (isDrawReason(incoming().endReason) && incoming().winner == 'draw')
+          );
       }
 
-      allow get: if isPlayer() && isValidId(matchId);
+      function isValidDrawUpdate() {
+        let actorSide = existing().whiteUid == request.auth.uid ? 'w' : 'b';
+        let oppSide = existing().whiteUid == request.auth.uid ? 'b' : 'w';
+        return existing().status == 'playing'
+          && isParticipant()
+          && incoming().updatedAt == request.time
+          && (
+            // Offer draw
+            (incoming().status == 'playing'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['drawOfferBy', 'updatedAt'])
+              && incoming().drawOfferBy == actorSide)
+            ||
+            // Decline/clear draw offer
+            (incoming().status == 'playing'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['drawOfferBy', 'updatedAt'])
+              && incoming().drawOfferBy == '')
+            ||
+            // Accept opponent draw offer
+            (incoming().status == 'finished'
+              && existing().drawOfferBy == oppSide
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'winner', 'endReason', 'drawOfferBy', 'updatedAt'
+              ])
+              && incoming().winner == 'draw'
+              && incoming().endReason == 'draw_agreement'
+              && incoming().drawOfferBy == '')
+          );
+      }
 
-      allow list: if isAdmin()
-        || (isPlayer()
-            && (existing().whiteUid == request.auth.uid || existing().blackUid == request.auth.uid));
+      function isValidResignOrAbandon() {
+        return existing().status == 'playing'
+          && incoming().status == 'finished'
+          && isParticipant()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'winner', 'endReason', 'drawOfferBy', 'updatedAt'
+          ])
+          && incoming().endReason in ['resignation', 'abandoned']
+          && incoming().drawOfferBy == ''
+          && incoming().updatedAt == request.time
+          && (
+            (incoming().winner == 'b' && existing().whiteUid == request.auth.uid)
+            || (incoming().winner == 'w' && existing().blackUid == request.auth.uid)
+          );
+      }
 
-      allow create: if isPlayer()
+      function isValidTimeoutClaim() {
+        let elapsedPlusGraceMs = (request.time.toMillis() - existing().updatedAt.toMillis()) + 5000;
+        let timedOutWhite = existing().turn == 'w'
+          && incoming().winner == 'b'
+          && incoming().whiteTimeMs == 0
+          && incoming().blackTimeMs == existing().blackTimeMs
+          && elapsedPlusGraceMs >= existing().whiteTimeMs;
+        let timedOutBlack = existing().turn == 'b'
+          && incoming().winner == 'w'
+          && incoming().blackTimeMs == 0
+          && incoming().whiteTimeMs == existing().whiteTimeMs
+          && elapsedPlusGraceMs >= existing().blackTimeMs;
+        return existing().status == 'playing'
+          && incoming().status == 'finished'
+          && isParticipant()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'winner', 'endReason', 'drawOfferBy', 'whiteTimeMs', 'blackTimeMs', 'updatedAt'
+          ])
+          && incoming().endReason == 'timeout'
+          && incoming().drawOfferBy == ''
+          && incoming().updatedAt == request.time
+          && (timedOutWhite || timedOutBlack);
+      }
+
+      allow get: if isSignedIn() && isValidId(matchId) && (
+        !existing().isPrivate
+        || existing().whiteUid == request.auth.uid
+        || existing().blackUid == request.auth.uid
+        || existing().status == 'waiting'
+      );
+
+      allow list: if isSignedIn() && (
+        !existing().isPrivate
+        || existing().whiteUid == request.auth.uid
+        || existing().blackUid == request.auth.uid
+      );
+
+      allow create: if isSignedIn()
         && isValidId(matchId)
-        && incoming().keys().hasOnly([
-          'whiteUid', 'blackUid', 'whiteName', 'blackName', 'whiteElo', 'blackElo',
-          'timeControl', 'rated', 'roomId', 'fen', 'turn', 'moveCount',
-          'whiteTimeMs', 'blackTimeMs', 'lastFrom', 'lastTo',
-          'status', 'result', 'endReason', 'createdAt', 'updatedAt'
-        ])
-        && incoming().keys().hasAll([
-          'whiteUid', 'blackUid', 'whiteName', 'blackName', 'whiteElo', 'blackElo',
-          'timeControl', 'rated', 'roomId', 'fen', 'turn', 'moveCount',
-          'whiteTimeMs', 'blackTimeMs', 'lastFrom', 'lastTo',
-          'status', 'result', 'endReason', 'createdAt', 'updatedAt'
-        ])
-        && isValidId(incoming().whiteUid)
-        && isValidId(incoming().blackUid)
-        && incoming().whiteUid != incoming().blackUid
-        && (incoming().whiteUid == request.auth.uid || incoming().blackUid == request.auth.uid)
-        && isValidDisplayName(incoming().whiteName)
-        && isValidDisplayName(incoming().blackName)
-        && incoming().whiteElo == expectedPlayerElo(incoming().whiteUid)
-        && incoming().blackElo == expectedPlayerElo(incoming().blackUid)
-        && isValidTimeControl(incoming().timeControl)
-        // Ranked only if BOTH sides are registered (have a ranking doc); guests => casual
-        && incoming().rated is bool
-        && (incoming().rated == false
-            || (hasRanking(incoming().whiteUid) && hasRanking(incoming().blackUid)))
-        // roomId: '' for live matchmaking, or a playing room containing both players
-        && incoming().roomId is string
-        && (incoming().roomId == ''
-            || (isValidId(incoming().roomId)
-                && get(/databases/$(database)/documents/rooms/$(incoming().roomId)).data.status == 'playing'
-                && get(/databases/$(database)/documents/rooms/$(incoming().roomId)).data.hostUid in [incoming().whiteUid, incoming().blackUid]
-                && get(/databases/$(database)/documents/rooms/$(incoming().roomId)).data.guestUid in [incoming().whiteUid, incoming().blackUid]))
-        && isStandardStartingFen(incoming().fen)
-        && incoming().turn == 'w'
-        && incoming().moveCount == 0
-        && incoming().whiteTimeMs == initialTimeMsForControl(incoming().timeControl)
-        && incoming().blackTimeMs == initialTimeMsForControl(incoming().timeControl)
-        && incoming().lastFrom == ''
-        && incoming().lastTo == ''
-        && incoming().status == 'active'
-        && incoming().result == ''
-        && incoming().endReason == ''
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && isValidCloudMatch(incoming())
+        && incoming().matchId == matchId
+        && (isValidWaitingCreate() || isValidMatchmakingCreate());
 
-      allow update: if isPlayer()
-        && isSide()
-        && incoming().updatedAt == request.time
-        && isValidEndReason(incoming().endReason)
+      allow update: if isSignedIn()
+        && isValidId(matchId)
+        && isValidCloudMatch(incoming())
         && (
-          // normal move
-          (incoming().diff(existing()).affectedKeys().hasOnly([
-              'fen', 'turn', 'moveCount', 'whiteTimeMs', 'blackTimeMs',
-              'lastFrom', 'lastTo', 'updatedAt'])
-            && isValidNormalMove())
-          ||
-          // move that ends the game
-          (incoming().diff(existing()).affectedKeys().hasOnly([
-              'fen', 'turn', 'moveCount', 'whiteTimeMs', 'blackTimeMs',
-              'lastFrom', 'lastTo', 'status', 'result', 'endReason', 'updatedAt'])
-            && isValidFinishingMove())
-          ||
-          // resign / timeout / abandon / draw agreement
-          isValidFinishNoMove()
+          isAdmin()
+          || (
+            existing().status != 'finished'
+            && incoming().matchId == existing().matchId
+            && incoming().code == existing().code
+            && incoming().timeControlId == existing().timeControlId
+            && incoming().isPrivate == existing().isPrivate
+            && incoming().createdByUid == existing().createdByUid
+            && incoming().createdAt == existing().createdAt
+            && (
+              isValidJoinWaiting()
+              || isValidNormalMove()
+              || isValidFinishingMove()
+              || isValidDrawUpdate()
+              || isValidResignOrAbandon()
+              || isValidTimeoutClaim()
+            )
+          )
         );
 
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() || (
+        isSignedIn() && (
+          (existing().status == 'waiting' && existing().createdByUid == request.auth.uid)
+          || (existing().status == 'finished' && (existing().whiteUid == request.auth.uid || existing().blackUid == request.auth.uid))
+        )
+      );
+
+      match /chat/{messageId} {
+        function isParentMatchParticipant() {
+          let parentPath = /databases/$(database)/documents/matches/$(matchId);
+          return exists(parentPath) && (
+            get(parentPath).data.whiteUid == request.auth.uid ||
+            get(parentPath).data.blackUid == request.auth.uid
+          );
+        }
+
+        allow get: if isSignedIn() && isValidId(matchId) && isValidId(messageId) && isParentMatchParticipant();
+        allow list: if isSignedIn() && isParentMatchParticipant();
+
+        allow create: if isSignedIn()
+          && isValidId(matchId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming())
+          && isParentMatchParticipant()
+          && incoming().uid == request.auth.uid
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if isAdmin() || (isSignedIn() && isParentMatchParticipant());
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // roomCodes/{code}
+    // -------------------------------------------------------------------------
+    match /roomCodes/{code} {
+      function canDeleteRoomCode() {
+        let matchPath = /databases/$(database)/documents/matches/$(existing().matchId);
+        return existing().createdByUid == request.auth.uid || (
+          isValidId(existing().matchId)
+          && exists(matchPath)
+          && (get(matchPath).data.whiteUid == request.auth.uid || get(matchPath).data.blackUid == request.auth.uid)
+        );
+      }
+
+      allow get: if isSignedIn() && isValidRoomCode(code);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidRoomCode(code)
+        && isValidRoomCodeIndex(incoming())
+        && incoming().code == code
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && getAfter(/databases/$(database)/documents/matches/$(incoming().matchId)).data.createdByUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/matches/$(incoming().matchId)).data.code == code;
+
+      allow update: if false;
+      allow delete: if isAdmin() || (isSignedIn() && canDeleteRoomCode());
     }
   }
 }
