@@ -2424,10 +2424,15 @@ export async function cleanupOwnLingeringCloudMatches(uid: string): Promise<void
         } else {
           await deleteFinishedCloudMatchWhenReady(m, uid);
         }
+      } else if (m.status === 'waiting' && m.createdByUid === uid) {
+        const ageMs = Math.max(0, now - toMs(m.updatedAt ?? m.createdAt));
+        if (ageMs >= 20 * 60_000) {
+          await deleteWaitingCloudMatch(m.matchId, m.code).catch(() => undefined);
+        }
       }
     }
   } catch {
-    // Best-effort cleanup of lingering finished rooms
+    // Best-effort cleanup of lingering finished or abandoned rooms
   }
 }
 

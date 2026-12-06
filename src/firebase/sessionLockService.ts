@@ -87,6 +87,10 @@ export function rotateClientTabSessionId(): string {
   return created;
 }
 
+export function getGuestPlayerId(): string {
+  return `guest_${getClientTabSessionId()}`;
+}
+
 function toTimestampMs(val: unknown): number {
   if (!val) return 0;
   if (typeof val === 'number' && Number.isFinite(val)) return val;

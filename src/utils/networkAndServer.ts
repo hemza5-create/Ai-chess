@@ -259,6 +259,7 @@ const FIXED_CLIENT_API_ROUTES = {
   vaultPolicy: '/api/v2/vault/policy',
   onlineBootstrap: '/api/v2/online/bootstrap',
   onlineProfile: '/api/v2/online/profile',
+  onlineLeave: '/api/v2/online/leave',
   cloudNodes: '/api/v2/cloud/nodes',
   humanAuthConfig: '/api/v2/auth/human-config',
   humanAuthVerify: '/api/v2/auth/verify-human',
@@ -588,29 +589,48 @@ export async function issueScopedRelayToken(
   const issueUrl = buildApiUrl(getConfiguredApiRoutes().vaultIssueToken, serverBase);
   if (!issueUrl) return null;
 
-  try {
-    const challenge = await createAttestedChallenge();
-    const res = await fetch(issueUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-ChessVision-Server-Id': serverId,
-      },
-      body: JSON.stringify({
-        subject: `ws:${scope}:${serverId}`,
-        scope,
-        ttlSeconds: 300,
-        nonce: challenge.nonce,
-        timestamp: challenge.timestamp,
-        clientPublicJwk: challenge.clientPublicJwk,
-        clientProofB64Url: challenge.clientProofB64Url,
-      }),
-    });
-    const parsed = await safeParseJsonBody<{ token?: string }>(res);
-    return parsed.ok && parsed.data?.token ? parsed.data.token : null;
-  } catch {
-    return null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const challenge = await createAttestedChallenge(getEstimatedServerTimestampMs());
+      const res = await fetchWithTimeout(
+        issueUrl,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-ChessVision-Server-Id': serverId,
+          },
+          body: JSON.stringify({
+            subject: `ws:${scope}:${serverId}`,
+            scope,
+            ttlSeconds: 300,
+            nonce: challenge.nonce,
+            timestamp: challenge.timestamp,
+            clientPublicJwk: challenge.clientPublicJwk,
+            clientProofB64Url: challenge.clientProofB64Url,
+          }),
+        },
+        6500
+      );
+      updateServerClockOffsetFromResponse(res);
+      const parsed = await safeParseJsonBody<{ token?: string }>(res);
+      if (parsed.ok && parsed.data?.token) {
+        return parsed.data.token;
+      }
+      if ((res.status === 400 || res.status === 429 || res.status >= 500) && attempt < 2) {
+        await delayMs(250);
+        continue;
+      }
+      return null;
+    } catch {
+      if (attempt < 2) {
+        await delayMs(250);
+        continue;
+      }
+      return null;
+    }
   }
+  return null;
 }
 
 export interface SafeJsonResult<T> {

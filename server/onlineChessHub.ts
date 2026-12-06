@@ -85,6 +85,7 @@ type OnlineWsServerMessage =
     }
   | { type: 'profile:updated'; profile: OnlinePlayerProfile }
   | { type: 'room:state'; room: OnlineRoomState }
+  | { type: 'room:closed'; roomId: string; reason: 'abandoned' | 'cancelled' }
   | { type: 'match:found'; room: OnlineRoomState }
   | { type: 'lobby:update'; rooms: OnlineRoomSummary[] }
   | { type: 'leaderboard:update'; leaderboard: OnlineLeaderboardSnapshot }
@@ -94,7 +95,7 @@ type OnlineWsServerMessage =
 const RANKINGS_STORE_FILE = path.resolve(process.cwd(), '.online-chess-rankings.json');
 const VALID_COUNTRY_CODES = new Set(COUNTRY_OPTIONS.map((c) => c.code));
 const VALID_PLATFORMS = new Set<ClientPlatform>(['web', 'android', 'ios', 'desktop', 'pwa']);
-const PLAYER_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+const PLAYER_ID_REGEX = /^[a-zA-Z0-9_-]{8,128}$/;
 
 interface MatchQueueEntry {
   playerId: string;
@@ -278,8 +279,26 @@ export class OnlineChessHub {
 
   private saveStore(): void {
     try {
+      const now = Date.now();
+      const persistedProfiles: Record<string, OnlinePlayerProfile> = {};
+      for (const [pid, prof] of Object.entries(this.store.profiles)) {
+        if (
+          pid.startsWith('guest_') &&
+          prof.gamesPlayed === 0 &&
+          now - prof.updatedAt > 10 * 60_000 &&
+          !this.playerSockets.has(pid)
+        ) {
+          continue;
+        }
+        persistedProfiles[pid] = prof;
+      }
+      const snapshot: PersistedRankingsStore = {
+        version: this.store.version,
+        totalCompletedGames: this.store.totalCompletedGames,
+        profiles: persistedProfiles,
+      };
       const tmpPath = `${RANKINGS_STORE_FILE}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(this.store, null, 2), { encoding: 'utf8', mode: 0o600 });
+      fs.writeFileSync(tmpPath, JSON.stringify(snapshot, null, 2), { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmpPath, RANKINGS_STORE_FILE);
     } catch {
       // Ignore transient disk write failures
@@ -500,26 +519,26 @@ export class OnlineChessHub {
         });
       });
 
-      ws.on('close', () => {
-        this.handleDisconnect(ws, session);
+      ws.on('close', (code) => {
+        this.handleDisconnect(ws, session, code);
       });
 
       ws.on('error', () => {
-        this.handleDisconnect(ws, session);
+        this.handleDisconnect(ws, session, 1006);
       });
     });
 
-    // Server-authoritative 1s sweep for clock timeouts & stale finished room cleanup
+    // Server-authoritative 1s sweep for clock timeouts & stale/abandoned room cleanup
     this.sweepInterval = globalThis.setInterval(() => {
       this.sweepRooms();
     }, 1000);
 
-    // WebSocket keepalive heartbeat
+    // WebSocket keepalive heartbeat (10s for rapid dead-socket cleanup)
     this.heartbeatInterval = globalThis.setInterval(() => {
       for (const [ws, session] of this.sessions.entries()) {
         if (!session.isAlive) {
           ws.terminate();
-          this.handleDisconnect(ws, session);
+          this.handleDisconnect(ws, session, 1006);
           continue;
         }
         session.isAlive = false;
@@ -529,7 +548,7 @@ export class OnlineChessHub {
           // ignore
         }
       }
-    }, 25_000);
+    }, 10_000);
   }
 
   public shutdown(): void {
@@ -673,19 +692,15 @@ export class OnlineChessHub {
         return;
       }
 
+      const incomingSessionId =
+        typeof msg.sessionId === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(msg.sessionId.trim())
+          ? msg.sessionId.trim()
+          : `sess_${crypto.randomBytes(12).toString('hex')}`;
+
       const firebaseToken =
         typeof msg.firebaseToken === 'string' ? msg.firebaseToken.trim() : '';
       let verifiedUid = '';
-      if (this.verifyFirebaseIdToken) {
-        if (!firebaseToken) {
-          this.send(ws, {
-            type: 'error',
-            code: 'unauthorized_firebase_auth',
-            message: 'Firebase sign-in required for room authentication.',
-          });
-          ws.close(4001, 'Unauthorized');
-          return;
-        }
+      if (firebaseToken && this.verifyFirebaseIdToken) {
         const verified = await this.verifyFirebaseIdToken(firebaseToken);
         if (!verified?.uid || !PLAYER_ID_REGEX.test(verified.uid)) {
           this.send(ws, {
@@ -711,16 +726,22 @@ export class OnlineChessHub {
         }
         verifiedUid = verified.uid;
       } else {
-        verifiedUid = PLAYER_ID_REGEX.test(msg.playerId)
-          ? msg.playerId
-          : `plr_${crypto.randomBytes(8).toString('hex')}`;
+        // Guest session mode: strictly bind guest identity to caller's session ID (never trust arbitrary UIDs)
+        const expectedGuestId = `guest_${incomingSessionId}`;
+        const requestedId = typeof msg.playerId === 'string' ? msg.playerId.trim() : '';
+        if (requestedId && requestedId !== expectedGuestId) {
+          this.send(ws, {
+            type: 'error',
+            code: 'player_identity_mismatch',
+            message: 'Guest identity must match the assigned session identifier.',
+          });
+          ws.close(4003, 'Identity mismatch');
+          return;
+        }
+        verifiedUid = expectedGuestId;
       }
 
       const playerId = verifiedUid;
-      const incomingSessionId =
-        typeof msg.sessionId === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(msg.sessionId.trim())
-          ? msg.sessionId.trim()
-          : `ws_${crypto.randomBytes(8).toString('hex')}`;
 
       const existingSockets = this.playerSockets.get(playerId);
       if (existingSockets && existingSockets.size > 0) {
@@ -1394,17 +1415,72 @@ export class OnlineChessHub {
 
     this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
     this.rooms.delete(room.roomId);
+
+    const participantIds = new Set<string>();
+    if (room.white) participantIds.add(room.white.playerId);
+    if (room.black) participantIds.add(room.black.playerId);
+    for (const specId of room.spectators) participantIds.add(specId);
+    for (const pid of participantIds) {
+      for (const s of this.playerSockets.get(pid) ?? []) {
+        const sess = this.sessions.get(s);
+        if (sess && sess.activeRoomId === room.roomId) {
+          sess.activeRoomId = null;
+        }
+      }
+    }
+
     this.broadcastLobby();
     this.broadcastLeaderboard();
+  }
+
+  public forceLeavePlayerSession(playerId: string, sessionId?: string): boolean {
+    if (!playerId || !PLAYER_ID_REGEX.test(playerId)) return false;
+    const sockets = this.playerSockets.get(playerId);
+    if (sessionId && sockets && sockets.size > 0) {
+      let hasMatchingSession = false;
+      for (const ws of sockets) {
+        const sess = this.sessions.get(ws);
+        if (!sess?.sessionId || sess.sessionId === sessionId) {
+          hasMatchingSession = true;
+          break;
+        }
+      }
+      if (!hasMatchingSession) {
+        return false;
+      }
+    }
+
+    const pendingTimer = this.disconnectTimers.get(playerId);
+    if (pendingTimer) {
+      globalThis.clearTimeout(pendingTimer);
+      this.disconnectTimers.delete(playerId);
+    }
+    this.matchmakingQueue.delete(playerId);
+
+    const activeRoom = this.findActiveRoomForPlayer(playerId);
+    if (activeRoom) {
+      this.leaveCurrentRoom(playerId);
+    }
+    this.broadcastMatchmakingStatus();
+    return Boolean(activeRoom);
   }
 
   private leaveCurrentRoom(playerId: string): void {
     const room = this.findActiveRoomForPlayer(playerId);
     if (!room) return;
 
+    for (const s of this.playerSockets.get(playerId) ?? []) {
+      const sess = this.sessions.get(s);
+      if (sess && sess.activeRoomId === room.roomId) {
+        sess.activeRoomId = null;
+      }
+    }
+
     if (room.spectators.has(playerId)) {
       room.spectators.delete(playerId);
-      this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
+      if (this.rooms.has(room.roomId)) {
+        this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
+      }
       return;
     }
 
@@ -1413,18 +1489,22 @@ export class OnlineChessHub {
     if (!isWhite && !isBlack) return;
 
     if (room.status === 'playing') {
+      // Immediately end match declaring opponent the winner and auto-delete room from server & lobby
       this.finalizeMatch(room, isWhite ? 'b' : 'w', 'abandoned');
+      return;
     }
 
-    if (isWhite) room.white = null;
-    if (isBlack) room.black = null;
-
+    // Waiting / unstarted room: delete immediately and notify any watchers
     this.rooms.delete(room.roomId);
-    this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
+    this.broadcastToRoom(room, {
+      type: 'room:closed',
+      roomId: room.roomId,
+      reason: 'cancelled',
+    });
     this.broadcastLobby();
   }
 
-  private handleDisconnect(ws: WebSocket, session: ClientSession): void {
+  private handleDisconnect(ws: WebSocket, session: ClientSession, closeCode = 1006): void {
     if (!this.sessions.has(ws)) return;
     this.sessions.delete(ws);
 
@@ -1445,12 +1525,15 @@ export class OnlineChessHub {
       if (room.spectators.has(playerId)) {
         room.spectators.delete(playerId);
         this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
+      } else if (closeCode === 1000 || closeCode === 1001) {
+        // Intentional tab close or clean navigation away: immediately end match & remove room
+        this.leaveCurrentRoom(playerId);
       } else {
         if (room.white?.playerId === playerId) room.white.connected = false;
         if (room.black?.playerId === playerId) room.black.connected = false;
         this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
 
-        const graceMs = room.status === 'playing' ? 35_000 : 12_000;
+        const graceMs = room.status === 'playing' ? 5_000 : 2_000;
         const timer = globalThis.setTimeout(() => {
           this.disconnectTimers.delete(playerId);
           if (!this.playerSockets.has(playerId)) {
@@ -1704,7 +1787,8 @@ export class OnlineChessHub {
   private sweepRooms(): void {
     this.sweepMatchmakingQueue();
     const now = Date.now();
-    for (const room of this.rooms.values()) {
+    let lobbyChanged = false;
+    for (const room of Array.from(this.rooms.values())) {
       if (room.status === 'playing') {
         const turn = room.chess.turn();
         const elapsed = Math.max(0, now - room.lastClockSyncAt);
@@ -1714,9 +1798,38 @@ export class OnlineChessHub {
           else room.blackTimeMs = 0;
           this.finalizeMatch(room, turn === 'w' ? 'b' : 'w', 'timeout');
         }
-      } else if (room.status === 'finished' && room.finishedAt && now - room.finishedAt > 20 * 60_000) {
+      } else if (room.status === 'finished') {
         this.rooms.delete(room.roomId);
-        this.broadcastLobby();
+        lobbyChanged = true;
+      } else if (room.status === 'waiting') {
+        const whiteConnected = Boolean(room.white && room.white.connected && this.playerSockets.has(room.white.playerId));
+        const blackConnected = Boolean(room.black && room.black.connected && this.playerSockets.has(room.black.playerId));
+        const abandonedTooLong = !whiteConnected && !blackConnected && now - room.createdAt > 5_000;
+        const expiredWaiting = now - room.createdAt > 20 * 60_000;
+        if (abandonedTooLong || expiredWaiting) {
+          this.rooms.delete(room.roomId);
+          this.broadcastToRoom(room, {
+            type: 'room:closed',
+            roomId: room.roomId,
+            reason: 'cancelled',
+          });
+          lobbyChanged = true;
+        }
+      }
+    }
+    if (lobbyChanged) {
+      this.broadcastLobby();
+    }
+
+    // Periodically prune idle 0-game guest profiles so memory stays clean
+    for (const [pid, prof] of Object.entries(this.store.profiles)) {
+      if (
+        pid.startsWith('guest_') &&
+        prof.gamesPlayed === 0 &&
+        !this.playerSockets.has(pid) &&
+        now - prof.updatedAt > 10 * 60_000
+      ) {
+        delete this.store.profiles[pid];
       }
     }
   }

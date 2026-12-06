@@ -64,8 +64,10 @@ import {
 } from '../types/onlineChess.ts';
 import {
   DEFAULT_FIREBASE_PROJECT_URL,
+  buildWebSocketUrl,
   detectClientPlatform,
   fetchServerCloudNodes,
+  getEstimatedServerTimestampMs,
   getStoredMultiCloudConfig,
   isFirebaseProjectUrl,
   normalizeServerBaseUrl,
@@ -75,8 +77,14 @@ import {
   useOnlineStatus,
   type MultiCloudConfig,
 } from '../utils/networkAndServer.ts';
+import { OnlineChessWsClient, sendKeepaliveRoomLeave } from '../utils/onlineWsClient.ts';
+import { auth } from '../firebase/firebaseApp.ts';
 import { useFirebase } from '../firebase/FirebaseContext.tsx';
-import { registerPreSignOutCleanup } from '../firebase/sessionLockService.ts';
+import {
+  getClientTabSessionId,
+  getGuestPlayerId,
+  registerPreSignOutCleanup,
+} from '../firebase/sessionLockService.ts';
 import {
   cancelCloudQueueSearch,
   claimCloudTimeout,
@@ -1232,10 +1240,14 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     updateAccountDisplayName,
   } = useFirebase();
 
-  const isCloudMode = authReady;
+  const tabSessionId = useMemo(() => getClientTabSessionId(), []);
+  const guestPlayerId = useMemo(() => getGuestPlayerId(), []);
+  const wsServerAvailable = Boolean(buildWebSocketUrl('/ws/online-chess', externalServerUrl));
+
   const isNetworkOnline = useOnlineStatus();
 
-  const activePlayerId = user?.uid ?? '';
+  const activePlayerId = user?.uid ?? guestPlayerId;
+  const isGuestSession = !user;
   const [clientPlatform] = useState<ClientPlatform>(() => detectClientPlatform());
   const [displayName, setDisplayName] = useState<string>(() =>
     getInitialStoredName(language === 'ar' ? 'لاعب شطرنج' : 'GrandPlayer')
@@ -1257,7 +1269,25 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   const [firebaseReachable, setFirebaseReachable] = useState<boolean | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  // Firebase Cloud state (available immediately for both guests and signed-in accounts)
+  // Real-Time Server WebSocket state (instant guest & signed-in play without forced login)
+  const wsClientRef = useRef<OnlineChessWsClient | null>(null);
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
+  const [wsSelfProfile, setWsSelfProfile] = useState<OnlinePlayerProfile | null>(null);
+  const [wsRooms, setWsRooms] = useState<OnlineRoomSummary[]>([]);
+  const [wsLeaderboard, setWsLeaderboard] = useState<OnlineLeaderboardSnapshot | null>(null);
+  const [wsActiveRoom, setWsActiveRoom] = useState<OnlineRoomState | null>(null);
+  const [wsMatchmakingStatus, setWsMatchmakingStatus] = useState<OnlineMatchmakingStatus | null>(null);
+  const [wsOptimisticPatch, setWsOptimisticPatch] = useState<{
+    roomId: string;
+    baseMovesLen: number;
+    fen: string;
+    turn: 'w' | 'b';
+    lastMove: { from: string; to: string; san: string; uci: string };
+    moves: OnlineRoomState['moves'];
+  } | null>(null);
+
+  // Firebase Cloud fallback state (used for signed-in accounts when WS server is unavailable)
+  const isCloudMode = authReady && Boolean(user) && !wsConnected;
   const [cloudSelfProfile, setCloudSelfProfile] = useState<OnlinePlayerProfile | null>(null);
   const [cloudRankings, setCloudRankings] = useState<OnlinePlayerProfile[]>([]);
   const [cloudQueueTickets, setCloudQueueTickets] = useState<CloudQueueTicket[]>([]);
@@ -1284,7 +1314,6 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   const committedRatingMatchIdsRef = useRef<Set<string>>(new Set());
   const scheduledCleanupMatchIdsRef = useRef<Set<string>>(new Set());
   const lastObservedMatchRef = useRef<FirestoreMatchDoc | null>(null);
-  const invitePromptedAuthRef = useRef<boolean>(false);
   const restoredSessionUidRef = useRef<string | null>(null);
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
   const [finishedRoomSummary, setFinishedRoomSummary] = useState<{
@@ -1506,7 +1535,149 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     }
   }, [cloudSelfProfile?.country, cloudSelfProfile?.name, isCloudMode, user]);
 
-  // Public Firebase Cloud subscriptions (rankings & public lobby rooms; attached once per session)
+  // Real-Time WebSocket Multiplayer Connection (Guests + Signed-In Users)
+  const wsActiveRoomRef = useRef<OnlineRoomState | null>(null);
+  wsActiveRoomRef.current = wsActiveRoom;
+
+  useEffect(() => {
+    if (!authReady || !wsServerAvailable || !isNetworkOnline) {
+      setWsConnected(false);
+      return;
+    }
+
+    const identityName =
+      user?.displayName?.trim().slice(0, 24) ||
+      profileDraftRef.current.name.trim().slice(0, 24) ||
+      (languageRef.current === 'ar' ? 'لاعب شطرنج' : 'GrandPlayer');
+
+    const client = new OnlineChessWsClient(
+      externalServerUrl,
+      externalServerId,
+      {
+        playerId: activePlayerId,
+        sessionId: tabSessionId,
+        name: identityName,
+        country: profileDraftRef.current.country,
+        platform: profileDraftRef.current.platform,
+        getFirebaseToken: user
+          ? async () => (await auth.currentUser?.getIdToken().catch(() => null)) ?? null
+          : undefined,
+      },
+      {
+        onStatusChange: (status) => {
+          if (status === 'connected') {
+            setWsConnected(true);
+            setConnStatus('connected');
+            setErrorBanner((prev) =>
+              prev && prev.startsWith(offlineNoticeRef.current) ? null : prev
+            );
+          } else if (status === 'reconnecting' || status === 'connecting') {
+            setConnStatus(status);
+          } else {
+            setWsConnected(false);
+          }
+        },
+        onWelcome: (frame) => {
+          setWsConnected(true);
+          setConnStatus('connected');
+          setWsSelfProfile(frame.selfProfile);
+          setWsRooms(frame.rooms);
+          setWsLeaderboard(frame.leaderboard);
+          setWsMatchmakingStatus(frame.matchmaking);
+          if (frame.activeRoom) {
+            setWsActiveRoom(frame.activeRoom);
+            setViewTab('arena');
+          } else if (wsActiveRoomRef.current?.status !== 'finished') {
+            setWsActiveRoom(null);
+          }
+        },
+        onProfileUpdated: (profile) => {
+          setWsSelfProfile(profile);
+        },
+        onRoomState: (room) => {
+          setWsActiveRoom(room);
+          setWsOptimisticPatch((prev) =>
+            prev && prev.roomId === room.roomId && room.moves.length <= prev.baseMovesLen
+              ? prev
+              : null
+          );
+          if (room.status === 'finished') {
+            setConfirmingResign(false);
+            setFinishedRoomSummary({
+              matchId: room.roomId,
+              title: room.title,
+              winner: room.winner ?? '',
+              endReason: room.endReason ?? '',
+              whiteName: room.white?.name || 'White',
+              blackName: room.black?.name || 'Black',
+            });
+          } else {
+            setFinishedRoomSummary(null);
+          }
+        },
+        onRoomClosed: (roomId) => {
+          setWsOptimisticPatch(null);
+          setConfirmingResign(false);
+          setWsActiveRoom((prev) => {
+            if (!prev || prev.roomId !== roomId) return prev;
+            return prev.status === 'finished' ? prev : null;
+          });
+        },
+        onMatchFound: (room) => {
+          setWsActiveRoom(room);
+          setWsOptimisticPatch(null);
+          setFinishedRoomSummary(null);
+          setConfirmingResign(false);
+          setViewTab('arena');
+        },
+        onLobbyUpdate: (rooms) => {
+          setWsRooms(rooms);
+        },
+        onLeaderboardUpdate: (leaderboard) => {
+          setWsLeaderboard(leaderboard);
+        },
+        onMatchmakingStatus: (status) => {
+          setWsMatchmakingStatus(status);
+        },
+        onServerError: (err) => {
+          setErrorBanner(err.message);
+        },
+        onSessionConflict: (msg) => {
+          setWsConnected(false);
+          setErrorBanner(msg);
+          if (user) {
+            void signOut().catch(() => undefined);
+          }
+        },
+      }
+    );
+
+    wsClientRef.current = client;
+    client.connect();
+
+    return () => {
+      if (wsClientRef.current === client) {
+        wsClientRef.current = null;
+      }
+      client.dispose(true);
+      setWsConnected(false);
+      setWsActiveRoom(null);
+      setWsOptimisticPatch(null);
+      setWsMatchmakingStatus(null);
+    };
+  }, [
+    activePlayerId,
+    authReady,
+    externalServerId,
+    externalServerUrl,
+    isNetworkOnline,
+    signOut,
+    tabSessionId,
+    user,
+    wsServerAvailable,
+  ]);
+
+  // Public Firebase Cloud subscriptions (only active when Cloud Fallback mode is used)
   useEffect(() => {
     if (!isCloudMode) {
       setCloudRankings([]);
@@ -2121,7 +2292,27 @@ await batch.commit();
     return '';
   }, [externalServerUrl, multiCloudConfig.gcpUrl, resolvedMultiCloudUrl]);
 
-  // Unified Firebase Cloud state (HTTPS + Firestore, with optimistic local move preview until snapshot confirms)
+  // Unified Server WebSocket + Firebase Cloud Fallback view state
+  const useWsTransport = wsConnected;
+
+  const mergedWsActiveRoom = useMemo<OnlineRoomState | null>(() => {
+    if (!wsActiveRoom) return null;
+    if (
+      wsOptimisticPatch &&
+      wsOptimisticPatch.roomId === wsActiveRoom.roomId &&
+      wsActiveRoom.moves.length <= wsOptimisticPatch.baseMovesLen
+    ) {
+      return {
+        ...wsActiveRoom,
+        fen: wsOptimisticPatch.fen,
+        turn: wsOptimisticPatch.turn,
+        lastMove: wsOptimisticPatch.lastMove,
+        moves: wsOptimisticPatch.moves,
+      };
+    }
+    return wsActiveRoom;
+  }, [wsActiveRoom, wsOptimisticPatch]);
+
   const cloudActiveRoom = useMemo<OnlineRoomState | null>(() => {
     if (!isCloudMode || !activeCloudMatchDoc) return null;
     const shouldOverlayOptimistic =
@@ -2143,11 +2334,22 @@ await batch.commit();
     return mapMatchDocToRoomState(mergedDoc, cloudChat);
   }, [activeCloudMatchDoc, cloudChat, isCloudMode, optimisticMatchPatch]);
 
-  const effectiveActiveRoom = isCloudMode ? cloudActiveRoom : null;
-  const effectiveSelfProfile = isCloudMode ? cloudSelfProfile : null;
-  const effectiveRooms = isCloudMode ? cloudRooms : [];
+  const effectiveActiveRoom = useWsTransport
+    ? mergedWsActiveRoom
+    : isCloudMode
+    ? cloudActiveRoom
+    : null;
+  const effectiveSelfProfile = useWsTransport
+    ? wsSelfProfile
+    : isCloudMode
+    ? cloudSelfProfile
+    : null;
+  const effectiveRooms = useWsTransport ? wsRooms : isCloudMode ? cloudRooms : [];
 
   const effectiveLeaderboard = useMemo<OnlineLeaderboardSnapshot>(() => {
+    if (useWsTransport && wsLeaderboard) {
+      return wsLeaderboard;
+    }
     if (!isCloudMode) {
       return {
         rankings: [],
@@ -2177,9 +2379,21 @@ await batch.commit();
       totalCompletedGames: Math.floor(totalGamesSum / 2),
       serverTime: Date.now(),
     };
-  }, [activePlayerId, cloudQueueTickets, cloudRankings, cloudRooms, connStatus, isCloudMode]);
+  }, [
+    activePlayerId,
+    cloudQueueTickets,
+    cloudRankings,
+    cloudRooms,
+    connStatus,
+    isCloudMode,
+    useWsTransport,
+    wsLeaderboard,
+  ]);
 
   const effectiveMatchmakingStatus = useMemo<OnlineMatchmakingStatus>(() => {
+    if (useWsTransport && wsMatchmakingStatus) {
+      return wsMatchmakingStatus;
+    }
     if (!isCloudMode) {
       return {
         searching: false,
@@ -2242,6 +2456,8 @@ await batch.commit();
     cloudSearchStartedAt,
     connStatus,
     isCloudMode,
+    useWsTransport,
+    wsMatchmakingStatus,
   ]);
 
   const isRoomPlaying = effectiveActiveRoom?.status === 'playing';
@@ -2399,16 +2615,34 @@ await batch.commit();
     }
   }, [activeCloudMatchDoc, activeCloudMatchId, activePlayerId]);
 
-  // Auto-join ?room=CODE invite links (including right after sign-in) and restore active rooms on reload
+  // Auto-join ?room=CODE invite links immediately for both Guests & Signed-In users, and restore active rooms on reload
   useEffect(() => {
-    if (!isCloudMode || !authReady) return;
+    if (!authReady) return;
 
-    if (!user || !activePlayerId) {
-      restoredSessionUidRef.current = null;
-      if (pendingInviteCode && !invitePromptedAuthRef.current) {
-        invitePromptedAuthRef.current = true;
-        setShowAuthModal(true);
+    if (useWsTransport && wsClientRef.current?.isConnected()) {
+      if (pendingInviteCode) {
+        const inviteCode = pendingInviteCode;
+        setPendingInviteCode(null);
+        if (typeof window !== 'undefined') {
+          try {
+            const nextUrl = new URL(window.location.href);
+            if (nextUrl.searchParams.has('room')) {
+              nextUrl.searchParams.delete('room');
+              window.history.replaceState(window.history.state, '', nextUrl.toString());
+            }
+          } catch {
+            // ignore
+          }
+        }
+        if (!wsActiveRoom || wsActiveRoom.status === 'finished') {
+          wsClientRef.current.joinRoom(inviteCode, false);
+          setViewTab('arena');
+        }
       }
+      return;
+    }
+
+    if (!isCloudMode || !user || !activePlayerId) {
       return;
     }
 
@@ -2483,12 +2717,15 @@ await batch.commit();
     executeCloudJoinRoom,
     isCloudMode,
     pendingInviteCode,
+    useWsTransport,
     user,
+    wsActiveRoom,
   ]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanedName = displayName.trim().slice(0, 24) || 'Player';
+    const cleanedName =
+      displayName.trim().slice(0, 24) || (language === 'ar' ? 'لاعب شطرنج' : 'GrandPlayer');
     setDisplayName(cleanedName);
     setIsSavingProfile(true);
     try {
@@ -2499,7 +2736,11 @@ await batch.commit();
         // ignore
       }
 
-      if (isCloudMode && user && activePlayerId) {
+      if (useWsTransport && wsClientRef.current?.isConnected()) {
+        wsClientRef.current.updateProfile(cleanedName, countryCode, clientPlatform);
+      }
+
+      if (user && activePlayerId) {
         try {
           await updateAccountDisplayName(cleanedName);
           const updated = await ensureCloudRankingProfile(
@@ -2513,7 +2754,9 @@ await batch.commit();
           );
           setCloudSelfProfile(updated);
         } catch (err) {
-          setErrorBanner(formatCloudError(err));
+          if (isCloudMode) {
+            setErrorBanner(formatCloudError(err));
+          }
         }
       }
 
@@ -2530,6 +2773,9 @@ await batch.commit();
       setErrorBanner(copy.offlineNotice);
       return false;
     }
+    if (useWsTransport && wsClientRef.current?.isConnected()) {
+      return true;
+    }
     if (firebaseReachable === false) {
       const fb = await probeFirebaseHttps();
       setFirebaseReachable(fb.reachable);
@@ -2545,23 +2791,30 @@ await batch.commit();
     return true;
   };
 
-  const requireRoomAuthentication = (): boolean => {
-    if (user && activePlayerId) return true;
-    clearAuthError();
-    setErrorBanner(copy.cloudAuthRequiredNotice);
-    setShowAuthModal(true);
-    return false;
-  };
-
   const handleToggleAutoSearch = async () => {
     if (isLiveMatchLocked) {
       setPendingExitAction({ type: 'leave_room' });
       return;
     }
     setErrorBanner(null);
-    if (!requireRoomAuthentication()) return;
     if (!(await ensureNetworkReady())) return;
-    await executeCloudAutoSearch();
+
+    if (useWsTransport && wsClientRef.current?.isConnected()) {
+      if (effectiveMatchmakingStatus.searching) {
+        wsClientRef.current.cancelMatch();
+      } else {
+        setFinishedRoomSummary(null);
+        wsClientRef.current.findMatch(searchTimeControl, searchTargetPlatform, searchTargetCountry);
+      }
+      return;
+    }
+
+    if (isCloudMode && user) {
+      await executeCloudAutoSearch();
+      return;
+    }
+
+    setErrorBanner(copy.connectingLabel);
   };
 
   const handleCreateRoom = async (e: React.FormEvent) => {
@@ -2571,9 +2824,30 @@ await batch.commit();
       return;
     }
     setErrorBanner(null);
-    if (!requireRoomAuthentication()) return;
     if (!(await ensureNetworkReady())) return;
-    await executeCloudCreateRoom();
+
+    if (useWsTransport && wsClientRef.current?.isConnected()) {
+      setFinishedRoomSummary(null);
+      setConfirmingResign(false);
+      const created = wsClientRef.current.createRoom(
+        roomTitleInput.trim(),
+        selectedTimeControl,
+        preferredSide,
+        isPrivateRoom
+      );
+      if (created) {
+        setRoomTitleInput('');
+        setViewTab('arena');
+      }
+      return;
+    }
+
+    if (isCloudMode && user) {
+      await executeCloudCreateRoom();
+      return;
+    }
+
+    setErrorBanner(copy.connectingLabel);
   };
 
   const handleJoinRoom = async (roomIdOrCode: string, asSpectator = false) => {
@@ -2581,16 +2855,40 @@ await batch.commit();
       setPendingExitAction({ type: 'leave_room' });
       return;
     }
-    const cleaned = roomIdOrCode.trim();
+    const raw = roomIdOrCode.trim();
+    if (!raw) return;
+    const isDirectRoomId = /^room_[a-zA-Z0-9_-]+$/i.test(raw) || /^match_[a-zA-Z0-9_-]+$/i.test(raw);
+    const cleaned = isDirectRoomId ? raw : extractNormalizedRoomCode(raw) || raw;
     if (!cleaned) return;
     setErrorBanner(null);
-    if (!requireRoomAuthentication()) return;
     if (!(await ensureNetworkReady())) return;
-    await executeCloudJoinRoom(cleaned, asSpectator);
+
+    if (useWsTransport && wsClientRef.current?.isConnected()) {
+      setFinishedRoomSummary(null);
+      setConfirmingResign(false);
+      wsClientRef.current.joinRoom(cleaned, asSpectator);
+      setViewTab('arena');
+      return;
+    }
+
+    if (isCloudMode && user) {
+      await executeCloudJoinRoom(cleaned, asSpectator);
+      return;
+    }
+
+    setErrorBanner(copy.connectingLabel);
   };
 
   const handleLeaveRoom = async () => {
     if (!effectiveActiveRoom) return;
+    if (useWsTransport && wsActiveRoom) {
+      wsClientRef.current?.leaveRoom();
+      setWsActiveRoom(null);
+      setWsOptimisticPatch(null);
+      setFinishedRoomSummary(null);
+      setConfirmingResign(false);
+      return;
+    }
     if (isCloudMode && activeCloudMatchDoc) {
       const targetDoc = activeCloudMatchDoc;
       if (targetDoc.status === 'waiting' && targetDoc.createdByUid === activePlayerId) {
@@ -2749,6 +3047,10 @@ await batch.commit();
     return registerPreSignOutCleanup(async (uid) => {
       const snap = activeRoomLifecycleRef.current;
       snap.explicitlySignedOut = true;
+      if (wsClientRef.current?.isConnected() && wsActiveRoomRef.current) {
+        wsClientRef.current.leaveRoom();
+        setWsActiveRoom(null);
+      }
       if (snap.matchDoc && snap.uid === uid) {
         await forfeitOrCleanupMatchNow(uid, snap.matchDoc, snap.side);
       }
@@ -2759,6 +3061,9 @@ await batch.commit();
   useEffect(() => {
     return () => {
       onLiveMatchLockChange?.(false);
+      if (wsClientRef.current?.isConnected() && wsActiveRoomRef.current) {
+        wsClientRef.current.leaveRoom();
+      }
       const snap = activeRoomLifecycleRef.current;
       if (!snap.explicitlySignedOut && snap.uid && snap.matchDoc) {
         void forfeitOrCleanupMatchNow(snap.uid, snap.matchDoc, snap.side);
@@ -2786,9 +3091,35 @@ await batch.commit();
     }
   }, [blockedNavigationRequest, isLiveMatchLocked]);
 
-  // Browser close/refresh and Back-button integrity guard while playing an active match
+  // Browser close/refresh and Back-button guard; pagehide immediately triggers leave & auto-deletion on server
   useEffect(() => {
-    if (!isLiveMatchLocked || typeof window === 'undefined') return;
+    if (typeof window === 'undefined') return;
+    const hasActiveWsRoom = Boolean(
+      useWsTransport &&
+        wsActiveRoom &&
+        (wsActiveRoom.status === 'waiting' || wsActiveRoom.status === 'playing')
+    );
+
+    const handlePageHide = () => {
+      if (hasActiveWsRoom) {
+        wsClientRef.current?.leaveRoom();
+        void sendKeepaliveRoomLeave({
+          playerId: activePlayerId,
+          sessionId: tabSessionId,
+          externalServerUrl,
+          externalServerId,
+          firebaseIdToken: null,
+        });
+      }
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+
+    if (!isLiveMatchLocked) {
+      return () => {
+        window.removeEventListener('pagehide', handlePageHide);
+      };
+    }
 
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
@@ -2813,10 +3144,19 @@ await batch.commit();
     window.addEventListener('beforeunload', handleBeforeUnload);
     window.addEventListener('popstate', handlePopState);
     return () => {
+      window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handleBeforeUnload);
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [isLiveMatchLocked]);
+  }, [
+    activePlayerId,
+    externalServerId,
+    externalServerUrl,
+    isLiveMatchLocked,
+    tabSessionId,
+    useWsTransport,
+    wsActiveRoom,
+  ]);
 
   const executeForfeitAndExit = async (mode: 'leave' | 'sign_out') => {
     if (!effectiveActiveRoom || exitActionBusy) return;
@@ -2825,7 +3165,13 @@ await batch.commit();
     setErrorBanner(null);
 
     try {
-      if (isCloudMode && activeCloudMatchDoc && (playerSide === 'w' || playerSide === 'b')) {
+      if (useWsTransport && wsActiveRoom) {
+        wsClientRef.current?.leaveRoom();
+        setWsActiveRoom(null);
+        setWsOptimisticPatch(null);
+        setFinishedRoomSummary(null);
+        setConfirmingResign(false);
+      } else if (isCloudMode && activeCloudMatchDoc && (playerSide === 'w' || playerSide === 'b')) {
         const matchSnapshot = activeCloudMatchDoc;
         if (matchSnapshot.status === 'playing') {
           await resignCloudMatch(matchSnapshot.matchId, playerSide, 'abandoned');
@@ -2874,7 +3220,7 @@ await batch.commit();
         setConfirmingResign(false);
       }
 
-      if (mode === 'sign_out' && isCloudMode && user) {
+      if (mode === 'sign_out' && user) {
         await signOut();
       }
 
@@ -2904,7 +3250,7 @@ await batch.commit();
       setPendingExitAction({ type: 'leave_to_tab', targetTab: 'analyzer' });
       return;
     }
-    if (isCloudMode && activeCloudMatchDoc?.status === 'waiting') {
+    if (effectiveActiveRoom?.status === 'waiting') {
       void handleLeaveRoom();
     }
     onBackToMain();
@@ -2924,7 +3270,7 @@ await batch.commit();
       return;
     }
     void (async () => {
-      if (isCloudMode && activeCloudMatchDoc?.status === 'waiting') {
+      if (effectiveActiveRoom?.status === 'waiting') {
         await handleLeaveRoom();
       }
       await signOut();
@@ -2948,13 +3294,58 @@ await batch.commit();
 
   const handleOnlineMoveAttempt = useCallback(
     (from: string, to: string, promotion?: string): boolean => {
-      if (
-        !effectiveActiveRoom ||
-        !canMoveOnline ||
-        !isCloudMode ||
-        !activeCloudMatchDoc ||
-        submittingMoveRef.current
-      ) {
+      if (!effectiveActiveRoom || !canMoveOnline) {
+        return false;
+      }
+
+      if (useWsTransport && wsActiveRoom && wsClientRef.current?.isConnected()) {
+        try {
+          const probe = new Chess(wsActiveRoom.fen);
+          const result = probe.move({
+            from,
+            to,
+            promotion: promotion || 'q',
+          });
+          if (!result) return false;
+          const uci = `${result.from}${result.to}${result.promotion ?? ''}`;
+          const clientMoveId = `mv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          setErrorBanner(null);
+          setWsOptimisticPatch({
+            roomId: wsActiveRoom.roomId,
+            baseMovesLen: wsActiveRoom.moves.length,
+            fen: probe.fen(),
+            turn: probe.turn(),
+            lastMove: {
+              from: result.from,
+              to: result.to,
+              san: result.san,
+              uci,
+            },
+            moves: [
+              ...wsActiveRoom.moves,
+              {
+                ply: wsActiveRoom.moves.length + 1,
+                san: result.san,
+                uci,
+                fen: probe.fen(),
+                by: wsActiveRoom.turn,
+                timestamp: Date.now(),
+              },
+            ],
+          });
+          return wsClientRef.current.makeMove(
+            wsActiveRoom.roomId,
+            from,
+            to,
+            promotion || result.promotion,
+            clientMoveId
+          );
+        } catch {
+          return false;
+        }
+      }
+
+      if (!isCloudMode || !activeCloudMatchDoc || submittingMoveRef.current) {
         return false;
       }
       const baseMatchDoc = activeCloudMatchDoc;
@@ -3014,7 +3405,15 @@ await batch.commit();
         });
       return true;
     },
-    [activeCloudMatchDoc, canMoveOnline, effectiveActiveRoom, formatCloudError, isCloudMode]
+    [
+      activeCloudMatchDoc,
+      canMoveOnline,
+      effectiveActiveRoom,
+      formatCloudError,
+      isCloudMode,
+      useWsTransport,
+      wsActiveRoom,
+    ]
   );
 
   const handleWarmupMoveAttempt = useCallback((from: string, to: string, promotion?: string): boolean => {
@@ -3043,10 +3442,15 @@ await batch.commit();
   };
 
   const handleSendFloatingChat = async (rawText: string): Promise<boolean> => {
-    if (!effectiveActiveRoom || !isCloudMode || !isCloudMatchParticipant) return false;
+    if (!effectiveActiveRoom) return false;
     const text = rawText.trim();
     if (!text) return false;
 
+    if (useWsTransport && wsActiveRoom && wsClientRef.current?.isConnected()) {
+      return wsClientRef.current.sendChat(wsActiveRoom.roomId, text);
+    }
+
+    if (!isCloudMode || !isCloudMatchParticipant) return false;
     const profileForChat = buildActiveCloudProfile();
     try {
       await sendCloudMatchChat(effectiveActiveRoom.roomId, profileForChat, text);
@@ -3058,7 +3462,12 @@ await batch.commit();
   };
 
   const handleOfferDraw = async () => {
-    if (!effectiveActiveRoom || !isCloudMode || (playerSide !== 'w' && playerSide !== 'b')) return;
+    if (!effectiveActiveRoom || (playerSide !== 'w' && playerSide !== 'b')) return;
+    if (useWsTransport && wsActiveRoom && wsClientRef.current?.isConnected()) {
+      wsClientRef.current.offerDraw(wsActiveRoom.roomId);
+      return;
+    }
+    if (!isCloudMode) return;
     try {
       await offerOrRespondCloudDraw(effectiveActiveRoom.roomId, { type: 'offer', side: playerSide });
     } catch (err) {
@@ -3067,7 +3476,12 @@ await batch.commit();
   };
 
   const handleRespondDraw = async (accept: boolean) => {
-    if (!effectiveActiveRoom || !isCloudMode) return;
+    if (!effectiveActiveRoom) return;
+    if (useWsTransport && wsActiveRoom && wsClientRef.current?.isConnected()) {
+      wsClientRef.current.respondDraw(wsActiveRoom.roomId, accept);
+      return;
+    }
+    if (!isCloudMode) return;
     try {
       await offerOrRespondCloudDraw(effectiveActiveRoom.roomId, { type: 'respond', accept });
     } catch (err) {
@@ -3076,7 +3490,13 @@ await batch.commit();
   };
 
   const handleResign = async () => {
-    if (!effectiveActiveRoom || !isCloudMode || (playerSide !== 'w' && playerSide !== 'b')) return;
+    if (!effectiveActiveRoom || (playerSide !== 'w' && playerSide !== 'b')) return;
+    if (useWsTransport && wsActiveRoom && wsClientRef.current?.isConnected()) {
+      wsClientRef.current.resign(wsActiveRoom.roomId);
+      setConfirmingResign(false);
+      return;
+    }
+    if (!isCloudMode) return;
     try {
       await resignCloudMatch(effectiveActiveRoom.roomId, playerSide, 'resignation');
       setConfirmingResign(false);
@@ -3086,13 +3506,25 @@ await batch.commit();
   };
 
   const handleRematch = async () => {
-    if (!effectiveActiveRoom || !isCloudMode || (playerSide !== 'w' && playerSide !== 'b')) {
+    if (!effectiveActiveRoom || (playerSide !== 'w' && playerSide !== 'b')) {
       return;
     }
+    const swappedSide = playerSide === 'w' ? 'b' : 'w';
+    if (useWsTransport && wsClientRef.current?.isConnected()) {
+      setFinishedRoomSummary(null);
+      setConfirmingResign(false);
+      wsClientRef.current.createRoom(
+        effectiveActiveRoom.title,
+        effectiveActiveRoom.timeControlId,
+        swappedSide,
+        effectiveActiveRoom.isPrivate
+      );
+      return;
+    }
+    if (!isCloudMode) return;
     const profileForRematch = buildActiveCloudProfile();
     const prevRoomId = effectiveActiveRoom.roomId;
     try {
-      const swappedSide = playerSide === 'w' ? 'b' : 'w';
       const nextId = await createCloudRoom(
         profileForRematch,
         `${effectiveActiveRoom.title}`,
@@ -3120,7 +3552,9 @@ await batch.commit();
     if (effectiveActiveRoom.status !== 'playing') {
       return { whiteMs: effectiveActiveRoom.whiteTimeMs, blackMs: effectiveActiveRoom.blackTimeMs };
     }
-    const serverNow = getSynchronizedServerNowMs(nowMs);
+    const serverNow = useWsTransport
+      ? nowMs + (getEstimatedServerTimestampMs() - Date.now())
+      : getSynchronizedServerNowMs(nowMs);
     const elapsed = effectiveActiveRoom.lastClockSyncAt
       ? Math.max(0, serverNow - effectiveActiveRoom.lastClockSyncAt)
       : 0;
@@ -3134,7 +3568,7 @@ await batch.commit();
           ? Math.max(0, effectiveActiveRoom.blackTimeMs - elapsed)
           : effectiveActiveRoom.blackTimeMs,
     };
-  }, [effectiveActiveRoom, nowMs]);
+  }, [effectiveActiveRoom, nowMs, useWsTransport]);
 
   // Low-time WebAudio alerts + automatic Firebase timeout claiming for live matches
   useEffect(() => {
@@ -3484,6 +3918,15 @@ await batch.commit();
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <span
+            dir="ltr"
+            title={tabSessionId}
+            className="text-[11px] font-mono px-2 py-1 rounded-md border border-slate-700/80 bg-slate-900/75 text-cyan-300"
+          >
+            {isGuestSession
+              ? `${language === 'ar' ? 'ضيف' : 'Guest'} · ${tabSessionId.slice(-8)}`
+              : `ID · ${tabSessionId.slice(-8)}`}
+          </span>
           {user ? (
             <>
               <span className="text-xs sm:text-sm font-semibold text-slate-200">
@@ -3562,30 +4005,6 @@ await batch.commit();
               </div>
             </div>
           )}
-        </div>
-      )}
-
-      {pendingInviteCode && !user && (
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl border border-amber-400/60 bg-amber-500/15 text-amber-100 text-xs sm:text-sm">
-          <div className="flex items-center gap-2">
-            <Lock className="w-4 h-4 text-amber-300 shrink-0" />
-            <span>
-              {language === 'ar'
-                ? `دعوة خاصة للانضمام للغرفة (${pendingInviteCode}) — سجّل الدخول للاتصال الفوري بالمنافس.`
-                : `Private room invite (${pendingInviteCode}) — sign in to join your opponent immediately.`}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              clearAuthError();
-              setShowAuthModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-300 hover:bg-amber-200 rounded-lg transition-colors cursor-pointer shrink-0"
-          >
-            <LogIn className="w-3.5 h-3.5" />
-            <span>{copy.cloudSignInBtn}</span>
-          </button>
         </div>
       )}
 
@@ -4900,7 +5319,7 @@ await batch.commit();
                 </button>
               )}
 
-              {isCloudMode && user && (
+              {user && (
                 <button
                   type="button"
                   disabled={exitActionBusy}
@@ -4922,7 +5341,7 @@ await batch.commit();
         </div>
       )}
 
-      {effectiveActiveRoom && (!isCloudMode || isCloudMatchParticipant) && (
+      {effectiveActiveRoom && (useWsTransport || !isCloudMode || isCloudMatchParticipant) && (
         <FloatingMatchChatBubble
           roomId={effectiveActiveRoom.roomId}
           roomTitle={effectiveActiveRoom.title}

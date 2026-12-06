@@ -79,6 +79,7 @@ const RESERVED_FIXED_SERVER_ROUTES = {
   vaultPolicy: '/api/v2/vault/policy',
   onlineBootstrap: '/api/v2/online/bootstrap',
   onlineProfile: '/api/v2/online/profile',
+  onlineLeave: '/api/v2/online/leave',
   cloudNodes: '/api/v2/cloud/nodes',
   humanAuthConfig: '/api/v2/auth/human-config',
   humanAuthVerify: '/api/v2/auth/verify-human',
@@ -1379,19 +1380,19 @@ async function startServer() {
     async (req: Request, res: Response) => {
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
         playerId?: unknown;
+        sessionId?: unknown;
         name?: unknown;
         country?: unknown;
         platform?: unknown;
       };
       const fbIdToken = extractHeaderValue(req, 'x-firebase-id-token');
+      const rawPlayerId = typeof body.playerId === 'string' ? body.playerId.trim() : '';
+      const rawSessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
       let authenticatedUid = '';
+
       if (hasValidServerApiKey(req) && !fbIdToken) {
-        authenticatedUid = typeof body.playerId === 'string' ? body.playerId.trim() : '';
-      } else {
-        if (!fbIdToken) {
-          res.status(401).json({ error: 'تسجيل الدخول عبر Firebase مطلوب لتحديث ملف اللاعب.' });
-          return;
-        }
+        authenticatedUid = rawPlayerId;
+      } else if (fbIdToken) {
         const verified = await verifyFirebaseIdTokenDetailed(fbIdToken);
         if (!verified.ok) {
           res.status(verified.retryable ? 503 : 401).json({
@@ -1402,22 +1403,27 @@ async function startServer() {
           return;
         }
         authenticatedUid = verified.uid;
-        if (
-          typeof body.playerId === 'string' &&
-          body.playerId.trim() &&
-          body.playerId.trim() !== authenticatedUid
-        ) {
+        if (rawPlayerId && rawPlayerId !== authenticatedUid) {
           res.status(403).json({ error: 'غير مصرح بتحديث ملف لاعب آخر.' });
           return;
         }
+      } else if (
+        /^[a-zA-Z0-9_-]{8,128}$/.test(rawSessionId) &&
+        rawPlayerId === `guest_${rawSessionId}`
+      ) {
+        authenticatedUid = rawPlayerId;
+      } else {
+        res.status(401).json({ error: 'هوية الجلسة أو تسجيل الدخول عبر Firebase مطلوب.' });
+        return;
       }
+
       if (!authenticatedUid) {
         res.status(400).json({ error: 'معرّف اللاعب الموثق مطلوب.' });
         return;
       }
       const profile = onlineChessHub.registerProfileHttp(
         authenticatedUid,
-        typeof body.name === 'string' ? body.name : 'Player',
+        typeof body.name === 'string' ? body.name : 'لاعب شطرنج',
         typeof body.country === 'string' ? body.country : 'INTL',
         typeof body.platform === 'string' ? body.platform : undefined
       );
@@ -1426,6 +1432,51 @@ async function startServer() {
         profile,
         leaderboard: onlineChessHub.getLeaderboardSnapshot(),
       });
+    }
+  );
+
+  app.post(
+    SERVER_ROUTES.onlineLeave,
+    requireVerifiedCaller,
+    async (req: Request, res: Response) => {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        playerId?: unknown;
+        sessionId?: unknown;
+      };
+      const fbIdToken = extractHeaderValue(req, 'x-firebase-id-token');
+      const rawPlayerId = typeof body.playerId === 'string' ? body.playerId.trim() : '';
+      const rawSessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+
+      let targetPlayerId = '';
+      if (fbIdToken) {
+        const verified = await verifyFirebaseIdTokenDetailed(fbIdToken);
+        if (!verified.ok) {
+          res.status(verified.retryable ? 503 : 401).json({
+            error: verified.message,
+            code: verified.errorCode,
+          });
+          return;
+        }
+        if (rawPlayerId && rawPlayerId !== verified.uid) {
+          res.status(403).json({ error: 'غير مصرح بمغادرة غرفة لاعب آخر.' });
+          return;
+        }
+        targetPlayerId = verified.uid;
+      } else if (
+        /^[a-zA-Z0-9_-]{8,128}$/.test(rawSessionId) &&
+        rawPlayerId === `guest_${rawSessionId}`
+      ) {
+        targetPlayerId = rawPlayerId;
+      } else {
+        res.status(401).json({ error: 'بيانات الجلسة غير صالحة للمغادرة.' });
+        return;
+      }
+
+      const left = onlineChessHub.forceLeavePlayerSession(
+        targetPlayerId,
+        rawSessionId || undefined
+      );
+      res.json({ ok: true, left });
     }
   );
 
