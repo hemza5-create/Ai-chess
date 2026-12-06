@@ -67,6 +67,7 @@ export class OnlineChessWsClient {
   private reconnectTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private reconnectAttempt = 0;
   private isAuthenticated = false;
+  private hasConnectedOnce = false;
   private readonly externalServerUrl: string;
   private readonly externalServerId: string;
   private readonly identity: OnlineWsIdentity;
@@ -182,6 +183,7 @@ export class OnlineChessWsClient {
       switch (frame.type) {
         case 'welcome':
           this.isAuthenticated = true;
+          this.hasConnectedOnce = true;
           this.reconnectAttempt = 0;
           this.callbacks.onStatusChange?.('connected');
           this.callbacks.onWelcome?.(frame);
@@ -251,6 +253,10 @@ export class OnlineChessWsClient {
 
   private scheduleReconnect(): void {
     if (this.disposed || this.reconnectTimer) return;
+    if (!this.hasConnectedOnce && this.reconnectAttempt >= 1) {
+      this.callbacks.onStatusChange?.('disconnected');
+      return;
+    }
     this.callbacks.onStatusChange?.('reconnecting');
     const delay = Math.min(8000, 600 * Math.pow(1.6, Math.min(this.reconnectAttempt, 5)));
     this.reconnectAttempt += 1;

@@ -4,7 +4,10 @@
  */
 import { useEffect, useState } from 'react';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { getAppCheckHeaderToken, testFirestoreConnection } from '../firebase/firebaseApp.ts';
+import {
+  getAppCheckHeaderToken,
+  measureFirestoreConnection,
+} from '../firebase/firebaseApp.ts';
 import { createAttestedChallenge } from '../security/antiReverseGuard.ts';
 import type { ClientPlatform } from '../types/onlineChess.ts';
 
@@ -924,7 +927,7 @@ export async function fetchServerCloudNodes(
 }
 
 export async function probeFirebaseHttps(
-  timeoutMs = 6000,
+  timeoutMs = 5000,
   maxAttempts = 2
 ): Promise<{ reachable: boolean; latencyMs: number | null; errorReason?: string }> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -933,41 +936,21 @@ export async function probeFirebaseHttps(
 
   let lastReason = '';
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
-    let timedOut = false;
     try {
-      const ok = await Promise.race<boolean>([
-        testFirestoreConnection().catch((err) => {
-          lastReason = err instanceof Error ? err.message : String(err);
-          return false;
-        }),
-        new Promise<boolean>((resolve) => {
-          timer = globalThis.setTimeout(() => {
-            timedOut = true;
-            lastReason = `timeout-${timeoutMs}ms`;
-            resolve(false);
-          }, timeoutMs);
-        }),
-      ]);
-      const endedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (ok) {
+      const probe = await measureFirestoreConnection(attempt > 1, timeoutMs);
+      if (probe.reachable) {
         return {
           reachable: true,
-          latencyMs: Math.max(1, Math.round(endedAt - startedAt)),
+          latencyMs: probe.latencyMs,
         };
       }
-      if (!timedOut && !lastReason) {
-        lastReason = 'firestore-unreachable';
-      }
+      lastReason = probe.errorReason || 'firestore-unreachable';
     } catch (err) {
       lastReason = err instanceof Error ? err.message : String(err);
-    } finally {
-      if (timer !== null) globalThis.clearTimeout(timer);
     }
 
     if (attempt < maxAttempts) {
-      await delayMs(400 * attempt);
+      await delayMs(350 * attempt + Math.round(Math.random() * 120));
     }
   }
 

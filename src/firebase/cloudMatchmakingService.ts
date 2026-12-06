@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   getDoc,
   getDocFromServer,
   getDocs,
@@ -37,9 +38,13 @@ import {
 import {
   auth,
   db,
+  getAppCheckHeaderToken,
   getFirebaseIdToken,
   handleFirestoreError,
+  markFirestoreHealthy,
   OperationType,
+  refreshFirestoreConnection,
+  testFirestoreConnection,
 } from './firebaseApp.ts';
 import {
   API_ROUTES,
@@ -304,9 +309,34 @@ function requireSignedInUid(expectedUid?: string): string {
   return currentUid;
 }
 
-async function getDocPreferServer<T>(ref: DocumentReference<T>) {
+const SERVER_READ_TIMEOUT_MS = 4500;
+
+async function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
   try {
-    return await getDocFromServer(ref);
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = globalThis.setTimeout(() => {
+          reject(createCodedCloudError('deadline-exceeded', `Firestore read timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      globalThis.clearTimeout(timer);
+    }
+  }
+}
+
+async function getDocPreferServer<T>(ref: DocumentReference<T>) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return await getDoc(ref);
+  }
+  try {
+    const snap = await raceWithTimeout(getDocFromServer(ref), SERVER_READ_TIMEOUT_MS);
+    markFirestoreHealthy();
+    return snap;
   } catch (err) {
     const details = extractCloudErrorDetails(err);
     if (details.code === 'permission-denied' || details.code === 'not-found') {
@@ -317,8 +347,13 @@ async function getDocPreferServer<T>(ref: DocumentReference<T>) {
 }
 
 async function getDocsPreferServer<T>(q: Query<T>) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return await getDocs(q);
+  }
   try {
-    return await getDocsFromServer(q);
+    const snap = await raceWithTimeout(getDocsFromServer(q), SERVER_READ_TIMEOUT_MS);
+    markFirestoreHealthy();
+    return snap;
   } catch (err) {
     const details = extractCloudErrorDetails(err);
     if (details.code === 'permission-denied') {
@@ -329,16 +364,27 @@ async function getDocsPreferServer<T>(q: Query<T>) {
 }
 
 async function fetchAuthoritativeElo(uid: string): Promise<number> {
+  let timeoutId: ReturnType<typeof globalThis.setTimeout> | null = null;
   try {
-    const snap = await getDocPreferServer(doc(db, 'rankings', uid));
-    if (snap.exists()) {
-      const rawElo = Number((snap.data() as Record<string, unknown>).elo);
+    const timedOut = Symbol('elo_timeout');
+    const snapOrTimeout = await Promise.race([
+      getDocPreferServer(doc(db, 'rankings', uid)),
+      new Promise<symbol>((resolve) => {
+        timeoutId = globalThis.setTimeout(() => resolve(timedOut), 2500);
+      }),
+    ]);
+    if (typeof snapOrTimeout !== 'symbol' && snapOrTimeout.exists()) {
+      const rawElo = Number((snapOrTimeout.data() as Record<string, unknown>).elo);
       if (Number.isFinite(rawElo) && rawElo >= 400 && rawElo <= 3500) {
         return Math.round(rawElo);
       }
     }
   } catch {
     // Fallback to default starting Elo if ranking profile is not created yet
+  } finally {
+    if (timeoutId !== null) {
+      globalThis.clearTimeout(timeoutId);
+    }
   }
   return 1200;
 }
@@ -575,6 +621,8 @@ function enrichErrorWithCode(error: unknown): unknown {
   return error;
 }
 
+const FIRESTORE_RETRY_BACKOFF_MS = [350, 900, 1800] as const;
+
 async function withFirestoreRetry<T>(
   operationType: OperationType,
   path: string,
@@ -584,7 +632,9 @@ async function withFirestoreRetry<T>(
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      return await fn();
+      const res = await fn();
+      markFirestoreHealthy();
+      return res;
     } catch (error) {
       lastError = error;
       const details = extractCloudErrorDetails(error);
@@ -605,7 +655,14 @@ async function withFirestoreRetry<T>(
         code: details.code || 'unknown',
         message: details.message,
       });
-      await delayMs(attempt * 450 + Math.round(Math.random() * 150));
+      if (details.isAuth && auth.currentUser) {
+        await getFirebaseIdToken(true).catch(() => null);
+      } else if (details.code === 'unavailable' || details.message.toLowerCase().includes('offline')) {
+        await enableNetwork(db).catch(() => undefined);
+      }
+      const baseDelay =
+        FIRESTORE_RETRY_BACKOFF_MS[Math.min(attempt - 1, FIRESTORE_RETRY_BACKOFF_MS.length - 1)];
+      await delayMs(baseDelay + Math.round(Math.random() * 180));
     }
   }
   handleFirestoreError(enrichErrorWithCode(lastError), operationType, path);
@@ -617,6 +674,8 @@ export async function prewarmMatchConnection(
 ): Promise<void> {
   await Promise.all([
     auth.currentUser ? getFirebaseIdToken(false).catch(() => null) : Promise.resolve(null),
+    getAppCheckHeaderToken().catch(() => null),
+    testFirestoreConnection(false).catch(() => false),
     prewarmAuthorizedBackendSession(externalServerUrl, externalServerId).catch(() => null),
   ]);
 }
@@ -643,7 +702,7 @@ export interface SnapshotSyncCallbacks {
   onRecovered?: () => void;
 }
 
-const SNAPSHOT_RETRY_BACKOFF_MS = [700, 1500, 3000, 5000] as const;
+const SNAPSHOT_RETRY_BACKOFF_MS = [650, 1400, 2800, 4800] as const;
 
 function subscribeResilientSnapshot(
   operationType: OperationType,
@@ -659,6 +718,7 @@ function subscribeResilientSnapshot(
   let activeUnsub: Unsubscribe | null = null;
   let retryTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   let onlineHandler: (() => void) | null = null;
+  let visibilityHandler: (() => void) | null = null;
 
   const clearRecoveryHooks = () => {
     if (retryTimer !== null) {
@@ -668,6 +728,10 @@ function subscribeResilientSnapshot(
     if (onlineHandler && typeof window !== 'undefined') {
       window.removeEventListener('online', onlineHandler);
       onlineHandler = null;
+    }
+    if (visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', visibilityHandler);
+      visibilityHandler = null;
     }
   };
 
@@ -679,6 +743,21 @@ function subscribeResilientSnapshot(
         // ignore unsubscribe cleanup issues
       }
       activeUnsub = null;
+    }
+  };
+
+  const registerWakeListeners = (trigger: () => void) => {
+    if (typeof window !== 'undefined') {
+      onlineHandler = trigger;
+      window.addEventListener('online', onlineHandler, { once: true });
+    }
+    if (typeof document !== 'undefined') {
+      visibilityHandler = () => {
+        if (document.visibilityState !== 'hidden') {
+          trigger();
+        }
+      };
+      document.addEventListener('visibilitychange', visibilityHandler);
     }
   };
 
@@ -709,37 +788,37 @@ function subscribeResilientSnapshot(
 
           if (details.isAuth && auth.currentUser) {
             void getFirebaseIdToken(true).catch(() => null);
+          } else if (details.code === 'unavailable' || details.isTimeout) {
+            void refreshFirestoreConnection(false).catch(() => false);
           }
 
-          const delay =
+          const baseDelay =
             SNAPSHOT_RETRY_BACKOFF_MS[Math.min(retryAttempt - 1, SNAPSHOT_RETRY_BACKOFF_MS.length - 1)];
+          const delay = baseDelay + Math.round(Math.random() * 280);
           const triggerRetry = () => {
             if (disposed) return;
             clearRecoveryHooks();
             subscribeOnce();
           };
           retryTimer = globalThis.setTimeout(triggerRetry, delay);
-          if (typeof window !== 'undefined') {
-            onlineHandler = triggerRetry;
-            window.addEventListener('online', onlineHandler, { once: true });
-          }
+          registerWakeListeners(triggerRetry);
           return;
         }
 
-        // Retries exhausted or non-retryable failure -> report structured error AND allow auto-reattach on browser online
+        // Retries exhausted or non-retryable failure -> report structured error AND auto-reattach on online/visible
         reportSnapshotError(error, operationType, path, onError);
-        if (details.isRetryable && typeof window !== 'undefined') {
-          onlineHandler = () => {
+        if (details.isRetryable) {
+          registerWakeListeners(() => {
             if (disposed) return;
             retryAttempt = 0;
             subscribeOnce();
-          };
-          window.addEventListener('online', onlineHandler, { once: true });
+          });
         }
       },
       () => {
         if (disposed) return;
         retryAttempt = 0;
+        markFirestoreHealthy();
         if (wasReconnecting) {
           wasReconnecting = false;
           syncCallbacks?.onRecovered?.();
@@ -1494,7 +1573,7 @@ export async function createCloudRoom(
   timeControlId: OnlineTimeControlId,
   preferredSide: 'random' | 'w' | 'b',
   isPrivate: boolean
-): Promise<string> {
+): Promise<{ matchId: string; initialDoc: FirestoreMatchDoc }> {
   const selfUid = requireSignedInUid(selfProfile.playerId);
   const authoritativeElo = await fetchAuthoritativeElo(selfUid);
   const tc = ONLINE_TIME_CONTROLS[timeControlId] ?? ONLINE_TIME_CONTROLS['5+0'];
@@ -1510,19 +1589,23 @@ export async function createCloudRoom(
 
   const matchId = generateId('match');
   const writeStartedAt = Date.now();
+  const initialFen = new Chess().fen();
+  const sanitizedTitle = sanitizeRoomTitle(titleRaw, myName);
 
   for (let codeAttempt = 0; codeAttempt < 4; codeAttempt++) {
     const code = generateRoomCode();
     try {
-      const existingCodeSnap = await getDocPreferServer(doc(db, 'roomCodes', code)).catch(() => null);
-      if (existingCodeSnap?.exists()) {
-        continue;
+      if (codeAttempt > 0) {
+        const existingCodeSnap = await getDocPreferServer(doc(db, 'roomCodes', code)).catch(() => null);
+        if (existingCodeSnap?.exists()) {
+          continue;
+        }
       }
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'matches', matchId), {
+
+      const baseMatchDoc: Omit<FirestoreMatchDoc, 'createdAt' | 'updatedAt'> = {
         matchId,
         code,
-        title: sanitizeRoomTitle(titleRaw, myName),
+        title: sanitizedTitle,
         timeControlId,
         isPrivate,
         status: 'waiting',
@@ -1537,7 +1620,7 @@ export async function createCloudRoom(
         blackCountry: side === 'b' ? myCountry : '',
         blackPlatform: side === 'b' ? myPlatform : 'web',
         blackElo: side === 'b' ? authoritativeElo : 0,
-        fen: new Chess().fen(),
+        fen: initialFen,
         turn: 'w',
         whiteTimeMs: tc.initialMs,
         blackTimeMs: tc.initialMs,
@@ -1549,6 +1632,11 @@ export async function createCloudRoom(
         winner: '',
         endReason: '',
         drawOfferBy: '',
+      };
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'matches', matchId), {
+        ...baseMatchDoc,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1571,8 +1659,14 @@ export async function createCloudRoom(
         })
         .catch(() => undefined);
 
-      await deleteDoc(doc(db, 'matchmakingQueue', selfUid)).catch(() => undefined);
-      return matchId;
+      void deleteDoc(doc(db, 'matchmakingQueue', selfUid)).catch(() => undefined);
+
+      const initialDoc: FirestoreMatchDoc = {
+        ...baseMatchDoc,
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      };
+      return { matchId, initialDoc };
     } catch (err) {
       const details = extractCloudErrorDetails(err);
       if (details.code === 'permission-denied' && codeAttempt < 3) {
@@ -1783,10 +1877,10 @@ export async function submitCloudMove(
     endReason?: string;
   } | null = null;
 
-  // Server-authoritative chess legality, turn-ownership, and clock verification (with retry & token recovery)
+  // Server-authoritative chess legality, turn-ownership, and clock verification (fast failover to atomic Firestore tx)
   const validateUrl = buildApiUrl(API_ROUTES.chessValidateMove);
   if (validateUrl) {
-    const maxAttempts = 3;
+    const maxAttempts = 2;
     let forceRefreshFbToken = false;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -1795,7 +1889,7 @@ export async function submitCloudMove(
         if (!fbToken) {
           if (attempt < maxAttempts) {
             forceRefreshFbToken = true;
-            await delayMs(250 * attempt);
+            await delayMs(200 * attempt);
             continue;
           }
           throw createCodedCloudError(
@@ -1829,7 +1923,7 @@ export async function submitCloudMove(
               blackUid: match.blackUid,
             }),
           },
-          9000
+          3500
         );
 
         const parsed = await safeParseJsonBody<{

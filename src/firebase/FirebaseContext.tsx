@@ -1,15 +1,30 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  TotpMultiFactorGenerator,
+  onAuthStateChanged,
+  type MultiFactorInfo,
+  type MultiFactorResolver,
+  type User,
+} from 'firebase/auth';
 import {
   auth,
   FIREBASE_PROJECT_ID,
+  extractMultiFactorResolver,
+  getEnrolledMfaFactors,
+  getLastKnownFirestoreLatencyMs,
+  measureFirestoreConnection,
   parseFirebaseAuthError,
   refreshFirebaseAuthToken,
   refreshFirestoreConnection,
   registerWithEmail as registerWithEmailRaw,
+  reloadCurrentAuthUser,
+  resolveTotpSignInChallenge,
   sendPasswordReset as sendPasswordResetRaw,
+  signInAsGuestAnonymously,
   signInWithEmail as signInWithEmailRaw,
+  signInWithGooglePopup,
   signOutFirebase,
+  subscribeFirestoreActivity,
   updateFirebaseDisplayName,
   type ParsedFirebaseAuthError,
 } from './firebaseApp.ts';
@@ -30,12 +45,21 @@ interface FirebaseContextValue {
   user: User | null;
   authReady: boolean;
   cloudReachable: boolean;
+  cloudLatencyMs: number | null;
   lastSyncAt: number | null;
   authBusy: boolean;
   authError: string | null;
   authErrorInfo: ParsedFirebaseAuthError | null;
+  anonymousAuthErrorCode: string | null;
+  enrolledMfaFactors: MultiFactorInfo[];
+  pendingMfaResolver: MultiFactorResolver | null;
   recheckCloudConnection: (force?: boolean) => Promise<boolean>;
+  signInAsGuest: () => Promise<User | null>;
   signInWithEmail: (email: string, password: string) => Promise<User | null>;
+  signInWithGoogle: () => Promise<User | null>;
+  resolveMfaSignIn: (verificationCode: string) => Promise<User | null>;
+  cancelMfaSignIn: () => void;
+  refreshAuthUser: () => Promise<User | null>;
   registerWithEmail: (email: string, password: string, displayName?: string) => Promise<User | null>;
   updateAccountDisplayName: (displayName: string) => Promise<boolean>;
   sendPasswordReset: (email: string) => Promise<boolean>;
@@ -47,12 +71,21 @@ const FirebaseContext = createContext<FirebaseContextValue>({
   user: null,
   authReady: false,
   cloudReachable: true,
+  cloudLatencyMs: null,
   lastSyncAt: null,
   authBusy: false,
   authError: null,
   authErrorInfo: null,
+  anonymousAuthErrorCode: null,
+  enrolledMfaFactors: [],
+  pendingMfaResolver: null,
   recheckCloudConnection: async () => true,
+  signInAsGuest: async () => null,
   signInWithEmail: async () => null,
+  signInWithGoogle: async () => null,
+  resolveMfaSignIn: async () => null,
+  cancelMfaSignIn: () => undefined,
+  refreshAuthUser: async () => null,
   registerWithEmail: async () => null,
   updateAccountDisplayName: async () => false,
   sendPasswordReset: async () => false,
@@ -123,7 +156,7 @@ function normalizeRuntimeError(err: unknown): {
   return { message, isTransientFirebaseOrNetwork };
 }
 
-const FIRESTORE_RECONNECT_INTERVAL_MS = 12_000;
+const FIRESTORE_RECONNECT_BACKOFF_MS = [4_000, 8_000, 15_000, 25_000, 40_000] as const;
 const FIRESTORE_VISIBILITY_RECHECK_COOLDOWN_MS = 15_000;
 const AUTH_TOKEN_REFRESH_INTERVAL_MS = 40 * 60_000;
 
@@ -132,22 +165,39 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [, setProfileTick] = useState<number>(0);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [cloudReachable, setCloudReachable] = useState<boolean>(true);
+  const [cloudLatencyMs, setCloudLatencyMs] = useState<number | null>(() =>
+    getLastKnownFirestoreLatencyMs()
+  );
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
   const [authBusy, setAuthBusy] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authErrorInfo, setAuthErrorInfo] = useState<ParsedFirebaseAuthError | null>(null);
-  const isCheckingRef = useRef<boolean>(false);
+  const [anonymousAuthErrorCode, setAnonymousAuthErrorCode] = useState<string | null>(null);
+  const [pendingMfaResolver, setPendingMfaResolver] = useState<MultiFactorResolver | null>(null);
+  const isCheckingRef = useRef<Promise<boolean> | null>(null);
   const cloudReachableRef = useRef<boolean>(true);
   const lastVerifiedAtRef = useRef<number>(0);
 
-  // Tracks single-active-session verification so duplicate logins/tabs are never admitted
+  // Tracks single-active-session verification so duplicate registered logins/tabs are never admitted
   const explicitAuthInProgressRef = useRef<boolean>(false);
   const activeVerifiedUidRef = useRef<string | null>(null);
   const inFlightClaimRef = useRef<Map<string, Promise<boolean>>>(new Map());
   const blockedSameBrowserUidRef = useRef<string | null>(null);
+  const inFlightGuestRef = useRef<Promise<User | null> | null>(null);
+  const anonymousDisabledRef = useRef<boolean>(false);
+  const suppressAutoAnonymousRef = useRef<boolean>(false);
 
   const recheckCloudConnection = useCallback(async (force = false): Promise<boolean> => {
-    if (isCheckingRef.current) return cloudReachableRef.current;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      cloudReachableRef.current = false;
+      setCloudReachable(false);
+      return false;
+    }
+
+    if (isCheckingRef.current) {
+      return isCheckingRef.current;
+    }
+
     const now = Date.now();
     if (
       !force &&
@@ -157,32 +207,114 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     ) {
       return true;
     }
-    isCheckingRef.current = true;
-    try {
-      const ok = await refreshFirestoreConnection();
-      cloudReachableRef.current = ok;
-      setCloudReachable(ok);
-      if (ok) {
-        const verifiedAt = Date.now();
-        lastVerifiedAtRef.current = verifiedAt;
-        setLastSyncAt(verifiedAt);
-        if (auth.currentUser) {
-          void refreshFirebaseAuthToken();
+
+    const task = (async (): Promise<boolean> => {
+      try {
+        let ok: boolean;
+        if (force || !cloudReachableRef.current) {
+          ok = await refreshFirestoreConnection(force);
+        } else {
+          const res = await measureFirestoreConnection(false);
+          ok = res.reachable;
         }
+        cloudReachableRef.current = ok;
+        setCloudReachable(ok);
+        const latestLatency = getLastKnownFirestoreLatencyMs();
+        if (latestLatency !== null) {
+          setCloudLatencyMs(latestLatency);
+        }
+        if (ok) {
+          const verifiedAt = Date.now();
+          lastVerifiedAtRef.current = verifiedAt;
+          setLastSyncAt(verifiedAt);
+          if (auth.currentUser) {
+            void refreshFirebaseAuthToken();
+          }
+        }
+        return ok;
+      } catch {
+        cloudReachableRef.current = false;
+        setCloudReachable(false);
+        return false;
+      } finally {
+        isCheckingRef.current = null;
       }
-      return ok;
-    } catch {
-      cloudReachableRef.current = false;
-      setCloudReachable(false);
-      return false;
-    } finally {
-      isCheckingRef.current = false;
-    }
+    })();
+
+    isCheckingRef.current = task;
+    return task;
   }, []);
+
+  const signInAsGuest = useCallback(async (): Promise<User | null> => {
+    const existing = auth.currentUser;
+    if (existing) {
+      if (existing.isAnonymous) {
+        blockedSameBrowserUidRef.current = null;
+        activeVerifiedUidRef.current = existing.uid;
+        setUser(existing);
+        setAuthReady(true);
+        setAnonymousAuthErrorCode(null);
+        return existing;
+      }
+      if (activeVerifiedUidRef.current === existing.uid) {
+        return existing;
+      }
+    }
+
+    if (inFlightGuestRef.current) {
+      return inFlightGuestRef.current;
+    }
+
+    const task = (async (): Promise<User | null> => {
+      try {
+        const guestUser = await signInAsGuestAnonymously();
+        anonymousDisabledRef.current = false;
+        suppressAutoAnonymousRef.current = false;
+        blockedSameBrowserUidRef.current = null;
+        activeVerifiedUidRef.current = guestUser.uid;
+        setAnonymousAuthErrorCode(null);
+        setUser(guestUser);
+        setAuthReady(true);
+        if (!cloudReachableRef.current) {
+          void recheckCloudConnection(true);
+        }
+        return guestUser;
+      } catch (err) {
+        const parsed = parseFirebaseAuthError(err);
+        if (
+          parsed.code === 'auth/operation-not-allowed' ||
+          parsed.code === 'auth/admin-restricted-operation'
+        ) {
+          anonymousDisabledRef.current = true;
+        }
+        setAnonymousAuthErrorCode(parsed.code);
+        console.warn('[FirebaseAuth] Anonymous guest sign-in warning:', parsed.code, parsed.message);
+        return null;
+      } finally {
+        inFlightGuestRef.current = null;
+      }
+    })();
+
+    inFlightGuestRef.current = task;
+    return task;
+  }, [recheckCloudConnection]);
 
   const verifyAndActivateSession = useCallback(
     async (candidateUser: User, explicitAttempt: boolean): Promise<boolean> => {
       const uid = candidateUser.uid;
+      if (candidateUser.isAnonymous) {
+        blockedSameBrowserUidRef.current = null;
+        activeVerifiedUidRef.current = uid;
+        suppressAutoAnonymousRef.current = false;
+        setAnonymousAuthErrorCode(null);
+        setUser(candidateUser);
+        setAuthReady(true);
+        if (!cloudReachableRef.current) {
+          void recheckCloudConnection(true);
+        }
+        return true;
+      }
+
       const existingPromise = inFlightClaimRef.current.get(uid);
       if (existingPromise) {
         return existingPromise;
@@ -192,7 +324,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         try {
           await claimUserSessionLock(uid);
           blockedSameBrowserUidRef.current = null;
+          suppressAutoAnonymousRef.current = false;
           activeVerifiedUidRef.current = uid;
+          setAnonymousAuthErrorCode(null);
           setUser(candidateUser);
           setAuthError(null);
           setAuthErrorInfo(null);
@@ -205,6 +339,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           setUser(null);
 
           if (err instanceof AuthSessionConflictError) {
+            suppressAutoAnonymousRef.current = true;
             setAuthError(err.message);
             setAuthErrorInfo(buildConflictErrorInfo(err.message));
             if (err.origin === 'same_browser') {
@@ -220,6 +355,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           // Fail-closed for explicit sign-in attempts if the lock cannot be verified
           const parsed = parseFirebaseAuthError(err);
           if (explicitAttempt) {
+            suppressAutoAnonymousRef.current = true;
             setAuthError(parsed.message);
             setAuthErrorInfo(parsed);
             await signOutFirebase().catch(() => undefined);
@@ -260,6 +396,22 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   useEffect(() => {
     void recheckCloudConnection(true);
 
+    const unsubActivity = subscribeFirestoreActivity((timestampMs) => {
+      lastVerifiedAtRef.current = timestampMs;
+      cloudReachableRef.current = true;
+      setCloudReachable(true);
+      setLastSyncAt(timestampMs);
+      const latestLatency = getLastKnownFirestoreLatencyMs();
+      if (latestLatency !== null) {
+        setCloudLatencyMs(latestLatency);
+      }
+    });
+
+    const handleOffline = () => {
+      cloudReachableRef.current = false;
+      setCloudReachable(false);
+    };
+
     const handleOnline = () => {
       void recheckCloudConnection(true).then((ok) => {
         const pendingUser = auth.currentUser;
@@ -271,13 +423,21 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           !explicitAuthInProgressRef.current
         ) {
           void verifyAndActivateSession(pendingUser, false);
+        } else if (
+          ok &&
+          !pendingUser &&
+          !explicitAuthInProgressRef.current &&
+          !suppressAutoAnonymousRef.current &&
+          !anonymousDisabledRef.current
+        ) {
+          void signInAsGuest();
         }
       });
     };
 
     const handleVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void recheckCloudConnection(false);
+      void recheckCloudConnection(!cloudReachableRef.current);
     };
 
     const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
@@ -307,6 +467,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
 
     if (typeof window !== 'undefined') {
+      window.addEventListener('offline', handleOffline);
       window.addEventListener('online', handleOnline);
       window.addEventListener('unhandledrejection', handleUnhandledRejection);
       window.addEventListener('error', handleWindowError);
@@ -323,6 +484,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           blockedSameBrowserUidRef.current = null;
           setUser(null);
           setAuthReady(true);
+          if (
+            !explicitAuthInProgressRef.current &&
+            !suppressAutoAnonymousRef.current &&
+            !anonymousDisabledRef.current
+          ) {
+            void signInAsGuest();
+          }
           return;
         }
 
@@ -332,6 +500,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
 
         if (activeVerifiedUidRef.current === nextUser.uid) {
+          setUser(nextUser);
+          setAuthReady(true);
+          return;
+        }
+
+        if (nextUser.isAnonymous) {
+          activeVerifiedUidRef.current = nextUser.uid;
           setUser(nextUser);
           setAuthReady(true);
           return;
@@ -349,8 +524,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
 
     return () => {
+      unsubActivity();
       unsub();
       if (typeof window !== 'undefined') {
+        window.removeEventListener('offline', handleOffline);
         window.removeEventListener('online', handleOnline);
         window.removeEventListener('unhandledrejection', handleUnhandledRejection);
         window.removeEventListener('error', handleWindowError);
@@ -359,11 +536,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         document.removeEventListener('visibilitychange', handleVisible);
       }
     };
-  }, [recheckCloudConnection, verifyAndActivateSession]);
+  }, [recheckCloudConnection, signInAsGuest, verifyAndActivateSession]);
 
-  // Enforce active session lease heartbeat, same-browser tab guard, and remote takeover listener
+  // Enforce active session lease heartbeat, same-browser tab guard, and remote takeover listener ONLY for registered accounts
   useEffect(() => {
-    const uid = user?.uid;
+    const uid = user && !user.isAnonymous ? user.uid : undefined;
     if (!uid) return;
 
     const stopBrowserOwnership = startBrowserTabOwnership(uid, () => {
@@ -398,20 +575,44 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       unsubLock();
       stopBrowserOwnership();
     };
-  }, [handleActiveSessionRevoked, user?.uid]);
+  }, [handleActiveSessionRevoked, user]);
 
-  // Auto-reconnect polling only while cloud connectivity is degraded
+  // Adaptive exponential-backoff reconnect only while cloud connectivity is degraded and tab is visible
   useEffect(() => {
     if (cloudReachable) return;
 
-    const reconnectId = globalThis.setInterval(() => {
-      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
-      if (online) {
-        void recheckCloudConnection(true);
-      }
-    }, FIRESTORE_RECONNECT_INTERVAL_MS);
+    let cancelled = false;
+    let attempt = 0;
+    let timerId: ReturnType<typeof globalThis.setTimeout> | null = null;
 
-    return () => globalThis.clearInterval(reconnectId);
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const baseDelay =
+        FIRESTORE_RECONNECT_BACKOFF_MS[
+          Math.min(attempt, FIRESTORE_RECONNECT_BACKOFF_MS.length - 1)
+        ];
+      const jitter = Math.round(Math.random() * 500);
+      timerId = globalThis.setTimeout(async () => {
+        if (cancelled) return;
+        const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+        const visible =
+          typeof document === 'undefined' || document.visibilityState !== 'hidden';
+        if (online && visible) {
+          attempt += 1;
+          const ok = await recheckCloudConnection(true);
+          if (ok || cancelled) return;
+        }
+        scheduleNext();
+      }, baseDelay + jitter);
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        globalThis.clearTimeout(timerId);
+      }
+    };
   }, [cloudReachable, recheckCloudConnection]);
 
   // Proactive Firebase Auth ID token refresh while user session is active
@@ -430,6 +631,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setAuthBusy(true);
       setAuthError(null);
       setAuthErrorInfo(null);
+      setPendingMfaResolver(null);
       explicitAuthInProgressRef.current = true;
       try {
         const signedUser = await signInWithEmailRaw(email, password);
@@ -437,6 +639,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setAuthReady(true);
         return claimed ? signedUser : null;
       } catch (err) {
+        const resolver = extractMultiFactorResolver(err);
+        if (resolver) {
+          setPendingMfaResolver(resolver);
+          return null;
+        }
         const parsed = parseFirebaseAuthError(err);
         setAuthError(parsed.message);
         setAuthErrorInfo(parsed);
@@ -449,11 +656,98 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [verifyAndActivateSession]
   );
 
+  const signInWithGoogle = useCallback(async (): Promise<User | null> => {
+    setAuthBusy(true);
+    setAuthError(null);
+    setAuthErrorInfo(null);
+    setPendingMfaResolver(null);
+    explicitAuthInProgressRef.current = true;
+    try {
+      const signedUser = await signInWithGooglePopup();
+      const claimed = await verifyAndActivateSession(signedUser, true);
+      setAuthReady(true);
+      return claimed ? signedUser : null;
+    } catch (err) {
+      const resolver = extractMultiFactorResolver(err);
+      if (resolver) {
+        setPendingMfaResolver(resolver);
+        return null;
+      }
+      const parsed = parseFirebaseAuthError(err);
+      setAuthError(parsed.message);
+      setAuthErrorInfo(parsed);
+      return null;
+    } finally {
+      explicitAuthInProgressRef.current = false;
+      setAuthBusy(false);
+    }
+  }, [verifyAndActivateSession]);
+
+  const resolveMfaSignIn = useCallback(
+    async (verificationCode: string): Promise<User | null> => {
+      if (!pendingMfaResolver) return null;
+      const totpHint =
+        pendingMfaResolver.hints.find((h) => h.factorId === TotpMultiFactorGenerator.FACTOR_ID) ??
+        pendingMfaResolver.hints[0];
+      if (!totpHint) {
+        const parsed = parseFirebaseAuthError(new Error('No TOTP factor found on account.'));
+        setAuthError(parsed.message);
+        setAuthErrorInfo(parsed);
+        return null;
+      }
+
+      setAuthBusy(true);
+      setAuthError(null);
+      setAuthErrorInfo(null);
+      explicitAuthInProgressRef.current = true;
+      try {
+        const resolvedUser = await resolveTotpSignInChallenge(
+          pendingMfaResolver,
+          totpHint.uid,
+          verificationCode
+        );
+        setPendingMfaResolver(null);
+        const claimed = await verifyAndActivateSession(resolvedUser, true);
+        setAuthReady(true);
+        return claimed ? resolvedUser : null;
+      } catch (err) {
+        const parsed = parseFirebaseAuthError(err);
+        setAuthError(parsed.message);
+        setAuthErrorInfo(parsed);
+        return null;
+      } finally {
+        explicitAuthInProgressRef.current = false;
+        setAuthBusy(false);
+      }
+    },
+    [pendingMfaResolver, verifyAndActivateSession]
+  );
+
+  const cancelMfaSignIn = useCallback(() => {
+    setPendingMfaResolver(null);
+    setAuthError(null);
+    setAuthErrorInfo(null);
+  }, []);
+
+  const refreshAuthUser = useCallback(async (): Promise<User | null> => {
+    try {
+      const reloaded = await reloadCurrentAuthUser();
+      if (reloaded) {
+        setUser(reloaded);
+        setProfileTick((n) => n + 1);
+      }
+      return reloaded;
+    } catch {
+      return auth.currentUser;
+    }
+  }, []);
+
   const registerWithEmail = useCallback(
     async (email: string, password: string, displayName?: string): Promise<User | null> => {
       setAuthBusy(true);
       setAuthError(null);
       setAuthErrorInfo(null);
+      setPendingMfaResolver(null);
       explicitAuthInProgressRef.current = true;
       try {
         const createdUser = await registerWithEmailRaw(email, password, displayName);
@@ -510,22 +804,28 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const signOut = useCallback(async () => {
-    const activeUid = activeVerifiedUidRef.current || auth.currentUser?.uid || '';
-    if (activeUid && (await probeSameBrowserOwner(activeUid))) {
+    const current = auth.currentUser;
+    const isRegistered = Boolean(current && !current.isAnonymous);
+    const activeUid = activeVerifiedUidRef.current || current?.uid || '';
+
+    if (isRegistered && activeUid && (await probeSameBrowserOwner(activeUid))) {
       // If another active tab owns IndexedDB auth, clear only local state instead of killing Tab 1
       blockedSameBrowserUidRef.current = null;
       activeVerifiedUidRef.current = null;
       setUser(null);
       setAuthError(null);
       setAuthErrorInfo(null);
+      setPendingMfaResolver(null);
       return;
     }
 
     setAuthBusy(true);
     setAuthError(null);
     setAuthErrorInfo(null);
+    setPendingMfaResolver(null);
+    suppressAutoAnonymousRef.current = false;
     try {
-      if (activeUid) {
+      if (isRegistered && activeUid) {
         await runPreSignOutCleanups(activeUid);
         await releaseUserSessionLock(activeUid);
       }
@@ -541,9 +841,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const clearAuthError = useCallback(() => {
+    suppressAutoAnonymousRef.current = false;
     setAuthError(null);
     setAuthErrorInfo(null);
+    setAnonymousAuthErrorCode(null);
   }, []);
+
+  const enrolledMfaFactors = getEnrolledMfaFactors(user);
 
   return (
     <FirebaseContext.Provider
@@ -551,12 +855,21 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         user,
         authReady,
         cloudReachable,
+        cloudLatencyMs,
         lastSyncAt,
         authBusy,
         authError,
         authErrorInfo,
+        anonymousAuthErrorCode,
+        enrolledMfaFactors,
+        pendingMfaResolver,
         recheckCloudConnection,
+        signInAsGuest,
         signInWithEmail,
+        signInWithGoogle,
+        resolveMfaSignIn,
+        cancelMfaSignIn,
+        refreshAuthUser,
         registerWithEmail,
         updateAccountDisplayName,
         sendPasswordReset,

@@ -30,6 +30,7 @@ import { SecurityKeyVaultTab } from './components/SecurityKeyVaultTab.tsx';
 import { OnlinePlayPage, type OnlineWorkspaceTabTarget } from './components/OnlinePlayPage.tsx';
 import { DeveloperPortalModal } from './components/DeveloperPortalModal.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
+import { TwoFactorModal } from './components/TwoFactorModal.tsx';
 import { LanguageSwitcher } from './components/LanguageSwitcher.tsx';
 import { SmartTopRefreshBar } from './components/SmartTopRefreshBar.tsx';
 import { useFirebase } from './firebase/FirebaseContext.tsx';
@@ -97,6 +98,7 @@ export default function App() {
     authBusy,
     authError,
     authErrorInfo,
+    enrolledMfaFactors,
     signOut: signOutUser,
     clearAuthError,
   } = useFirebase();
@@ -187,6 +189,7 @@ export default function App() {
   // Hidden AI_CHESS portal & shared in-memory Key Vault admin session
   const [showDeveloperPortal, setShowDeveloperPortal] = useState<boolean>(false);
   const [showHeaderAuthModal, setShowHeaderAuthModal] = useState<boolean>(false);
+  const [showTwoFactorModal, setShowTwoFactorModal] = useState<boolean>(false);
   const [vaultAdminToken, setVaultAdminToken] = useState<string>('');
   const isVaultAdminUnlocked = Boolean(vaultAdminToken);
   const brandTapTimesRef = useRef<number[]>([]);
@@ -766,19 +769,35 @@ export default function App() {
                 </span>
               )}
 
-              {firebaseUser ? (
-                <button
-                  type="button"
-                  disabled={authBusy || (activeWorkspaceTab === 'online' && isLiveMatchLocked)}
-                  onClick={() => void signOutUser()}
-                  title={firebaseUser.email || firebaseUser.displayName || 'Firebase Auth'}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-200 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5 text-rose-300 shrink-0" />
-                  <span className="max-w-[120px] truncate">
-                    {firebaseUser.displayName || firebaseUser.email || 'Account'}
-                  </span>
-                </button>
+              {firebaseUser && !firebaseUser.isAnonymous ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => setShowTwoFactorModal(true)}
+                    title={language === 'ar' ? 'إعدادات المصادقة الثنائية (2FA)' : 'Two-Factor Authentication (2FA)'}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-bold rounded-lg border transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                      enrolledMfaFactors.length > 0
+                        ? 'text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/50'
+                        : 'text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/50'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>{enrolledMfaFactors.length > 0 ? '2FA ✓' : '2FA'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={authBusy || (activeWorkspaceTab === 'online' && isLiveMatchLocked)}
+                    onClick={() => void signOutUser()}
+                    title={firebaseUser.email || firebaseUser.displayName || 'Firebase Auth'}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-200 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                    <span className="max-w-[120px] truncate">
+                      {firebaseUser.displayName || firebaseUser.email || 'Account'}
+                    </span>
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
@@ -1175,6 +1194,13 @@ export default function App() {
         <AuthModal
           language={language}
           onClose={() => setShowHeaderAuthModal(false)}
+        />
+      )}
+
+      {showTwoFactorModal && (
+        <TwoFactorModal
+          language={language}
+          onClose={() => setShowTwoFactorModal(false)}
         />
       )}
     </div>

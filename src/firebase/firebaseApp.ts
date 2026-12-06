@@ -6,11 +6,25 @@ import {
   type AppCheck,
 } from 'firebase/app-check';
 import {
+  EmailAuthProvider,
+  GoogleAuthProvider,
+  TotpMultiFactorGenerator,
   createUserWithEmailAndPassword,
+  getMultiFactorResolver,
+  multiFactor,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
+  sendEmailVerification,
   sendPasswordResetEmail,
+  signInAnonymously,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   updateProfile,
+  type MultiFactorError,
+  type MultiFactorInfo,
+  type MultiFactorResolver,
+  type TotpSecret,
   type User,
 } from 'firebase/auth';
 import {
@@ -20,6 +34,7 @@ import {
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
+  waitForPendingWrites,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -157,52 +172,347 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function testFirestoreConnection(): Promise<boolean> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    const code =
-      error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-        ? (error as { code: string }).code
-        : '';
-    const message = error instanceof Error ? error.message : String(error);
+export interface FirestoreProbeResult {
+  reachable: boolean;
+  latencyMs: number | null;
+  errorReason?: string;
+}
 
-    if (
-      code === 'unavailable' ||
-      code === 'not-found' ||
-      code === 'failed-precondition' ||
-      message.toLowerCase().includes('the client is offline')
-    ) {
-      console.error('Please check your Firebase configuration (Firestore unreachable or offline):', code || message);
-      return false;
+const FIRESTORE_PROBE_TIMEOUT_MS = 4000;
+const FIRESTORE_PROBE_CACHE_TTL_MS = 10_000;
+
+let inFlightProbe: Promise<FirestoreProbeResult> | null = null;
+let inFlightRefresh: Promise<boolean> | null = null;
+let lastProbeSuccessAt = 0;
+let lastProbeLatencyMs: number | null = null;
+let lastFirestoreActivityEmitAt = 0;
+const firestoreActivityListeners = new Set<(timestampMs: number) => void>();
+
+export function markFirestoreHealthy(latencyMs?: number): void {
+  const now = Date.now();
+  lastProbeSuccessAt = now;
+  if (typeof latencyMs === 'number' && Number.isFinite(latencyMs) && latencyMs > 0) {
+    lastProbeLatencyMs = Math.round(latencyMs);
+  }
+  if (now - lastFirestoreActivityEmitAt < 1000 && firestoreActivityListeners.size > 0) {
+    return;
+  }
+  lastFirestoreActivityEmitAt = now;
+  for (const listener of firestoreActivityListeners) {
+    try {
+      listener(now);
+    } catch {
+      // ignore listener exceptions
     }
-
-    if (code === 'permission-denied' || message.includes('permission-denied')) {
-      return true;
-    }
-
-    console.warn('Firestore connection check returned unexpected error:', code || message);
-    return false;
   }
 }
 
-export async function refreshFirestoreConnection(): Promise<boolean> {
-  const alreadyReachable = await testFirestoreConnection();
-  if (alreadyReachable) {
-    return true;
-  }
+export function subscribeFirestoreActivity(listener: (timestampMs: number) => void): () => void {
+  firestoreActivityListeners.add(listener);
+  return () => {
+    firestoreActivityListeners.delete(listener);
+  };
+}
+
+export function getLastKnownFirestoreLatencyMs(): number | null {
+  return lastProbeLatencyMs;
+}
+
+export async function flushFirestorePendingWrites(timeoutMs = 1500): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
   try {
-    await enableNetwork(db).catch(() => undefined);
+    await Promise.race([
+      waitForPendingWrites(db),
+      new Promise<void>((resolve) => {
+        timer = globalThis.setTimeout(resolve, timeoutMs);
+      }),
+    ]);
   } catch {
-    // ignore enableNetwork errors when recovering connectivity
+    // ignore pending write flush errors
+  } finally {
+    if (timer !== null) {
+      globalThis.clearTimeout(timer);
+    }
   }
-  return testFirestoreConnection();
+}
+
+export async function measureFirestoreConnection(
+  force = false,
+  timeoutMs = FIRESTORE_PROBE_TIMEOUT_MS
+): Promise<FirestoreProbeResult> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { reachable: false, latencyMs: null, errorReason: 'navigator-offline' };
+  }
+
+  const now = Date.now();
+  if (!force && lastProbeSuccessAt > 0 && now - lastProbeSuccessAt < FIRESTORE_PROBE_CACHE_TTL_MS) {
+    return {
+      reachable: true,
+      latencyMs: lastProbeLatencyMs,
+    };
+  }
+
+  if (inFlightProbe) {
+    return inFlightProbe;
+  }
+
+  const task = (async (): Promise<FirestoreProbeResult> => {
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let timeoutId: ReturnType<typeof globalThis.setTimeout> | null = null;
+    try {
+      const timedOut = Symbol('firestore_probe_timeout');
+      const result = await Promise.race([
+        getDocFromServer(doc(db, 'test', 'connection')).then(() => true),
+        new Promise<symbol>((resolve) => {
+          timeoutId = globalThis.setTimeout(() => resolve(timedOut), timeoutMs);
+        }),
+      ]);
+      const endedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const latencyMs = Math.max(1, Math.round(endedAt - startedAt));
+      if (result === timedOut) {
+        console.warn('Firestore connection check timed out.');
+        return { reachable: false, latencyMs: null, errorReason: `timeout-${timeoutMs}ms` };
+      }
+      markFirestoreHealthy(latencyMs);
+      return { reachable: true, latencyMs };
+    } catch (error) {
+      const endedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const latencyMs = Math.max(1, Math.round(endedAt - startedAt));
+      const code =
+        error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+          ? (error as { code: string }).code
+          : '';
+      const message = error instanceof Error ? error.message : String(error);
+
+      if (code === 'permission-denied' || message.includes('permission-denied')) {
+        markFirestoreHealthy(latencyMs);
+        return { reachable: true, latencyMs };
+      }
+
+      if (
+        code === 'unavailable' ||
+        code === 'not-found' ||
+        code === 'failed-precondition' ||
+        message.toLowerCase().includes('the client is offline')
+      ) {
+        console.error('Please check your Firebase configuration (Firestore unreachable or offline):', code || message);
+        return { reachable: false, latencyMs: null, errorReason: code || message };
+      }
+
+      console.warn('Firestore connection check returned unexpected error:', code || message);
+      return { reachable: false, latencyMs: null, errorReason: code || message };
+    } finally {
+      if (timeoutId !== null) {
+        globalThis.clearTimeout(timeoutId);
+      }
+      inFlightProbe = null;
+    }
+  })();
+
+  inFlightProbe = task;
+  return task;
+}
+
+export async function testFirestoreConnection(force = false): Promise<boolean> {
+  const res = await measureFirestoreConnection(force);
+  return res.reachable;
+}
+
+export async function refreshFirestoreConnection(force = true): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+  if (inFlightRefresh) {
+    return inFlightRefresh;
+  }
+
+  const task = (async (): Promise<boolean> => {
+    try {
+      const firstProbe = await measureFirestoreConnection(force);
+      if (firstProbe.reachable) {
+        void flushFirestorePendingWrites();
+        return true;
+      }
+      await enableNetwork(db).catch(() => undefined);
+      const retryProbe = await measureFirestoreConnection(true);
+      if (retryProbe.reachable) {
+        void flushFirestorePendingWrites();
+      }
+      return retryProbe.reachable;
+    } finally {
+      inFlightRefresh = null;
+    }
+  })();
+
+  inFlightRefresh = task;
+  return task;
+}
+
+const ANON_AUTH_TIMEOUT_MS = 8000;
+let lastAnonymousAuthErrorCode: string | null = null;
+
+export function getLastAnonymousAuthErrorCode(): string | null {
+  return lastAnonymousAuthErrorCode;
+}
+
+export async function signInAsGuestAnonymously(): Promise<User> {
+  let timeoutId: ReturnType<typeof globalThis.setTimeout> | null = null;
+  try {
+    const result = await Promise.race([
+      signInAnonymously(auth),
+      new Promise<never>((_, reject) => {
+        timeoutId = globalThis.setTimeout(() => {
+          const timeoutErr = new Error('auth/network-request-failed: Anonymous sign-in timed out.') as Error & {
+            code: string;
+          };
+          timeoutErr.code = 'auth/network-request-failed';
+          reject(timeoutErr);
+        }, ANON_AUTH_TIMEOUT_MS);
+      }),
+    ]);
+    lastAnonymousAuthErrorCode = null;
+    return result.user;
+  } catch (err) {
+    lastAnonymousAuthErrorCode = parseFirebaseAuthError(err).code;
+    throw err;
+  } finally {
+    if (timeoutId !== null) {
+      globalThis.clearTimeout(timeoutId);
+    }
+  }
 }
 
 export async function signInWithEmail(email: string, password: string): Promise<User> {
   const result = await signInWithEmailAndPassword(auth, email.trim(), password);
   return result.user;
+}
+
+export async function signInWithGooglePopup(): Promise<User> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const result = await signInWithPopup(auth, provider);
+  return result.user;
+}
+
+export function extractMultiFactorResolver(err: unknown): MultiFactorResolver | null {
+  const code =
+    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
+  if (code !== 'auth/multi-factor-auth-required') {
+    return null;
+  }
+  try {
+    return getMultiFactorResolver(auth, err as MultiFactorError);
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveTotpSignInChallenge(
+  resolver: MultiFactorResolver,
+  enrollmentId: string,
+  verificationCode: string
+): Promise<User> {
+  const cleanedCode = verificationCode.replace(/\s+/g, '').trim();
+  const assertion = TotpMultiFactorGenerator.assertionForSignIn(enrollmentId, cleanedCode);
+  const cred = await resolver.resolveSignIn(assertion);
+  return cred.user;
+}
+
+export function getEnrolledMfaFactors(targetUser: User | null = auth.currentUser): MultiFactorInfo[] {
+  if (!targetUser || targetUser.isAnonymous) return [];
+  try {
+    return [...multiFactor(targetUser).enrolledFactors];
+  } catch {
+    return [];
+  }
+}
+
+export async function reloadCurrentAuthUser(): Promise<User | null> {
+  const current = auth.currentUser;
+  if (!current) return null;
+  await current.reload();
+  return auth.currentUser;
+}
+
+export async function sendAccountEmailVerification(): Promise<void> {
+  const current = auth.currentUser;
+  if (!current || current.isAnonymous) {
+    throw new Error('Sign in with a registered account first.');
+  }
+  await sendEmailVerification(current);
+}
+
+export async function reauthenticateCurrentUserWithPassword(password: string): Promise<void> {
+  const current = auth.currentUser;
+  if (!current || !current.email) {
+    throw new Error('No email account is currently signed in.');
+  }
+  const credential = EmailAuthProvider.credential(current.email, password);
+  await reauthenticateWithCredential(current, credential);
+}
+
+export async function reauthenticateCurrentUserWithGoogle(): Promise<void> {
+  const current = auth.currentUser;
+  if (!current || current.isAnonymous) {
+    throw new Error('No Google account is currently signed in.');
+  }
+  const provider = new GoogleAuthProvider();
+  if (current.email) {
+    provider.setCustomParameters({ login_hint: current.email, prompt: 'select_account' });
+  }
+  await reauthenticateWithPopup(current, provider);
+}
+
+export interface TotpEnrollmentDraft {
+  secret: TotpSecret;
+  secretKey: string;
+  qrCodeUrl: string;
+}
+
+export async function beginTotpMfaEnrollment(accountLabel?: string): Promise<TotpEnrollmentDraft> {
+  const current = auth.currentUser;
+  if (!current || current.isAnonymous) {
+    throw new Error('Sign in with a registered Gmail or email account first.');
+  }
+  const mfaUser = multiFactor(current);
+  const session = await mfaUser.getSession();
+  const secret = await TotpMultiFactorGenerator.generateSecret(session);
+  const label = (accountLabel || current.email || current.displayName || current.uid).trim();
+  const qrCodeUrl = secret.generateQrCodeUrl(label, 'AI Chess');
+  return {
+    secret,
+    secretKey: secret.secretKey,
+    qrCodeUrl,
+  };
+}
+
+export async function completeTotpMfaEnrollment(
+  secret: TotpSecret,
+  verificationCode: string,
+  friendlyName = 'Authenticator App'
+): Promise<MultiFactorInfo[]> {
+  const current = auth.currentUser;
+  if (!current || current.isAnonymous) {
+    throw new Error('Sign in with a registered Gmail or email account first.');
+  }
+  const cleanedCode = verificationCode.replace(/\s+/g, '').trim();
+  const assertion = TotpMultiFactorGenerator.assertionForEnrollment(secret, cleanedCode);
+  await multiFactor(current).enroll(assertion, friendlyName.trim() || 'Authenticator App');
+  await current.reload().catch(() => undefined);
+  return getEnrolledMfaFactors(auth.currentUser);
+}
+
+export async function unenrollMfaFactor(factorUid: string): Promise<MultiFactorInfo[]> {
+  const current = auth.currentUser;
+  if (!current || current.isAnonymous) {
+    throw new Error('Sign in with a registered Gmail or email account first.');
+  }
+  await multiFactor(current).unenroll(factorUid);
+  await current.reload().catch(() => undefined);
+  return getEnrolledMfaFactors(auth.currentUser);
 }
 
 export async function registerWithEmail(
@@ -256,6 +566,18 @@ export function parseFirebaseAuthError(err: unknown): ParsedFirebaseAuthError {
     'auth/network-request-failed',
     'auth/operation-not-supported-in-this-environment',
     'auth/operation-not-allowed',
+    'auth/admin-restricted-operation',
+    'auth/multi-factor-auth-required',
+    'auth/requires-recent-login',
+    'auth/unverified-email',
+    'auth/invalid-verification-code',
+    'auth/totp-challenge-timeout',
+    'auth/maximum-second-factor-count-exceeded',
+    'auth/second-factor-already-in-use',
+    'auth/unsupported-first-factor',
+    'auth/popup-closed-by-user',
+    'auth/popup-blocked',
+    'auth/account-exists-with-different-credential',
     'auth/invalid-email',
     'auth/invalid-credential',
     'auth/wrong-password',
