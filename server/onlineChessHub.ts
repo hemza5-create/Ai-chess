@@ -94,7 +94,7 @@ type OnlineWsServerMessage =
 
 const RANKINGS_STORE_FILE = path.resolve(process.cwd(), '.online-chess-rankings.json');
 const VALID_COUNTRY_CODES = new Set(COUNTRY_OPTIONS.map((c) => c.code));
-const VALID_PLATFORMS = new Set<ClientPlatform>(['web', 'android', 'ios', 'desktop', 'pwa']);
+const VALID_PLATFORMS = new Set<ClientPlatform>(['web', 'android']);
 const PLAYER_ID_REGEX = /^[a-zA-Z0-9_-]{8,128}$/;
 
 interface MatchQueueEntry {
@@ -176,15 +176,16 @@ function sanitizeCountryCode(raw: unknown): string {
 
 function sanitizePlatform(raw: unknown): ClientPlatform {
   if (typeof raw !== 'string') return 'web';
-  const lower = raw.trim().toLowerCase() as ClientPlatform;
-  return VALID_PLATFORMS.has(lower) ? lower : 'web';
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'android') return 'android';
+  return 'web';
 }
 
 function sanitizePlatformFilter(raw: unknown): PlatformFilter {
   if (typeof raw !== 'string') return 'all';
   const lower = raw.trim().toLowerCase();
-  if (lower === 'all') return 'all';
-  return VALID_PLATFORMS.has(lower as ClientPlatform) ? (lower as ClientPlatform) : 'all';
+  if (lower === 'web' || lower === 'android') return lower;
+  return 'all';
 }
 
 function sanitizeTargetCountry(raw: unknown): string {
@@ -363,13 +364,10 @@ export class OnlineChessHub {
     const counts: Record<ClientPlatform, number> = {
       web: 0,
       android: 0,
-      ios: 0,
-      desktop: 0,
-      pwa: 0,
     };
     for (const pid of this.playerSockets.keys()) {
       const p = this.store.profiles[pid];
-      const plat = p?.platform && VALID_PLATFORMS.has(p.platform) ? p.platform : 'web';
+      const plat: ClientPlatform = p?.platform === 'android' ? 'android' : 'web';
       counts[plat] += 1;
     }
     return counts;
@@ -1556,6 +1554,9 @@ export class OnlineChessHub {
     candidate: MatchQueueEntry,
     now: number
   ): boolean {
+    if (!VALID_PLATFORMS.has(seeker.platform) || !VALID_PLATFORMS.has(candidate.platform)) {
+      return false;
+    }
     const seekerWaitMs = Math.max(0, now - seeker.joinedAt);
     const candWaitMs = Math.max(0, now - candidate.joinedAt);
     const maxWaitMs = Math.max(seekerWaitMs, candWaitMs);
@@ -1588,9 +1589,11 @@ export class OnlineChessHub {
     seeker: MatchQueueEntry,
     now: number
   ): boolean {
+    if (!VALID_PLATFORMS.has(seeker.platform)) return false;
     if (room.isPrivate || room.status !== 'waiting') return false;
     const hostSeat = room.white ?? room.black;
     if (!hostSeat || hostSeat.playerId === seeker.playerId || !hostSeat.connected) return false;
+    if (!VALID_PLATFORMS.has(hostSeat.platform)) return false;
 
     const waitMs = Math.max(0, now - seeker.joinedAt, now - room.createdAt);
     if (waitMs < 30_000 && room.timeControlId !== seeker.timeControlId) return false;

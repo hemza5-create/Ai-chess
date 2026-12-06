@@ -58,7 +58,7 @@ import {
   safeParseJsonBody,
 } from '../utils/networkAndServer.ts';
 
-const VALID_PLATFORMS = new Set<ClientPlatform>(['web', 'android', 'ios', 'desktop', 'pwa']);
+const VALID_PLATFORMS = new Set<ClientPlatform>(['web', 'android']);
 const VALID_COUNTRY_CODES = new Set(COUNTRY_OPTIONS.map((c) => c.code));
 
 export interface CloudQueueTicket {
@@ -66,6 +66,7 @@ export interface CloudQueueTicket {
   displayName: string;
   country: string;
   platform: ClientPlatform;
+  isAutoSearchEligible: boolean;
   elo: number;
   timeControlId: OnlineTimeControlId;
   targetPlatform: PlatformFilter;
@@ -127,8 +128,21 @@ function sanitizeTargetCountry(raw: string): string {
 }
 
 function sanitizePlatform(raw: string): ClientPlatform {
-  const lower = raw.trim().toLowerCase() as ClientPlatform;
-  return VALID_PLATFORMS.has(lower) ? lower : 'web';
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'android') return 'android';
+  return 'web';
+}
+
+function sanitizePlatformFilter(raw: string): PlatformFilter {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'web' || lower === 'android') return lower;
+  return 'all';
+}
+
+function isAutoSearchEligiblePlatform(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const lower = raw.trim().toLowerCase();
+  return lower === 'web' || lower === 'android';
 }
 
 function sanitizeRoomTitle(raw: string, fallback: string): string {
@@ -883,14 +897,16 @@ export function subscribeCloudLeaderboard(
 }
 
 function mapQueueTicketDoc(id: string, raw: Record<string, unknown>): CloudQueueTicket {
+  const rawPlatform = String(raw.platform ?? 'web');
   return {
     uid: String(raw.uid ?? id),
     displayName: String(raw.displayName ?? 'Player'),
     country: String(raw.country ?? 'INTL'),
-    platform: sanitizePlatform(String(raw.platform ?? 'web')),
+    platform: sanitizePlatform(rawPlatform),
+    isAutoSearchEligible: isAutoSearchEligiblePlatform(rawPlatform),
     elo: Number(raw.elo ?? 1200),
     timeControlId: (raw.timeControlId as OnlineTimeControlId) ?? '5+0',
-    targetPlatform: (raw.targetPlatform as PlatformFilter) ?? 'all',
+    targetPlatform: sanitizePlatformFilter(String(raw.targetPlatform ?? 'all')),
     targetCountry: String(raw.targetCountry ?? 'ALL'),
     status: raw.status === 'matched' ? 'matched' : 'searching',
     matchedMatchId: String(raw.matchedMatchId ?? ''),
@@ -1288,7 +1304,7 @@ export function findBestCloudQueueCandidate(
   selfPlatformRaw: ClientPlatform,
   selfElo: number,
   timeControlId: OnlineTimeControlId,
-  targetPlatform: PlatformFilter,
+  targetPlatformRaw: PlatformFilter,
   targetCountryRaw: string,
   tickets: CloudQueueTicket[],
   elapsedWaitMs = 0,
@@ -1301,12 +1317,16 @@ export function findBestCloudQueueCandidate(
   const targetCountry = sanitizeTargetCountry(targetCountryRaw);
   const myCountry = sanitizeCountry(selfCountryRaw);
   const myPlatform = sanitizePlatform(selfPlatformRaw);
+  const targetPlatform = sanitizePlatformFilter(targetPlatformRaw);
+  if (!VALID_PLATFORMS.has(myPlatform)) return null;
+
   const relaxFilters = elapsedWaitMs >= 15_000;
   const relaxTimeControl = elapsedWaitMs >= 30_000;
 
   const eligible = tickets
     .filter((cand) => {
       if (cand.uid === selfUid || cand.status !== 'searching') return false;
+      if (!cand.isAutoSearchEligible || !VALID_PLATFORMS.has(cand.platform)) return false;
       if (Math.abs(now - cand.updatedAtMs) > QUEUE_STALE_MS) return false;
 
       if (!relaxTimeControl && cand.timeControlId !== timeControlId) return false;
@@ -1339,7 +1359,7 @@ export function findBestCloudQueueCandidate(
 export function findBestWaitingCloudRoom(
   selfUid: string,
   timeControlId: OnlineTimeControlId,
-  targetPlatform: PlatformFilter,
+  targetPlatformRaw: PlatformFilter,
   targetCountryRaw: string,
   openRooms: OnlineRoomSummary[],
   elapsedWaitMs = 0,
@@ -1350,6 +1370,7 @@ export function findBestWaitingCloudRoom(
       ? referenceServerNowMs
       : getSynchronizedServerNowMs();
   const targetCountry = sanitizeTargetCountry(targetCountryRaw);
+  const targetPlatform = sanitizePlatformFilter(targetPlatformRaw);
   const relaxFilters = elapsedWaitMs >= 15_000;
   const relaxTimeControl = elapsedWaitMs >= 30_000;
 
@@ -1362,7 +1383,7 @@ export function findBestWaitingCloudRoom(
       if (!relaxTimeControl && room.timeControlId !== timeControlId) return false;
 
       const host = room.white ?? room.black;
-      if (!host) return false;
+      if (!host || !VALID_PLATFORMS.has(host.platform)) return false;
 
       if (!relaxFilters) {
         if (targetPlatform !== 'all' && host.platform !== targetPlatform) return false;
@@ -1379,19 +1400,21 @@ export function findBestWaitingCloudRoom(
 export async function startCloudQueueSearch(
   selfProfile: OnlinePlayerProfile,
   timeControlId: OnlineTimeControlId,
-  targetPlatform: PlatformFilter,
+  targetPlatformRaw: PlatformFilter,
   targetCountryRaw: string
 ): Promise<{ matchedMatchId: string | null }> {
   const selfUid = requireSignedInUid(selfProfile.playerId);
   const authoritativeElo = await fetchAuthoritativeElo(selfUid);
+  const myPlatform = sanitizePlatform(selfProfile.platform);
+  const targetPlatform = sanitizePlatformFilter(targetPlatformRaw);
   const verifiedSelfProfile: OnlinePlayerProfile = {
     ...selfProfile,
     playerId: selfUid,
+    platform: myPlatform,
     elo: authoritativeElo,
   };
   const targetCountry = sanitizeTargetCountry(targetCountryRaw);
   const myCountry = sanitizeCountry(verifiedSelfProfile.country);
-  const myPlatform = sanitizePlatform(verifiedSelfProfile.platform);
   const myName = sanitizeDisplayName(verifiedSelfProfile.name);
 
   // 1. Check active queue entries on server for compatible cross-platform players
@@ -2402,60 +2425,68 @@ export async function deleteCloudMatchAndArtifacts(
   const matchRef = doc(db, 'matches', matchId);
   const safeCode = code && /^[A-Z0-9]{6}$/.test(code) ? code : undefined;
 
-  try {
-    const snap = await getDocFromServer(matchRef).catch(() => getDoc(matchRef));
-    if (!snap.exists()) {
-      if (safeCode) {
-        await deleteDoc(doc(db, 'roomCodes', safeCode)).catch(() => undefined);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const snap = await getDocFromServer(matchRef).catch(() => getDoc(matchRef));
+      if (!snap.exists()) {
+        if (safeCode) {
+          await deleteDoc(doc(db, 'roomCodes', safeCode)).catch(() => undefined);
+        }
+        return 'not_found';
       }
-      return 'not_found';
-    }
 
-    const data = snap.data() as FirestoreMatchDoc;
-    if (data.status === 'playing') {
-      return 'still_playing';
-    }
-    if (data.status === 'waiting' && data.createdByUid !== selfUid) {
-      return 'still_playing';
-    }
-    if (data.status === 'finished' && data.whiteUid !== selfUid && data.blackUid !== selfUid) {
-      return 'still_playing';
-    }
+      const data = snap.data() as FirestoreMatchDoc;
+      if (data.status === 'playing') {
+        return 'still_playing';
+      }
+      if (data.status === 'waiting' && data.createdByUid !== selfUid) {
+        return 'still_playing';
+      }
+      if (data.status === 'finished' && data.whiteUid !== selfUid && data.blackUid !== selfUid) {
+        return 'still_playing';
+      }
 
-    const resolvedCode =
-      safeCode ?? (data.code && /^[A-Z0-9]{6}$/.test(data.code) ? data.code : undefined);
+      const resolvedCode =
+        safeCode ?? (data.code && /^[A-Z0-9]{6}$/.test(data.code) ? data.code : undefined);
 
-    const roomCodeRef = resolvedCode ? doc(db, 'roomCodes', resolvedCode) : null;
-    const [chatSnap, roomCodeSnap] = await Promise.all([
-      getDocs(query(collection(db, 'matches', matchId, 'chat'), limit(100))).catch(() => null),
-      roomCodeRef ? getDoc(roomCodeRef).catch(() => null) : Promise.resolve(null),
-    ]);
+      const roomCodeRef = resolvedCode ? doc(db, 'roomCodes', resolvedCode) : null;
+      const [chatSnap, roomCodeSnap] = await Promise.all([
+        getDocs(query(collection(db, 'matches', matchId, 'chat'), limit(250))).catch(() => null),
+        roomCodeRef ? getDoc(roomCodeRef).catch(() => null) : Promise.resolve(null),
+      ]);
 
-    const batch = writeBatch(db);
-    if (chatSnap && !chatSnap.empty) {
-      chatSnap.docs.forEach((chatDoc) => {
-        batch.delete(chatDoc.ref);
-      });
-    }
-    if (roomCodeRef && roomCodeSnap?.exists()) {
-      batch.delete(roomCodeRef);
-    }
-    batch.delete(matchRef);
-    await batch.commit();
-    return 'deleted';
-  } catch (error) {
-    const details = extractCloudErrorDetails(error);
-    if (details.code === 'not-found') {
-      return 'not_found';
-    }
-    // Concurrent delete by opponent can trigger permission-denied if parent match just vanished
-    const checkSnap = await getDoc(matchRef).catch(() => null);
-    if (checkSnap && !checkSnap.exists()) {
+      const batch = writeBatch(db);
+      if (chatSnap && !chatSnap.empty) {
+        chatSnap.docs.forEach((chatDoc) => {
+          batch.delete(chatDoc.ref);
+        });
+      }
+      if (roomCodeRef && roomCodeSnap?.exists()) {
+        batch.delete(roomCodeRef);
+      }
+      batch.delete(matchRef);
+      await batch.commit();
+      void deleteDoc(doc(db, 'matchmakingQueue', selfUid)).catch(() => undefined);
       return 'deleted';
+    } catch (error) {
+      const details = extractCloudErrorDetails(error);
+      if (details.code === 'not-found') {
+        return 'not_found';
+      }
+      // Concurrent delete by opponent can trigger permission-denied if parent match just vanished
+      const checkSnap = await getDoc(matchRef).catch(() => null);
+      if (checkSnap && !checkSnap.exists()) {
+        return 'deleted';
+      }
+      if (details.isRetryable && attempt < 3) {
+        await delayMs(200 * attempt);
+        continue;
+      }
+      console.warn('[CloudCleanup] Could not auto-delete match artifacts:', details.message);
+      return 'not_found';
     }
-    console.warn('[CloudCleanup] Could not auto-delete match artifacts:', details.message);
-    return 'not_found';
   }
+  return 'not_found';
 }
 
 export async function deleteFinishedCloudMatchWhenReady(
@@ -2476,8 +2507,8 @@ export async function deleteFinishedCloudMatchWhenReady(
     return;
   }
 
-  // Wait briefly (polling at 250ms, 650ms, 1200ms) for opponent Elo commit, then delete immediately
-  const waitOffsets = [250, 400, 550];
+  // Brief check so online opponent's Elo settlement succeeds before immediate deletion
+  const waitOffsets = match.endReason === 'abandoned' ? [150, 200] : [150, 250, 350];
   for (const stepMs of waitOffsets) {
     await delayMs(stepMs);
     if (!auth.currentUser || auth.currentUser.uid !== selfUid) {

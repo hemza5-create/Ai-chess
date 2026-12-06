@@ -11,12 +11,10 @@ import {
   Flag,
   Globe2,
   Handshake,
-  Laptop,
   Loader2,
   Lock,
   LogIn,
   LogOut,
-  Monitor,
   Plus,
   Radar,
   RotateCcw,
@@ -152,9 +150,6 @@ const PLAYER_COUNTRY_KEY = 'cvsu_online_player_country_v1';
 const PLATFORM_LABELS: Record<ClientPlatform, Record<SupportedLanguage, string>> = {
   web: { ar: 'ويب', en: 'Web', fr: 'Web', ru: 'Веб', zh: '网页端' },
   android: { ar: 'أندرويد', en: 'Android', fr: 'Android', ru: 'Android', zh: 'Android' },
-  ios: { ar: 'آيفون / iOS', en: 'iOS', fr: 'iOS', ru: 'iOS', zh: 'iOS' },
-  desktop: { ar: 'كمبيوتر', en: 'Desktop', fr: 'Bureau', ru: 'ПК', zh: '桌面端' },
-  pwa: { ar: 'تطبيق ويب PWA', en: 'PWA', fr: 'PWA', ru: 'PWA', zh: 'PWA' },
 };
 
 interface OnlineCopy {
@@ -322,15 +317,15 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     connectingLabel: 'جاري فحص اتصال Firebase...',
     reconnectingLabel: 'إعادة فحص Firebase...',
     autoMatchTitle: 'البحث التلقائي عن لاعبين حقيقيين',
-    autoMatchSubtitle: 'مطابقة ومزامنة فورية مع لاعبين حقيقيين من الويب والأندرويد والكمبيوتر وiOS.',
+    autoMatchSubtitle: 'مطابقة ومزامنة فورية وحصرية بين لاعبي الويب والأندرويد فقط.',
     startAutoSearch: 'بدء البحث',
     cancelAutoSearch: 'إلغاء البحث',
     searchingStatus: 'جاري البحث التلقائي عن لاعب حقيقي...',
-    searchingWidening: 'جاري توسيع نطاق البحث ليشمل جميع المنصات والدول والأزمنة...',
+    searchingWidening: 'جاري توسيع نطاق البحث ليشمل الويب والأندرويد وجميع الدول والأزمنة...',
     searchingNoHumanHint: 'لا يوجد لاعب حقيقي متاح في الطابور حالياً. يستمر البحث تلقائياً فور دخول منافس، أو أنشئ غرفة وشارك رمزها.',
     searchTargetPlatform: 'منصة المنافس',
     searchTargetCountry: 'دولة المنافس',
-    allPlatforms: 'جميع المنصات',
+    allPlatforms: 'الويب والأندرويد (الكل)',
     allCountries: 'جميع الدول',
     activePlatformsNow: 'المتصلون الآن حسب المنصة',
     queuedSeekersLabel: 'في طابور البحث',
@@ -477,23 +472,23 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
   },
   en: {
     pageTitle: 'Global Online Multiplayer Arena',
-    pageSubtitle: 'Large interactive board with automatic matchmaking across real players on Web, Android, Desktop, and iOS.',
+    pageSubtitle: 'Large interactive board with automatic matchmaking across real players on Web and Android.',
     backToWorkspace: 'Back to Main Workspace',
     tabArena: 'Rooms & Matches',
     tabRankings: 'Top Players Rankings',
     connectedLabel: 'Firebase HTTPS Ready',
     connectingLabel: 'Checking Firebase HTTPS...',
     reconnectingLabel: 'Retrying Firebase...',
-    autoMatchTitle: 'Auto-Search Real Cross-Platform Players',
-    autoMatchSubtitle: 'Live matchmaking and board sync across Web, Android, Desktop, iOS, and PWA.',
+    autoMatchTitle: 'Auto-Search Real Players (Web & Android)',
+    autoMatchSubtitle: 'Live matchmaking and board sync exclusively between Web and Android players.',
     startAutoSearch: 'Start Search',
     cancelAutoSearch: 'Cancel Search',
-    searchingStatus: 'Searching for real opponent across platforms...',
-    searchingWidening: 'Widening search across all platforms, countries, and time controls...',
+    searchingStatus: 'Searching for real Web or Android opponent...',
+    searchingWidening: 'Widening search across Web & Android, countries, and time controls...',
     searchingNoHumanHint: 'No real human opponent is in queue right now. Matching continues automatically when someone joins, or create a room and share its code.',
     searchTargetPlatform: 'Target Platform',
     searchTargetCountry: 'Target Country',
-    allPlatforms: 'All Platforms',
+    allPlatforms: 'Web & Android (All)',
     allCountries: 'All Countries',
     activePlatformsNow: 'Connected Now by Platform',
     queuedSeekersLabel: 'In Search Queue',
@@ -647,16 +642,16 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     connectedLabel: 'Firebase HTTPS Prêt',
     connectingLabel: 'Vérification Firebase HTTPS...',
     reconnectingLabel: 'Reconnexion Firebase...',
-    autoMatchTitle: 'Recherche Auto de Vrais Joueurs Multiplateformes',
-    autoMatchSubtitle: 'Appariement et synchronisation en direct sur Web, Android, Bureau, iOS et PWA.',
+    autoMatchTitle: 'Recherche Auto de Vrais Joueurs (Web & Android)',
+    autoMatchSubtitle: 'Appariement et synchronisation en direct exclusivement entre joueurs Web et Android.',
     startAutoSearch: 'Lancer la recherche',
     cancelAutoSearch: 'Annuler la Recherche',
-    searchingStatus: 'Recherche d’un adversaire réel...',
-    searchingWidening: 'Élargissement de la recherche à toutes les plateformes, pays et cadences...',
+    searchingStatus: 'Recherche d’un adversaire Web ou Android...',
+    searchingWidening: 'Élargissement de la recherche à Web & Android, pays et cadences...',
     searchingNoHumanHint: 'Aucun adversaire réel en file pour le moment. La recherche continue automatiquement ou créez un salon à partager.',
     searchTargetPlatform: 'Plateforme cible',
     searchTargetCountry: 'Pays cible',
-    allPlatforms: 'Toutes plateformes',
+    allPlatforms: 'Web & Android (Toutes)',
     allCountries: 'Tous les pays',
     activePlatformsNow: 'Connectés par plateforme',
     queuedSeekersLabel: 'En file d’attente',
@@ -810,16 +805,16 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     connectedLabel: 'Firebase HTTPS Подключён',
     connectingLabel: 'Проверка Firebase HTTPS...',
     reconnectingLabel: 'Перепроверка Firebase...',
-    autoMatchTitle: 'Автопоиск Реальных Игроков с Разных Платформ',
-    autoMatchSubtitle: 'Мгновенный подбор и синхронизация доски на Web, Android, Desktop, iOS и PWA.',
+    autoMatchTitle: 'Автопоиск Реальных Игроков (Web и Android)',
+    autoMatchSubtitle: 'Мгновенный подбор и синхронизация доски исключительно между игроками Web и Android.',
     startAutoSearch: 'Начать поиск',
     cancelAutoSearch: 'Отменить Поиск',
-    searchingStatus: 'Поиск реального игрока на всех платформах...',
-    searchingWidening: 'Расширение поиска на все платформы, страны и контроли времени...',
+    searchingStatus: 'Поиск реального соперника на Web и Android...',
+    searchingWidening: 'Расширение поиска на Web и Android, страны и контроли времени...',
     searchingNoHumanHint: 'Сейчас в очереди нет реальных соперников. Поиск продолжится автоматически или создайте комнату с кодом.',
     searchTargetPlatform: 'Платформа соперника',
     searchTargetCountry: 'Страна соперника',
-    allPlatforms: 'Все платформы',
+    allPlatforms: 'Web и Android (Все)',
     allCountries: 'Все страны',
     activePlatformsNow: 'Онлайн по платформам',
     queuedSeekersLabel: 'В очереди поиска',
@@ -973,16 +968,16 @@ const COPY_BY_LANG: Record<SupportedLanguage, OnlineCopy> = {
     connectedLabel: 'Firebase HTTPS 已连接',
     connectingLabel: '正在检测 Firebase HTTPS...',
     reconnectingLabel: '正在重试 Firebase...',
-    autoMatchTitle: '跨平台真实玩家自动匹配',
-    autoMatchSubtitle: '为网页端、Android、桌面端、iOS 和 PWA 提供实时匹配与棋盘同步。',
+    autoMatchTitle: '真实玩家自动匹配（网页端与 Android）',
+    autoMatchSubtitle: '仅限网页端与 Android 玩家之间的实时自动匹配与棋盘同步。',
     startAutoSearch: '开始搜索',
     cancelAutoSearch: '取消搜索',
-    searchingStatus: '正在跨平台搜索真实对手...',
-    searchingWidening: '正在扩大匹配范围至所有平台、国家和用时规则...',
+    searchingStatus: '正在搜索网页端或 Android 真实对手...',
+    searchingWidening: '正在扩大匹配范围至网页端与 Android、所有国家和用时规则...',
     searchingNoHumanHint: '当前队列中暂无真实对手。新玩家加入后将自动匹配，您也可以创建房间并分享房间码。',
     searchTargetPlatform: '目标平台',
     searchTargetCountry: '目标国家',
-    allPlatforms: '所有平台',
+    allPlatforms: '网页端与 Android（全部）',
     allCountries: '所有国家',
     activePlatformsNow: '各平台当前在线人数',
     queuedSeekersLabel: '正在队列中',
@@ -1210,17 +1205,10 @@ function formatJoinFailureBanner(
 }
 
 function PlatformIcon({ platform, className = 'w-3.5 h-3.5' }: { platform: ClientPlatform; className?: string }) {
-  switch (platform) {
-    case 'android':
-    case 'ios':
-      return <Smartphone className={className} />;
-    case 'desktop':
-      return <Monitor className={className} />;
-    case 'pwa':
-      return <Laptop className={className} />;
-    default:
-      return <Globe2 className={className} />;
+  if (platform === 'android') {
+    return <Smartphone className={className} />;
   }
+  return <Globe2 className={className} />;
 }
 
 export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
@@ -2237,7 +2225,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       }
       if (!scheduledCleanupMatchIdsRef.current.has(matchSnapshot.matchId)) {
         scheduledCleanupMatchIdsRef.current.add(matchSnapshot.matchId);
-        void deleteFinishedCloudMatchWhenReady(matchSnapshot, activePlayerId);
+        void deleteFinishedCloudMatchWhenReady(matchSnapshot, activePlayerId).catch(() => {
+          scheduledCleanupMatchIdsRef.current.delete(matchSnapshot.matchId);
+        });
       }
     };
 
@@ -2462,9 +2452,6 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         onlineByPlatform: {
           web: clientPlatform === 'web' && connStatus === 'connected' ? 1 : 0,
           android: clientPlatform === 'android' && connStatus === 'connected' ? 1 : 0,
-          ios: clientPlatform === 'ios' && connStatus === 'connected' ? 1 : 0,
-          desktop: clientPlatform === 'desktop' && connStatus === 'connected' ? 1 : 0,
-          pwa: clientPlatform === 'pwa' && connStatus === 'connected' ? 1 : 0,
         },
       };
     }
@@ -2473,23 +2460,23 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     const byPlatform: Record<ClientPlatform, number> = {
       web: 0,
       android: 0,
-      ios: 0,
-      desktop: 0,
-      pwa: 0,
     };
     const countedUids = new Set<string>();
     searchingTickets.forEach((t) => {
       countedUids.add(t.uid);
-      byPlatform[t.platform] = (byPlatform[t.platform] ?? 0) + 1;
+      const plat: ClientPlatform = t.platform === 'android' ? 'android' : 'web';
+      byPlatform[plat] = (byPlatform[plat] ?? 0) + 1;
     });
     cloudRooms.forEach((r) => {
       if (r.white && !countedUids.has(r.white.playerId)) {
         countedUids.add(r.white.playerId);
-        byPlatform[r.white.platform] = (byPlatform[r.white.platform] ?? 0) + 1;
+        const plat: ClientPlatform = r.white.platform === 'android' ? 'android' : 'web';
+        byPlatform[plat] = (byPlatform[plat] ?? 0) + 1;
       }
       if (r.black && !countedUids.has(r.black.playerId)) {
         countedUids.add(r.black.playerId);
-        byPlatform[r.black.platform] = (byPlatform[r.black.platform] ?? 0) + 1;
+        const plat: ClientPlatform = r.black.platform === 'android' ? 'android' : 'web';
+        byPlatform[plat] = (byPlatform[plat] ?? 0) + 1;
       }
     });
     if (activePlayerId && !countedUids.has(activePlayerId)) {
@@ -2906,6 +2893,25 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     return true;
   };
 
+  const cleanupFinishedCloudRoomBeforeAction = async () => {
+    if (!isCloudMode || !activeCloudMatchDoc || activeCloudMatchDoc.status !== 'finished') return;
+    const targetDoc = activeCloudMatchDoc;
+    scheduledCleanupMatchIdsRef.current.add(targetDoc.matchId);
+    void deleteCloudMatchAndArtifacts(targetDoc.matchId, targetDoc.code);
+    if (activePlayerId) {
+      try {
+        globalThis.sessionStorage?.removeItem(`${ACTIVE_MATCH_SESSION_KEY_PREFIX}${activePlayerId}`);
+      } catch {
+        // ignore
+      }
+    }
+    lastObservedMatchRef.current = null;
+    setFinishedRoomSummary(null);
+    setActiveCloudMatchId(null);
+    setActiveCloudMatchDoc(null);
+    setCloudChat([]);
+  };
+
   const handleToggleAutoSearch = async () => {
     if (isLiveMatchLocked) {
       setPendingExitAction({ type: 'leave_room' });
@@ -2913,6 +2919,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     }
     setErrorBanner(null);
     if (!(await ensureNetworkReady())) return;
+    await cleanupFinishedCloudRoomBeforeAction();
 
     if (useWsTransport && wsClientRef.current?.isConnected()) {
       if (effectiveMatchmakingStatus.searching) {
@@ -2937,6 +2944,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     }
     setErrorBanner(null);
     if (!(await ensureNetworkReady())) return;
+    await cleanupFinishedCloudRoomBeforeAction();
 
     if (useWsTransport && wsClientRef.current?.isConnected()) {
       setFinishedRoomSummary(null);
@@ -2972,6 +2980,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     if (!cleaned) return;
     setErrorBanner(null);
     if (!(await ensureNetworkReady())) return;
+    await cleanupFinishedCloudRoomBeforeAction();
 
     if (useWsTransport && wsClientRef.current?.isConnected()) {
       setFinishedRoomSummary(null);
@@ -3218,6 +3227,10 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           externalServerId,
           firebaseIdToken: null,
         });
+      }
+      const snap = activeRoomLifecycleRef.current;
+      if (isCloudMode && snap.matchDoc?.status === 'finished' && snap.uid) {
+        void deleteCloudMatchAndArtifacts(snap.matchDoc.matchId, snap.matchDoc.code);
       }
     };
 
@@ -4705,7 +4718,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                       className="w-full px-3 py-2 text-xs sm:text-sm text-white bg-slate-950/45 border border-slate-700/80 rounded-xl disabled:opacity-60 focus:outline-none focus:border-cyan-400"
                     >
                       <option value="all">{copy.allPlatforms}</option>
-                      {(['android', 'web', 'desktop', 'ios', 'pwa'] as ClientPlatform[]).map((plat) => (
+                      {(['web', 'android'] as ClientPlatform[]).map((plat) => (
                         <option key={plat} value={plat}>
                           {PLATFORM_LABELS[plat][language]}
                         </option>
@@ -4741,8 +4754,8 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                       {copy.queuedSeekersLabel}: {effectiveMatchmakingStatus.queueCount}
                     </span>
                   </div>
-                  <div className="grid grid-cols-5 gap-1.5 text-center">
-                    {(['web', 'android', 'desktop', 'ios', 'pwa'] as ClientPlatform[]).map((plat) => (
+                  <div className="grid grid-cols-2 gap-2 text-center">
+                    {(['web', 'android'] as ClientPlatform[]).map((plat) => (
                       <div
                         key={plat}
                         className="p-2 rounded-xl border border-slate-800 bg-slate-950/35"

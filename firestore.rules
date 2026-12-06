@@ -47,8 +47,12 @@ service cloud.firestore {
       return val is string && val.size() >= 3 && val.size() <= 10 && val in ['web', 'android', 'ios', 'desktop', 'pwa'];
     }
 
+    function isAutoSearchPlatform(val) {
+      return val is string && val.size() >= 3 && val.size() <= 7 && val in ['web', 'android'];
+    }
+
     function isValidPlatformFilter(val) {
-      return val is string && val.size() >= 3 && val.size() <= 10 && val in ['all', 'web', 'android', 'ios', 'desktop', 'pwa'];
+      return val is string && val.size() >= 3 && val.size() <= 7 && val in ['all', 'web', 'android'];
     }
 
     function isValidCountryCode(val) {
@@ -179,7 +183,7 @@ service cloud.firestore {
         && isValidId(data.uid)
         && isValidDisplayName(data.displayName)
         && isValidCountryCode(data.country)
-        && isValidPlatform(data.platform)
+        && isAutoSearchPlatform(data.platform)
         && data.elo is int && data.elo >= 400 && data.elo <= 3500
         && isValidTimeControl(data.timeControlId)
         && isValidPlatformFilter(data.targetPlatform)
@@ -557,7 +561,10 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && oppTicket.status == 'matched'
           && oppTicket.matchedMatchId == matchId
-          && oppTicket.matchedByUid == request.auth.uid;
+          && oppTicket.matchedByUid == request.auth.uid
+          && isAutoSearchPlatform(incoming().whitePlatform)
+          && isAutoSearchPlatform(incoming().blackPlatform)
+          && isAutoSearchPlatform(oppTicket.platform);
       }
 
       function isValidJoinWaiting() {

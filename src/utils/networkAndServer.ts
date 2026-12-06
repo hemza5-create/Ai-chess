@@ -64,25 +64,11 @@ export function detectClientPlatform(): ClientPlatform {
   const cap = (globalThis as { Capacitor?: { getPlatform?: () => string; isNativePlatform?: () => boolean } }).Capacitor;
   const capPlatform = cap?.getPlatform?.();
   if (cap?.isNativePlatform?.()) {
-    if (capPlatform === 'ios') return 'ios';
     if (capPlatform === 'android') return 'android';
   }
 
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   if (/Android/i.test(ua)) return 'android';
-  if (/iPhone|iPad|iPod/i.test(ua)) return 'ios';
-
-  if (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(display-mode: standalone)').matches
-  ) {
-    return 'pwa';
-  }
-
-  if (/Electron|Windows NT|Macintosh|X11|Linux x86_64/i.test(ua)) {
-    return 'desktop';
-  }
 
   return 'web';
 }

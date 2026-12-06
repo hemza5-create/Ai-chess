@@ -1,6 +1,6 @@
 export type OnlineTimeControlId = '3+2' | '5+0' | '10+0' | '15+10';
 
-export type ClientPlatform = 'web' | 'android' | 'ios' | 'desktop' | 'pwa';
+export type ClientPlatform = 'web' | 'android';
 export type PlatformFilter = 'all' | ClientPlatform;
 
 export interface OnlineTimeControl {

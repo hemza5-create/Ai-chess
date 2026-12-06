@@ -78,7 +78,7 @@
     },
     "MatchmakingQueueEntry": {
       "title": "MatchmakingQueueEntry",
-      "description": "Cross-platform player search ticket in the global matchmaking waiting queue.",
+      "description": "Cross-platform player search ticket in the global matchmaking waiting queue (Web and Android exclusively).",
       "type": "object",
       "properties": {
         "uid": {
@@ -100,7 +100,7 @@
         },
         "platform": {
           "type": "string",
-          "enum": ["web", "android", "ios", "desktop", "pwa"]
+          "enum": ["web", "android"]
         },
         "elo": {
           "type": "number"
@@ -111,7 +111,7 @@
         },
         "targetPlatform": {
           "type": "string",
-          "enum": ["all", "web", "android", "ios", "desktop", "pwa"]
+          "enum": ["all", "web", "android"]
         },
         "targetCountry": {
           "type": "string",
@@ -158,7 +158,7 @@
     },
     "CloudMatch": {
       "title": "CloudMatch",
-      "description": "Synchronized global chess match room across Web, Android, iOS, Desktop, and PWA.",
+      "description": "Synchronized global chess match room across Web and Android.",
       "type": "object",
       "properties": {
         "matchId": {
@@ -453,7 +453,7 @@
     },
     "/matches/{matchId}": {
       "schema": { "$ref": "#/entities/CloudMatch" },
-      "description": "Global synchronized chess match documents shared across Web, Android, iOS, Desktop, and PWA."
+      "description": "Global synchronized chess match documents shared across Web and Android."
     },
     "/matches/{matchId}/chat/{messageId}": {
       "schema": { "$ref": "#/entities/CloudMatchChat" },
