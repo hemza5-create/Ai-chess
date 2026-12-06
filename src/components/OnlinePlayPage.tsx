@@ -77,7 +77,11 @@ import {
   useOnlineStatus,
   type MultiCloudConfig,
 } from '../utils/networkAndServer.ts';
-import { auth, db, doc } from '../firebase/firebaseApp.ts';
+import {
+  OnlineChessWsClient,
+  sendKeepaliveRoomLeave,
+  type OnlineWsServerFrame,
+} from '../utils/onlineWsClient.ts';
 import { auth } from '../firebase/firebaseApp.ts';
 import { useFirebase } from '../firebase/FirebaseContext.tsx';
 import {
@@ -1564,7 +1568,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           : undefined,
       },
       {
-        onStatusChange: (status) => {
+        onStatusChange: (status: 'connecting' | 'connected' | 'reconnecting' | 'disconnected') => {
           if (status === 'connected') {
             setWsConnected(true);
             setConnStatus('connected');
@@ -1577,7 +1581,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
             setWsConnected(false);
           }
         },
-        onWelcome: (frame) => {
+        onWelcome: (frame: Extract<OnlineWsServerFrame, { type: 'welcome' }>) => {
           setWsConnected(true);
           setConnStatus('connected');
           setWsSelfProfile(frame.selfProfile);
@@ -1591,10 +1595,10 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
             setWsActiveRoom(null);
           }
         },
-        onProfileUpdated: (profile) => {
+        onProfileUpdated: (profile: OnlinePlayerProfile) => {
           setWsSelfProfile(profile);
         },
-        onRoomState: (room) => {
+        onRoomState: (room: OnlineRoomState) => {
           setWsActiveRoom(room);
           setWsOptimisticPatch((prev) =>
             prev && prev.roomId === room.roomId && room.moves.length <= prev.baseMovesLen
@@ -1615,7 +1619,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
             setFinishedRoomSummary(null);
           }
         },
-        onRoomClosed: (roomId) => {
+        onRoomClosed: (roomId: string) => {
           setWsOptimisticPatch(null);
           setConfirmingResign(false);
           setWsActiveRoom((prev) => {
@@ -1623,26 +1627,26 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
             return prev.status === 'finished' ? prev : null;
           });
         },
-        onMatchFound: (room) => {
+        onMatchFound: (room: OnlineRoomState) => {
           setWsActiveRoom(room);
           setWsOptimisticPatch(null);
           setFinishedRoomSummary(null);
           setConfirmingResign(false);
           setViewTab('arena');
         },
-        onLobbyUpdate: (rooms) => {
+        onLobbyUpdate: (rooms: OnlineRoomSummary[]) => {
           setWsRooms(rooms);
         },
-        onLeaderboardUpdate: (leaderboard) => {
+        onLeaderboardUpdate: (leaderboard: OnlineLeaderboardSnapshot) => {
           setWsLeaderboard(leaderboard);
         },
-        onMatchmakingStatus: (status) => {
+        onMatchmakingStatus: (status: OnlineMatchmakingStatus) => {
           setWsMatchmakingStatus(status);
         },
-        onServerError: (err) => {
+        onServerError: (err: { code: string; message: string; roomId?: string }) => {
           setErrorBanner(err.message);
         },
-        onSessionConflict: (msg) => {
+        onSessionConflict: (msg: string) => {
           setWsConnected(false);
           setErrorBanner(msg);
           if (user) {
