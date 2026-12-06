@@ -77,7 +77,7 @@ import {
   useOnlineStatus,
   type MultiCloudConfig,
 } from '../utils/networkAndServer.ts';
-import { OnlineChessWsClient, sendKeepaliveRoomLeave } from '../utils/onlineWsClient.ts';
+import { auth, db, doc } from '../firebase/firebaseApp.ts';
 import { auth } from '../firebase/firebaseApp.ts';
 import { useFirebase } from '../firebase/FirebaseContext.tsx';
 import {
