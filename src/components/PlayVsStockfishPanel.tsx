@@ -20,6 +20,10 @@ import { useLanguage } from '../i18n/LanguageContext.tsx';
 import { getLocalizedGameOverReason, type GameOverKey } from '../i18n/translations.ts';
 import { buildDetailedBoardPositionSummary } from '../utils/openingCoachExplainer.ts';
 import { playMoveTapSound, unlockAudioContext } from '../utils/soundEffects.ts';
+import {
+  useFullscreenBodyScrollLock,
+  usePersistedBoardFullscreen,
+} from '../utils/boardFullscreenState.ts';
 import type { BoardOrientation, StockfishAnalysisResult } from '../types/chess.ts';
 
 export type AiStrengthTier = 'weak' | 'beginner' | 'intermediate' | 'advanced' | 'master';
@@ -137,7 +141,11 @@ export const PlayVsStockfishPanel: React.FC = () => {
   const [showBestArrow, setShowBestArrow] = useState<boolean>(false);
   const [arrowMove, setArrowMove] = useState<{ from: string; to: string } | null>(null);
   const [gameOverKey, setGameOverKey] = useState<GameOverKey | null>(null);
-  const [isFullscreenBoard, setIsFullscreenBoard] = useState<boolean>(false);
+  const [isFullscreenBoard, setIsFullscreenBoard, toggleFullscreenBoard] =
+    usePersistedBoardFullscreen('playAi');
+  const [showMobileNotes, setShowMobileNotes] = useState<boolean>(false);
+
+  useFullscreenBodyScrollLock(isFullscreenBoard);
 
   useEffect(() => {
     if (!isFullscreenBoard) return;
@@ -148,7 +156,7 @@ export const PlayVsStockfishPanel: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreenBoard]);
+  }, [isFullscreenBoard, setIsFullscreenBoard]);
 
   const tierConfig = useMemo(
     () => AI_TIERS.find((item) => item.id === aiTier) ?? AI_TIERS[2],
@@ -435,7 +443,26 @@ export const PlayVsStockfishPanel: React.FC = () => {
       ),
     [evalResult, fen, language, movesSan]
   );
-  const fullscreenLabel = isFullscreenBoard ? t.widenFrameRestoreBtn : t.widenFrameBtn;
+  const fullscreenExitLabel =
+    language === 'ar'
+      ? 'تصغير الرقعة'
+      : language === 'fr'
+      ? 'Réduire'
+      : language === 'ru'
+      ? 'Свернуть'
+      : language === 'zh'
+      ? '退出全屏'
+      : 'Exit Fullscreen';
+  const notesToggleLabel =
+    language === 'ar'
+      ? 'التحليل'
+      : language === 'fr'
+      ? 'Notes'
+      : language === 'ru'
+      ? 'Анализ'
+      : language === 'zh'
+      ? '解析'
+      : 'Notes';
   const selfPlayerLabel =
     language === 'ar'
       ? 'أنت'
@@ -568,14 +595,6 @@ export const PlayVsStockfishPanel: React.FC = () => {
               <span className="text-[11px] sm:text-xs font-mono font-semibold text-slate-200 tabular-nums" dir="ltr">
                 {t.playAiLevels[aiTier]} · {tierConfig.elo} Elo
               </span>
-              <button
-                type="button"
-                onClick={() => setIsFullscreenBoard(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/55 transition-colors cursor-pointer"
-              >
-                <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.widenFrameBtn}</span>
-              </button>
             </div>
           </div>
 
@@ -583,8 +602,9 @@ export const PlayVsStockfishPanel: React.FC = () => {
             fen={fen}
             orientation={orientation}
             boardSize="large"
+            fullscreenPersistKey="playAi"
             isFullscreen={false}
-            onToggleFullscreen={() => setIsFullscreenBoard(true)}
+            onToggleFullscreen={toggleFullscreenBoard}
             lastMove={lastMove}
             hintSquares={hintMove ? { from: hintMove.from, to: hintMove.to } : null}
             bestMoveArrow={
@@ -602,7 +622,7 @@ export const PlayVsStockfishPanel: React.FC = () => {
             onMoveAttempt={handleMoveAttempt}
           />
 
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 sm:gap-2 pt-1">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2 pt-1">
             <button
               type="button"
               onClick={() => setShowBestArrow((v) => !v)}
@@ -657,19 +677,10 @@ export const PlayVsStockfishPanel: React.FC = () => {
             <button
               type="button"
               onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/50 transition-colors"
+              className="col-span-2 sm:col-span-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/50 transition-colors touch-manipulation"
             >
               <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">{t.coachFlipBtn}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsFullscreenBoard((v) => !v)}
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/55 transition-colors cursor-pointer"
-            >
-              <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{fullscreenLabel}</span>
             </button>
           </div>
         </div>
@@ -758,24 +769,24 @@ export const PlayVsStockfishPanel: React.FC = () => {
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#060911]/97 backdrop-blur-md flex flex-col overflow-hidden"
+          className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#060911] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] flex flex-col overflow-hidden"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-2.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white min-w-0">
               <Swords className="w-4 h-4 text-cyan-300 shrink-0" />
-              <span>{t.playAiTitle}</span>
-              <span className="text-slate-400">·</span>
-              <span className="font-mono text-cyan-200 tabular-nums" dir="ltr">
+              <span className="truncate">{t.playAiTitle}</span>
+              <span className="text-slate-400 hidden sm:inline">·</span>
+              <span className="font-mono text-cyan-200 tabular-nums hidden sm:inline" dir="ltr">
                 {t.playAiLevels[aiTier]} ({tierConfig.elo} Elo)
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => void handleRequestHint()}
                 disabled={isAiThinking || isRequestingHint || Boolean(gameOverKey)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 disabled:opacity-45 cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 disabled:opacity-45 touch-manipulation cursor-pointer"
               >
                 <Lightbulb className="w-3.5 h-3.5 shrink-0" />
                 <span>{t.coachHintBtn}</span>
@@ -784,7 +795,7 @@ export const PlayVsStockfishPanel: React.FC = () => {
                 type="button"
                 onClick={handleUndoTurn}
                 disabled={isAiThinking || movesSan.length === 0}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 touch-manipulation cursor-pointer"
               >
                 <Undo2 className="w-3.5 h-3.5 shrink-0" />
                 <span>{t.playAiUndoBtn}</span>
@@ -792,28 +803,43 @@ export const PlayVsStockfishPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
               >
                 <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
                 <span>{t.coachFlipBtn}</span>
               </button>
               <button
                 type="button"
+                onClick={() => setShowMobileNotes((v) => !v)}
+                aria-pressed={showMobileNotes}
+                className={`lg:hidden min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border touch-manipulation cursor-pointer ${
+                  showMobileNotes
+                    ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                    : 'bg-slate-800 text-slate-200 border-slate-600'
+                }`}
+              >
+                <span>{notesToggleLabel}</span>
+              </button>
+              <button
+                type="button"
+                data-board-fullscreen-toggle="true"
                 onClick={() => setIsFullscreenBoard(false)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 cursor-pointer"
+                aria-pressed={true}
+                className="min-h-[38px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap touch-manipulation cursor-pointer"
               >
                 <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.widenFrameRestoreBtn}</span>
+                <span>{fullscreenExitLabel}</span>
               </button>
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[1fr_auto] lg:grid-rows-1 lg:grid-cols-12 gap-2.5 sm:gap-4 p-2 sm:p-4 items-center overflow-hidden">
-            <div className="lg:col-span-8 w-full h-full min-h-0 flex items-center justify-center overflow-hidden [container-type:size]">
+          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2 p-1 sm:p-2 items-center overflow-hidden">
+            <div className="lg:col-span-9 w-full h-full min-h-0 flex items-center justify-center overflow-hidden [container-type:size]">
               <TacticalBoard
                 fen={fen}
                 orientation={orientation}
                 boardSize="fullscreen"
+                fullscreenPersistKey="playAi"
                 isFullscreen={true}
                 onToggleFullscreen={() => setIsFullscreenBoard(false)}
                 lastMove={lastMove}
@@ -834,12 +860,16 @@ export const PlayVsStockfishPanel: React.FC = () => {
               />
             </div>
 
-            <div className="lg:col-span-4 max-h-[24dvh] lg:max-h-[86dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 sm:p-4 space-y-3">
+            <div
+              className={`${
+                showMobileNotes ? 'block max-h-[24dvh]' : 'hidden lg:block'
+              } lg:col-span-3 lg:max-h-[88dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 space-y-2.5`}
+            >
               <div className="flex items-center justify-between border-b border-slate-700/70 pb-2">
                 <span className="text-xs sm:text-sm font-bold text-cyan-200">
                   {t.playAiCoachTipTitle}
                 </span>
-                <span className="font-mono text-xs sm:text-sm font-bold text-white" dir="ltr">
+                <span className="font-mono text-xs sm:text-sm font-bold text-white tabular-nums" dir="ltr">
                   {evalResult?.evaluationLabel ?? '0.00'}
                 </span>
               </div>
@@ -852,8 +882,15 @@ export const PlayVsStockfishPanel: React.FC = () => {
                 </div>
               )}
               {gameOverText && (
-                <div className="p-2.5 rounded-lg bg-amber-500/20 border border-amber-400/65 text-xs sm:text-sm font-bold text-amber-200">
-                  {gameOverText}
+                <div className="p-2.5 rounded-lg bg-amber-500/20 border border-amber-400/65 text-xs sm:text-sm font-bold text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <span>{gameOverText}</span>
+                  <button
+                    type="button"
+                    onClick={() => startNewBoard(playerColor, aiTier)}
+                    className="px-3 py-1.5 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 touch-manipulation cursor-pointer"
+                  >
+                    {t.playAiPlayAgainBtn}
+                  </button>
                 </div>
               )}
             </div>

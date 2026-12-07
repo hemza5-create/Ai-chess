@@ -1285,6 +1285,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   // Real-Time Server WebSocket state (instant guest & signed-in play without forced login)
   const wsClientRef = useRef<OnlineChessWsClient | null>(null);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
+  const [wsBootSettled, setWsBootSettled] = useState<boolean>(() => !wsServerAvailable);
   const [wsSelfProfile, setWsSelfProfile] = useState<OnlinePlayerProfile | null>(null);
   const [wsRooms, setWsRooms] = useState<OnlineRoomSummary[]>([]);
   const [wsLeaderboard, setWsLeaderboard] = useState<OnlineLeaderboardSnapshot | null>(null);
@@ -1299,13 +1300,31 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     moves: OnlineRoomState['moves'];
   } | null>(null);
 
+  useEffect(() => {
+    if (!wsServerAvailable || !isNetworkOnline) {
+      setWsBootSettled(true);
+      return;
+    }
+    setWsBootSettled(false);
+    const timer = globalThis.setTimeout(() => {
+      setWsBootSettled(true);
+    }, 1200);
+    return () => {
+      globalThis.clearTimeout(timer);
+    };
+  }, [wsServerAvailable, isNetworkOnline]);
+
   // Firebase Cloud fallback state (used for signed-in accounts when WS server is unavailable)
-  const isCloudMode = authReady && Boolean(user) && !wsConnected;
+  const [activeCloudMatchId, setActiveCloudMatchId] = useState<string | null>(null);
+  const isCloudMode =
+    authReady &&
+    Boolean(user) &&
+    !wsConnected &&
+    (wsBootSettled || !wsServerAvailable || Boolean(activeCloudMatchId));
   const [cloudSelfProfile, setCloudSelfProfile] = useState<OnlinePlayerProfile | null>(null);
   const [cloudRankings, setCloudRankings] = useState<OnlinePlayerProfile[]>([]);
   const [cloudQueueTickets, setCloudQueueTickets] = useState<CloudQueueTicket[]>([]);
   const [cloudRooms, setCloudRooms] = useState<OnlineRoomSummary[]>([]);
-  const [activeCloudMatchId, setActiveCloudMatchId] = useState<string | null>(null);
   const [activeCloudMatchDoc, setActiveCloudMatchDoc] = useState<FirestoreMatchDoc | null>(null);
   const [optimisticMatchPatch, setOptimisticMatchPatch] = useState<{
     matchId: string;
@@ -1582,6 +1601,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       {
         onStatusChange: (status: 'connecting' | 'connected' | 'reconnecting' | 'disconnected') => {
           if (status === 'connected') {
+            setWsBootSettled(true);
             setWsConnected(true);
             setConnStatus('connected');
             setErrorBanner((prev) =>
@@ -1592,6 +1612,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
               setConnStatus(status);
             }
           } else {
+            setWsBootSettled(true);
             setWsConnected(false);
             if (cloudReachableRef.current || firebaseReachableRef.current === true) {
               setConnStatus('connected');
@@ -1599,6 +1620,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           }
         },
         onWelcome: (frame: Extract<OnlineWsServerFrame, { type: 'welcome' }>) => {
+          setWsBootSettled(true);
           setWsConnected(true);
           setConnStatus('connected');
           setWsSelfProfile(frame.selfProfile);
@@ -2551,6 +2573,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   );
 
   const ensureCloudUserForAction = useCallback(async (): Promise<User | null> => {
+    setWsBootSettled(true);
     const existing = user ?? auth.currentUser;
     if (existing) {
       return existing;
@@ -4296,6 +4319,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                     fen={effectiveActiveRoom.fen}
                     orientation={playerSide === 'b' ? 'black' : 'white'}
                     boardSize="large"
+                    fullscreenPersistKey="online"
                     lastMove={
                       effectiveActiveRoom.lastMove
                         ? { from: effectiveActiveRoom.lastMove.from, to: effectiveActiveRoom.lastMove.to }
@@ -4573,6 +4597,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                     fen={warmupFen}
                     orientation={warmupOrientation}
                     boardSize="large"
+                    fullscreenPersistKey="online"
                     lastMove={warmupLastMove}
                     winProbabilityWhite={warmupWinProbWhite}
                     whitePlayerName={copy.sideWhite}
@@ -4597,14 +4622,14 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                           onClick={() =>
                             setWarmupOrientation((o) => (o === 'white' ? 'black' : 'white'))
                           }
-                          className="min-h-[36px] px-2.5 py-1 text-xs font-bold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md cursor-pointer"
+                          className="min-h-[36px] px-2.5 py-1 text-xs font-bold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md touch-manipulation cursor-pointer"
                         >
                           {copy.flipBoard}
                         </button>
                         <button
                           type="button"
                           onClick={handleResetWarmupBoard}
-                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md cursor-pointer"
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md touch-manipulation cursor-pointer"
                         >
                           <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                           <span>{copy.resetBoard}</span>

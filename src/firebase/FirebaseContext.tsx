@@ -12,12 +12,14 @@ import {
   extractMultiFactorResolver,
   getEnrolledMfaFactors,
   getLastKnownFirestoreLatencyMs,
+  isFirestoreInternalAssertionError,
   measureFirestoreConnection,
   parseFirebaseAuthError,
   refreshFirebaseAuthToken,
   refreshFirestoreConnection,
   registerWithEmail as registerWithEmailRaw,
   reloadCurrentAuthUser,
+  resetFirestoreInstance,
   resolveTotpSignInChallenge,
   sendPasswordReset as sendPasswordResetRaw,
   signInAsGuestAnonymously,
@@ -441,6 +443,12 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
 
     const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      if (isFirestoreInternalAssertionError(event.reason)) {
+        event.preventDefault();
+        console.warn('[AutoRecovery] Firestore internal state assertion caught; resetting client instance.');
+        void resetFirestoreInstance().then(() => recheckCloudConnection(true));
+        return;
+      }
       const { message, isTransientFirebaseOrNetwork } = normalizeRuntimeError(event.reason);
       if (isTransientFirebaseOrNetwork) {
         event.preventDefault();
@@ -453,9 +461,14 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
 
     const handleWindowError = (event: ErrorEvent) => {
-      const { message, isTransientFirebaseOrNetwork } = normalizeRuntimeError(
-        event.error ?? event.message
-      );
+      const rawErr = event.error ?? event.message;
+      if (isFirestoreInternalAssertionError(rawErr)) {
+        event.preventDefault();
+        console.warn('[AutoRecovery] Firestore internal state assertion error caught; resetting client instance.');
+        void resetFirestoreInstance().then(() => recheckCloudConnection(true));
+        return;
+      }
+      const { message, isTransientFirebaseOrNetwork } = normalizeRuntimeError(rawErr);
       if (message.toLowerCase().includes('resizeobserver')) {
         event.preventDefault();
         return;
@@ -539,8 +552,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [recheckCloudConnection, signInAsGuest, verifyAndActivateSession]);
 
   // Enforce active session lease heartbeat, same-browser tab guard, and remote takeover listener ONLY for registered accounts
+  const registeredSessionUid = user && !user.isAnonymous ? user.uid : undefined;
   useEffect(() => {
-    const uid = user && !user.isAnonymous ? user.uid : undefined;
+    const uid = registeredSessionUid;
     if (!uid) return;
 
     const stopBrowserOwnership = startBrowserTabOwnership(uid, () => {
@@ -575,7 +589,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       unsubLock();
       stopBrowserOwnership();
     };
-  }, [handleActiveSessionRevoked, user]);
+  }, [handleActiveSessionRevoked, registeredSessionUid]);
 
   // Adaptive exponential-backoff reconnect only while cloud connectivity is degraded and tab is visible
   useEffect(() => {
@@ -932,7 +946,10 @@ export class FirebaseErrorBoundary extends React.Component<
         globalThis.clearTimeout(this.recoveryTimer);
       }
       this.recoveryTimer = globalThis.setTimeout(() => {
-        void refreshFirestoreConnection().finally(() => {
+        const recover = isFirestoreInternalAssertionError(error)
+          ? resetFirestoreInstance().then(() => refreshFirestoreConnection(true))
+          : refreshFirestoreConnection();
+        void recover.finally(() => {
           this.setState({
             hasError: false,
             message: '',

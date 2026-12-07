@@ -11,7 +11,6 @@ import {
   FlipVertical2,
   Lightbulb,
   Loader2,
-  Maximize2,
   MessageSquareText,
   Minimize2,
   Navigation,
@@ -44,6 +43,10 @@ import {
   type OpeningGameMoveLogEntry,
 } from '../utils/openingCoachExplainer.ts';
 import { playMoveTapSound, unlockAudioContext } from '../utils/soundEffects.ts';
+import {
+  useFullscreenBodyScrollLock,
+  usePersistedBoardFullscreen,
+} from '../utils/boardFullscreenState.ts';
 import type { BoardOrientation, StockfishAnalysisResult } from '../types/chess.ts';
 
 type CategoryFilter = 'all' | OpeningCategory;
@@ -352,11 +355,15 @@ export const ChessOpeningsPanel: React.FC = () => {
   const [isAutoPlaying, setIsAutoPlaying] = useState<boolean>(false);
   const [autoPlayCompleted, setAutoPlayCompleted] = useState<boolean>(false);
   const [playbackSpeedMs, setPlaybackSpeedMs] = useState<number>(1750);
-  const [isFullscreenBoard, setIsFullscreenBoard] = useState<boolean>(false);
+  const [isFullscreenBoard, setIsFullscreenBoard, toggleFullscreenBoard] =
+    usePersistedBoardFullscreen('openings');
+  const [showMobileNotes, setShowMobileNotes] = useState<boolean>(false);
   const [interactiveWarning, setInteractiveWarning] = useState<{
     playedSan: string;
     expectedSan: string;
   } | null>(null);
+
+  useFullscreenBodyScrollLock(isFullscreenBoard);
   const guideContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Match continuation state (complete the game from the opening with written commentary)
@@ -401,7 +408,7 @@ export const ChessOpeningsPanel: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreenBoard]);
+  }, [isFullscreenBoard, setIsFullscreenBoard]);
 
   const currentStep = timeline[Math.min(stepIndex, timeline.length - 1)] ?? timeline[0];
   const openingCopy = activeOpening.localized[language] ?? activeOpening.localized.ar;
@@ -1116,15 +1123,6 @@ export const ChessOpeningsPanel: React.FC = () => {
                   )}
                 </span>
               )}
-
-              <button
-                type="button"
-                onClick={() => setIsFullscreenBoard(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/55 transition-colors cursor-pointer"
-              >
-                <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{cCopy.fullscreenBoardBtn}</span>
-              </button>
             </div>
           </div>
 
@@ -1132,8 +1130,9 @@ export const ChessOpeningsPanel: React.FC = () => {
             fen={activeBoardFen}
             orientation={orientation}
             boardSize="large"
+            fullscreenPersistKey="openings"
             isFullscreen={false}
-            onToggleFullscreen={() => setIsFullscreenBoard(true)}
+            onToggleFullscreen={toggleFullscreenBoard}
             lastMove={
               practiceMode === 'continueGame'
                 ? contLastMove
@@ -1236,7 +1235,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                 </div>
               )}
 
-              <div className="grid grid-cols-3 sm:grid-cols-7 gap-1.5 sm:gap-2">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -1244,7 +1243,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                     handleResetTheory();
                   }}
                   disabled={stepIndex === 0}
-                  className="inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/45 transition-colors disabled:opacity-45"
+                  className="min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/45 transition-colors disabled:opacity-45 touch-manipulation"
                 >
                   <SkipBack className="w-3.5 h-3.5 shrink-0" />
                   <span>{t.openingsResetBtn}</span>
@@ -1254,7 +1253,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                   type="button"
                   onClick={handlePrevTheory}
                   disabled={stepIndex === 0}
-                  className="inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/45 transition-colors disabled:opacity-45"
+                  className="min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/45 transition-colors disabled:opacity-45 touch-manipulation"
                 >
                   <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
                   <span>{t.openingsPrevBtn}</span>
@@ -1264,7 +1263,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                   type="button"
                   onClick={handleNextTheory}
                   disabled={stepIndex >= timeline.length - 1}
-                  className="inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300 transition-colors disabled:opacity-45"
+                  className="min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300 transition-colors disabled:opacity-45 touch-manipulation"
                 >
                   <span>{t.openingsNextBtn}</span>
                   <ChevronRight className="w-3.5 h-3.5 shrink-0" />
@@ -1280,7 +1279,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                     }
                   }}
                   aria-pressed={isAutoPlaying}
-                  className={`inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md border transition-colors ${
+                  className={`min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md border transition-colors touch-manipulation ${
                     isAutoPlaying
                       ? 'bg-amber-400 text-slate-950 border-amber-300'
                       : 'bg-slate-900/35 hover:bg-slate-800/65 text-white border-slate-400/45'
@@ -1298,7 +1297,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                   type="button"
                   onClick={() => setShowNextArrow((v) => !v)}
                   aria-pressed={showNextArrow}
-                  className={`inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md border transition-colors ${
+                  className={`min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md border transition-colors touch-manipulation ${
                     showNextArrow
                       ? 'bg-emerald-400 text-slate-950 border-emerald-300 shadow-sm'
                       : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-100 border-emerald-400/55'
@@ -1311,19 +1310,10 @@ export const ChessOpeningsPanel: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-                  className="inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/45 transition-colors"
+                  className="min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/45 transition-colors touch-manipulation"
                 >
                   <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
                   <span>{t.openingsFlipBtn}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setIsFullscreenBoard((v) => !v)}
-                  className="col-span-3 sm:col-span-1 inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/55 transition-colors cursor-pointer"
-                >
-                  <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>{isFullscreenBoard ? cCopy.exitFullscreenBoardBtn : t.widenFrameBtn}</span>
                 </button>
               </div>
             </div>
@@ -1800,22 +1790,22 @@ export const ChessOpeningsPanel: React.FC = () => {
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#060911]/97 backdrop-blur-md flex flex-col overflow-hidden"
+          className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#060911] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] flex flex-col overflow-hidden"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-2.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
             <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white min-w-0">
               <BookOpen className="w-4 h-4 text-cyan-300 shrink-0" />
               <span className="font-mono text-cyan-200 shrink-0" dir="ltr">
                 {activeOpening.eco}
               </span>
               <span className="truncate">{openingCopy.name}</span>
-              <span className="text-slate-400">·</span>
+              <span className="text-slate-400 hidden sm:inline">·</span>
               <span className="font-mono text-emerald-200 tabular-nums shrink-0" dir="ltr">
                 {stepIndex}/{activeOpening.moves.length}
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               {practiceMode === 'theory' && (
                 <>
                   <button
@@ -1824,7 +1814,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                       if (isAutoPlaying) setIsAutoPlaying(false);
                       else startNonStopOpeningShowcase();
                     }}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md border cursor-pointer ${
+                    className={`min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border touch-manipulation cursor-pointer ${
                       isAutoPlaying
                         ? 'bg-amber-400 text-slate-950 border-amber-300'
                         : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-cyan-300'
@@ -1841,7 +1831,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                     type="button"
                     onClick={handlePrevTheory}
                     disabled={stepIndex === 0}
-                    className="px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 cursor-pointer"
+                    className="min-h-[38px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 touch-manipulation cursor-pointer"
                   >
                     {t.openingsPrevBtn}
                   </button>
@@ -1849,7 +1839,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                     type="button"
                     onClick={handleNextTheory}
                     disabled={stepIndex >= timeline.length - 1}
-                    className="px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 cursor-pointer"
+                    className="min-h-[38px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 touch-manipulation cursor-pointer"
                   >
                     {t.openingsNextBtn}
                   </button>
@@ -1859,7 +1849,7 @@ export const ChessOpeningsPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
               >
                 <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
                 <span>{t.openingsFlipBtn}</span>
@@ -1867,21 +1857,47 @@ export const ChessOpeningsPanel: React.FC = () => {
 
               <button
                 type="button"
+                onClick={() => setShowMobileNotes((v) => !v)}
+                aria-pressed={showMobileNotes}
+                className={`lg:hidden min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border touch-manipulation cursor-pointer ${
+                  showMobileNotes
+                    ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                    : 'bg-slate-800 text-slate-200 border-slate-600'
+                }`}
+              >
+                <span>{language === 'ar' ? 'الشرح' : 'Notes'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-board-fullscreen-toggle="true"
                 onClick={() => setIsFullscreenBoard(false)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 cursor-pointer"
+                aria-pressed={true}
+                className="min-h-[38px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap touch-manipulation cursor-pointer"
               >
                 <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{cCopy.exitFullscreenBoardBtn}</span>
+                <span>
+                  {language === 'ar'
+                    ? 'تصغير الرقعة'
+                    : language === 'fr'
+                    ? 'Réduire'
+                    : language === 'ru'
+                    ? 'Свернуть'
+                    : language === 'zh'
+                    ? '退出全屏'
+                    : 'Exit Fullscreen'}
+                </span>
               </button>
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[1fr_auto] lg:grid-rows-1 lg:grid-cols-12 gap-2.5 sm:gap-4 p-2 sm:p-4 items-center overflow-hidden">
-            <div className="lg:col-span-8 w-full h-full min-h-0 flex items-center justify-center overflow-hidden [container-type:size]">
+          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2 p-1 sm:p-2 items-center overflow-hidden">
+            <div className="lg:col-span-9 w-full h-full min-h-0 flex items-center justify-center overflow-hidden [container-type:size]">
               <TacticalBoard
                 fen={activeBoardFen}
                 orientation={orientation}
                 boardSize="fullscreen"
+                fullscreenPersistKey="openings"
                 isFullscreen={true}
                 onToggleFullscreen={() => setIsFullscreenBoard(false)}
                 lastMove={
@@ -1926,7 +1942,11 @@ export const ChessOpeningsPanel: React.FC = () => {
               />
             </div>
 
-            <div className="lg:col-span-4 max-h-[24dvh] lg:max-h-[86dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 sm:p-4 space-y-3">
+            <div
+              className={`${
+                showMobileNotes ? 'block max-h-[24dvh]' : 'hidden lg:block'
+              } lg:col-span-3 lg:max-h-[88dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 space-y-2.5`}
+            >
               {practiceMode === 'theory' ? (
                 <>
                   <div className="flex items-center justify-between border-b border-slate-700/70 pb-2">

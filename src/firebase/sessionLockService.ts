@@ -7,7 +7,13 @@ import {
   updateDoc,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db } from './firebaseApp.ts';
+import {
+  auth,
+  getDb,
+  isFirestoreInternalAssertionError,
+  resetFirestoreInstance,
+  subscribeFirestoreReset,
+} from './firebaseApp.ts';
 import { detectClientPlatform } from '../utils/networkAndServer.ts';
 
 const TAB_SESSION_STORAGE_KEY = 'cvsu_tab_session_id_v1';
@@ -342,10 +348,11 @@ export async function claimUserSessionLock(uid: string): Promise<string> {
 
   const sessionId = getClientTabSessionId();
   const platform = detectClientPlatform();
-  const sessionRef = doc(db, 'userSessions', uid);
+  const firestore = getDb();
+  const sessionRef = doc(firestore, 'userSessions', uid);
 
   try {
-    await runTransaction(db, async (tx) => {
+    await runTransaction(firestore, async (tx) => {
       const snap = await tx.get(sessionRef);
       if (!snap.exists()) {
         tx.set(sessionRef, {
@@ -420,7 +427,7 @@ export async function heartbeatUserSessionLock(uid: string): Promise<'ok' | 'con
   }
   const sessionId = getClientTabSessionId();
   const platform = detectClientPlatform();
-  const sessionRef = doc(db, 'userSessions', uid);
+  const sessionRef = doc(getDb(), 'userSessions', uid);
 
   try {
     const snap = await getDocFromServer(sessionRef);
@@ -463,9 +470,10 @@ export async function releaseUserSessionLock(uid: string): Promise<void> {
   }
   const sessionId = getClientTabSessionId();
   const platform = detectClientPlatform();
-  const sessionRef = doc(db, 'userSessions', uid);
+  const firestore = getDb();
+  const sessionRef = doc(firestore, 'userSessions', uid);
   try {
-    await runTransaction(db, async (tx) => {
+    await runTransaction(firestore, async (tx) => {
       const snap = await tx.get(sessionRef);
       if (!snap.exists()) return;
       const data = snap.data() as Record<string, unknown>;
@@ -486,23 +494,57 @@ export function subscribeUserSessionLock(
   onConflict: () => void
 ): Unsubscribe {
   const sessionId = getClientTabSessionId();
-  const sessionRef = doc(db, 'userSessions', uid);
-  return onSnapshot(
-    sessionRef,
-    { includeMetadataChanges: true },
-    (snap) => {
-      if (!snap.exists() || snap.metadata.fromCache) return;
-      const data = snap.data() as Record<string, unknown>;
-      if (
-        data.active === true &&
-        typeof data.sessionId === 'string' &&
-        data.sessionId !== sessionId
-      ) {
-        onConflict();
+  let disposed = false;
+  let activeUnsub: Unsubscribe | null = null;
+
+  const attach = () => {
+    if (disposed) return;
+    if (activeUnsub) {
+      try {
+        activeUnsub();
+      } catch {
+        // ignore unsubscribe cleanup issues
       }
-    },
-    () => {
-      // Listener errors are handled by connection recovery / heartbeat
+      activeUnsub = null;
     }
-  );
+    const sessionRef = doc(getDb(), 'userSessions', uid);
+    activeUnsub = onSnapshot(
+      sessionRef,
+      { includeMetadataChanges: true },
+      (snap) => {
+        if (disposed || !snap.exists() || snap.metadata.fromCache) return;
+        const data = snap.data() as Record<string, unknown>;
+        if (
+          data.active === true &&
+          typeof data.sessionId === 'string' &&
+          data.sessionId !== sessionId
+        ) {
+          onConflict();
+        }
+      },
+      (err) => {
+        if (!disposed && isFirestoreInternalAssertionError(err)) {
+          void resetFirestoreInstance();
+        }
+      }
+    );
+  };
+
+  attach();
+  const unsubReset = subscribeFirestoreReset(() => {
+    attach();
+  });
+
+  return () => {
+    disposed = true;
+    unsubReset();
+    if (activeUnsub) {
+      try {
+        activeUnsub();
+      } catch {
+        // ignore
+      }
+      activeUnsub = null;
+    }
+  };
 }

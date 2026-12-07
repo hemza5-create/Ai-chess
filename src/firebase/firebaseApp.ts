@@ -34,6 +34,7 @@ import {
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
+  terminate,
   waitForPendingWrites,
   type Firestore,
 } from 'firebase/firestore';
@@ -107,7 +108,6 @@ function createResilientFirestore(): Firestore {
       app,
       {
         localCache: memoryLocalCache(),
-        experimentalAutoDetectLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -116,8 +116,29 @@ function createResilientFirestore(): Firestore {
   }
 }
 
-export const db: Firestore = createResilientFirestore();
+export let db: Firestore = createResilientFirestore();
+export function getDb(): Firestore {
+  return db;
+}
 export { auth };
+
+export function isFirestoreInternalAssertionError(err: unknown): boolean {
+  const msg =
+    err instanceof Error
+      ? `${err.name} ${err.message} ${err.stack ?? ''}`
+      : typeof err === 'string'
+      ? err
+      : '';
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('internal assertion failed') ||
+    lower.includes('unexpected state') ||
+    lower.includes('id: ca9') ||
+    lower.includes('id: b815') ||
+    lower.includes('(ca9)') ||
+    lower.includes('(b815)')
+  );
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -183,10 +204,61 @@ const FIRESTORE_PROBE_CACHE_TTL_MS = 10_000;
 
 let inFlightProbe: Promise<FirestoreProbeResult> | null = null;
 let inFlightRefresh: Promise<boolean> | null = null;
+let inFlightReset: Promise<Firestore> | null = null;
+let lastResetAt = 0;
+let resetCountInSession = 0;
 let lastProbeSuccessAt = 0;
 let lastProbeLatencyMs: number | null = null;
 let lastFirestoreActivityEmitAt = 0;
 const firestoreActivityListeners = new Set<(timestampMs: number) => void>();
+const firestoreResetListeners = new Set<() => void>();
+
+export function subscribeFirestoreReset(listener: () => void): () => void {
+  firestoreResetListeners.add(listener);
+  return () => {
+    firestoreResetListeners.delete(listener);
+  };
+}
+
+export async function resetFirestoreInstance(): Promise<Firestore> {
+  if (inFlightReset) {
+    return inFlightReset;
+  }
+  const now = Date.now();
+  if (resetCountInSession >= 4 || (lastResetAt > 0 && now - lastResetAt < 5000)) {
+    return db;
+  }
+
+  const task = (async (): Promise<Firestore> => {
+    lastResetAt = Date.now();
+    resetCountInSession += 1;
+    lastProbeSuccessAt = 0;
+    inFlightProbe = null;
+    inFlightRefresh = null;
+
+    const previousDb = db;
+    try {
+      await terminate(previousDb);
+    } catch {
+      // Ignore termination errors if the internal AsyncQueue already panicked
+    }
+
+    db = createResilientFirestore();
+    for (const listener of Array.from(firestoreResetListeners)) {
+      try {
+        listener();
+      } catch {
+        // Ignore individual listener errors during reset
+      }
+    }
+    return db;
+  })().finally(() => {
+    inFlightReset = null;
+  });
+
+  inFlightReset = task;
+  return task;
+}
 
 export function markFirestoreHealthy(latencyMs?: number): void {
   const now = Date.now();
@@ -285,6 +357,15 @@ export async function measureFirestoreConnection(
           : '';
       const message = error instanceof Error ? error.message : String(error);
 
+      if (isFirestoreInternalAssertionError(error)) {
+        console.warn('Firestore internal state assertion detected during probe; recycling instance.');
+        return {
+          reachable: false,
+          latencyMs: null,
+          errorReason: 'firestore-internal-assertion',
+        };
+      }
+
       if (code === 'permission-denied' || message.includes('permission-denied')) {
         markFirestoreHealthy(latencyMs);
         return { reachable: true, latencyMs };
@@ -334,7 +415,11 @@ export async function refreshFirestoreConnection(force = true): Promise<boolean>
         void flushFirestorePendingWrites();
         return true;
       }
-      await enableNetwork(db).catch(() => undefined);
+      if (firstProbe.errorReason === 'firestore-internal-assertion') {
+        await resetFirestoreInstance();
+      } else {
+        await enableNetwork(db).catch(() => undefined);
+      }
       const retryProbe = await measureFirestoreConnection(true);
       if (retryProbe.reachable) {
         void flushFirestorePendingWrites();

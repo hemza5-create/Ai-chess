@@ -837,6 +837,7 @@ export const PuzzlesTab: React.FC = () => {
           <TacticalBoard
             fen={displayedFen}
             orientation={orientation}
+            fullscreenPersistKey="puzzles"
             lastMove={displayedLastMove}
             hintSquares={hintSquares}
             bestMoveArrow={activeBestMoveArrow}
@@ -865,7 +866,7 @@ export const PuzzlesTab: React.FC = () => {
                   type="button"
                   onClick={() => setShowHint((v) => !v)}
                   disabled={Boolean(previewState) || status === 'solved' || status === 'opponentReply'}
-                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/60 disabled:opacity-45 cursor-pointer"
+                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/60 disabled:opacity-45 touch-manipulation cursor-pointer"
                 >
                   <Lightbulb className="w-3.5 h-3.5 shrink-0" />
                   <span>{t.puzzlesHintBtn}</span>
@@ -873,7 +874,7 @@ export const PuzzlesTab: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => loadPuzzle(activePuzzle)}
-                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 cursor-pointer"
+                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                   <span>{t.puzzlesResetBtn}</span>
@@ -881,7 +882,7 @@ export const PuzzlesTab: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 cursor-pointer"
+                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
                 >
                   <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
                   <span>{t.puzzlesFlipBtn}</span>
@@ -890,7 +891,7 @@ export const PuzzlesTab: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleNext}
-                    className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 cursor-pointer"
+                    className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 touch-manipulation cursor-pointer"
                   >
                     <span>{t.puzzlesNextBtn}</span>
                   </button>
@@ -906,7 +907,7 @@ export const PuzzlesTab: React.FC = () => {
               type="button"
               onClick={() => setShowHint((v) => !v)}
               disabled={Boolean(previewState) || status === 'solved' || status === 'opponentReply'}
-              className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-bold rounded-md border whitespace-nowrap transition-colors disabled:opacity-50 ${
+              className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-bold rounded-md border whitespace-nowrap transition-colors disabled:opacity-50 touch-manipulation ${
                 showHint
                   ? 'bg-amber-400 text-slate-950 border-amber-300'
                   : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/60'
@@ -919,7 +920,7 @@ export const PuzzlesTab: React.FC = () => {
             <button
               type="button"
               onClick={() => loadPuzzle(activePuzzle)}
-              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-bold rounded-md bg-slate-900/75 hover:bg-slate-800 text-white border border-slate-500/55 whitespace-nowrap transition-colors"
+              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-bold rounded-md bg-slate-900/75 hover:bg-slate-800 text-white border border-slate-500/55 whitespace-nowrap transition-colors touch-manipulation"
             >
               <RotateCcw className="w-3.5 h-3.5 shrink-0" />
               <span>{t.puzzlesResetBtn}</span>
@@ -928,7 +929,7 @@ export const PuzzlesTab: React.FC = () => {
             <button
               type="button"
               onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-bold rounded-md bg-slate-900/75 hover:bg-slate-800 text-white border border-slate-500/55 whitespace-nowrap transition-colors"
+              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-bold rounded-md bg-slate-900/75 hover:bg-slate-800 text-white border border-slate-500/55 whitespace-nowrap transition-colors touch-manipulation"
             >
               <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
               <span>{t.puzzlesFlipBtn}</span>
@@ -937,7 +938,7 @@ export const PuzzlesTab: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowBestArrow((v) => !v)}
-              className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-bold rounded-md border whitespace-nowrap transition-colors ${
+              className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-bold rounded-md border whitespace-nowrap transition-colors touch-manipulation ${
                 showBestArrow
                   ? 'bg-emerald-400 text-slate-950 border-emerald-300'
                   : 'bg-slate-900/75 hover:bg-slate-800 text-slate-100 border-slate-500/55'

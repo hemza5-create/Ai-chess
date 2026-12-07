@@ -6,7 +6,6 @@ import {
   ChevronRight,
   FlipVertical2,
   Lightbulb,
-  Maximize2,
   Minimize2,
   Navigation,
   Play,
@@ -23,6 +22,10 @@ import { localStockfishEngine } from '../engine/localStockfishEngine.ts';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import { buildDetailedBoardPositionSummary } from '../utils/openingCoachExplainer.ts';
 import { playMoveTapSound, unlockAudioContext } from '../utils/soundEffects.ts';
+import {
+  useFullscreenBodyScrollLock,
+  usePersistedBoardFullscreen,
+} from '../utils/boardFullscreenState.ts';
 import type { BoardOrientation, StockfishAnalysisResult } from '../types/chess.ts';
 
 type CoachMode = 'tactics' | 'playAi' | 'openings';
@@ -70,8 +73,12 @@ export const InteractiveCoachTab: React.FC = () => {
   const [evalResult, setEvalResult] = useState<StockfishAnalysisResult | null>(null);
   const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
   const [completedDrillIds, setCompletedDrillIds] = useState<Set<string>>(() => new Set());
-  const [isFullscreenBoard, setIsFullscreenBoard] = useState<boolean>(false);
+  const [isFullscreenBoard, setIsFullscreenBoard, toggleFullscreenBoard] =
+    usePersistedBoardFullscreen('tactics');
+  const [showMobileNotes, setShowMobileNotes] = useState<boolean>(false);
   const evalSeqRef = useRef<number>(0);
+
+  useFullscreenBodyScrollLock(isFullscreenBoard && coachMode === 'tactics');
 
   useEffect(() => {
     if (!isFullscreenBoard) return;
@@ -82,7 +89,7 @@ export const InteractiveCoachTab: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreenBoard]);
+  }, [isFullscreenBoard, setIsFullscreenBoard]);
 
   const runEval = useCallback(async (targetFen: string): Promise<StockfishAnalysisResult | null> => {
     const seq = ++evalSeqRef.current;
@@ -394,14 +401,6 @@ export const InteractiveCoachTab: React.FC = () => {
                   {activeDrill.targetSideLabel === 'w' ? t.whiteName : t.blackName}
                 </strong>
               </span>
-              <button
-                type="button"
-                onClick={() => setIsFullscreenBoard(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/55 transition-colors cursor-pointer"
-              >
-                <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.widenFrameBtn}</span>
-              </button>
             </div>
           </div>
 
@@ -409,8 +408,9 @@ export const InteractiveCoachTab: React.FC = () => {
             fen={boardFen}
             orientation={orientation}
             boardSize="large"
+            fullscreenPersistKey="tactics"
             isFullscreen={false}
-            onToggleFullscreen={() => setIsFullscreenBoard(true)}
+            onToggleFullscreen={toggleFullscreenBoard}
             lastMove={lastMove}
             hintSquares={hintSquares}
             showHintArrow={false}
@@ -428,7 +428,7 @@ export const InteractiveCoachTab: React.FC = () => {
           />
 
           {/* Coach Action Buttons */}
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 sm:gap-2 pt-1">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2 pt-1">
             <button
               type="button"
               onClick={() => setShowHint((v) => !v)}
@@ -479,19 +479,10 @@ export const InteractiveCoachTab: React.FC = () => {
             <button
               type="button"
               onClick={handleFlipBoard}
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/50 transition-colors"
+              className="col-span-2 sm:col-span-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/50 transition-colors touch-manipulation"
             >
               <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
               <span>{t.coachFlipBtn}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsFullscreenBoard((v) => !v)}
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/55 transition-colors cursor-pointer"
-            >
-              <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-              <span>{isFullscreenBoard ? t.widenFrameRestoreBtn : t.widenFrameBtn}</span>
             </button>
           </div>
         </div>
@@ -614,18 +605,18 @@ export const InteractiveCoachTab: React.FC = () => {
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#060911]/97 backdrop-blur-md flex flex-col overflow-hidden"
+          className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#060911] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] flex flex-col overflow-hidden"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-2.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white min-w-0">
               <Sparkles className="w-4 h-4 text-cyan-300 shrink-0" />
-              <span>{copy.title}</span>
+              <span className="truncate">{copy.title}</span>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowHint((v) => !v)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 touch-manipulation cursor-pointer"
               >
                 <Lightbulb className="w-3.5 h-3.5 shrink-0" />
                 <span>{t.coachHintBtn}</span>
@@ -634,7 +625,7 @@ export const InteractiveCoachTab: React.FC = () => {
                 type="button"
                 onClick={handlePlayBestMove}
                 disabled={outcome === 'correct' || outcome === 'coachSolved'}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-100 border border-emerald-400/55 disabled:opacity-45 cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-100 border border-emerald-400/55 disabled:opacity-45 touch-manipulation cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5 shrink-0" />
                 <span>{t.coachPlayBestBtn}</span>
@@ -642,28 +633,53 @@ export const InteractiveCoachTab: React.FC = () => {
               <button
                 type="button"
                 onClick={handleResetDrill}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                 <span>{t.coachResetBtn}</span>
               </button>
               <button
                 type="button"
+                onClick={() => setShowMobileNotes((v) => !v)}
+                aria-pressed={showMobileNotes}
+                className={`lg:hidden min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border touch-manipulation cursor-pointer ${
+                  showMobileNotes
+                    ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                    : 'bg-slate-800 text-slate-200 border-slate-600'
+                }`}
+              >
+                <span>{language === 'ar' ? 'التحليل' : 'Notes'}</span>
+              </button>
+              <button
+                type="button"
+                data-board-fullscreen-toggle="true"
                 onClick={() => setIsFullscreenBoard(false)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 cursor-pointer"
+                aria-pressed={true}
+                className="min-h-[38px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap touch-manipulation cursor-pointer"
               >
                 <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.widenFrameRestoreBtn}</span>
+                <span>
+                  {language === 'ar'
+                    ? 'تصغير الرقعة'
+                    : language === 'fr'
+                    ? 'Réduire'
+                    : language === 'ru'
+                    ? 'Свернуть'
+                    : language === 'zh'
+                    ? '退出全屏'
+                    : 'Exit Fullscreen'}
+                </span>
               </button>
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[1fr_auto] lg:grid-rows-1 lg:grid-cols-12 gap-2.5 sm:gap-4 p-2 sm:p-4 items-center overflow-hidden">
-            <div className="lg:col-span-8 w-full h-full min-h-0 flex items-center justify-center overflow-hidden [container-type:size]">
+          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2 p-1 sm:p-2 items-center overflow-hidden">
+            <div className="lg:col-span-9 w-full h-full min-h-0 flex items-center justify-center overflow-hidden [container-type:size]">
               <TacticalBoard
                 fen={boardFen}
                 orientation={orientation}
                 boardSize="fullscreen"
+                fullscreenPersistKey="tactics"
                 isFullscreen={true}
                 onToggleFullscreen={() => setIsFullscreenBoard(false)}
                 lastMove={lastMove}
@@ -683,7 +699,11 @@ export const InteractiveCoachTab: React.FC = () => {
               />
             </div>
 
-            <div className="lg:col-span-4 max-h-[24dvh] lg:max-h-[86dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 sm:p-4 space-y-3">
+            <div
+              className={`${
+                showMobileNotes ? 'block max-h-[24dvh]' : 'hidden lg:block'
+              } lg:col-span-3 lg:max-h-[88dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 space-y-2.5`}
+            >
               <h3 className="text-xs sm:text-sm font-bold text-cyan-200">{t.coachGoalLabel}</h3>
               <p className="text-sm text-white leading-relaxed">{copy.prompt}</p>
               <p className="text-xs sm:text-sm text-slate-200 leading-relaxed pt-2 border-t border-slate-700/70">

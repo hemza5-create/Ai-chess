@@ -37,13 +37,15 @@ import {
 } from '../types/onlineChess.ts';
 import {
   auth,
-  db,
   getAppCheckHeaderToken,
+  getDb,
   getFirebaseIdToken,
   handleFirestoreError,
+  isFirestoreInternalAssertionError,
   markFirestoreHealthy,
   OperationType,
-  refreshFirestoreConnection,
+  resetFirestoreInstance,
+  subscribeFirestoreReset,
   testFirestoreConnection,
 } from './firebaseApp.ts';
 import {
@@ -382,7 +384,7 @@ async function fetchAuthoritativeElo(uid: string): Promise<number> {
   try {
     const timedOut = Symbol('elo_timeout');
     const snapOrTimeout = await Promise.race([
-      getDocPreferServer(doc(db, 'rankings', uid)),
+      getDocPreferServer(doc(getDb(), 'rankings', uid)),
       new Promise<symbol>((resolve) => {
         timeoutId = globalThis.setTimeout(() => resolve(timedOut), 2500);
       }),
@@ -411,12 +413,12 @@ export async function ensureCloudRankingProfile(
 ): Promise<OnlinePlayerProfile> {
   const uid = requireSignedInUid(playerIdentity.uid);
   const path = `rankings/${uid}`;
-  const ref = doc(db, 'rankings', uid);
   const displayName = sanitizeDisplayName(displayNameRaw || playerIdentity.displayName || 'Player');
   const country = sanitizeCountry(countryRaw);
   const platform = sanitizePlatform(platformRaw);
 
   return withFirestoreRetry(OperationType.WRITE, path, async () => {
+    const ref = doc(getDb(), 'rankings', uid);
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       await setDoc(ref, {
@@ -490,6 +492,7 @@ export interface CloudErrorDetails {
   isTimeout: boolean;
   isQuota: boolean;
   isAuth: boolean;
+  isSdkAssertion: boolean;
   isRetryable: boolean;
 }
 
@@ -552,6 +555,7 @@ export function extractCloudErrorDetails(err: unknown): CloudErrorDetails {
 
   const lower = `${code} ${message}`.toLowerCase();
   const isSdkAssertion =
+    isFirestoreInternalAssertionError(err) ||
     lower.includes('internal assertion failed') ||
     lower.includes('unexpected state');
   const isQuota = lower.includes('quota exceeded');
@@ -607,6 +611,7 @@ export function extractCloudErrorDetails(err: unknown): CloudErrorDetails {
     isTimeout,
     isQuota,
     isAuth,
+    isSdkAssertion,
     isRetryable,
   };
 }
@@ -652,7 +657,8 @@ async function withFirestoreRetry<T>(
     } catch (error) {
       lastError = error;
       const details = extractCloudErrorDetails(error);
-      if (!details.isRetryable || attempt >= maxAttempts) {
+      const canRecoverAssertion = details.isSdkAssertion && attempt < maxAttempts;
+      if ((!details.isRetryable && !canRecoverAssertion) || attempt >= maxAttempts) {
         console.error('[FirestoreOp] Failed permanently:', {
           operationType,
           path,
@@ -669,13 +675,16 @@ async function withFirestoreRetry<T>(
         code: details.code || 'unknown',
         message: details.message,
       });
-      if (details.isAuth && auth.currentUser) {
+      if (details.isSdkAssertion) {
+        await resetFirestoreInstance().catch(() => undefined);
+      } else if (details.isAuth && auth.currentUser) {
         await getFirebaseIdToken(true).catch(() => null);
       } else if (details.code === 'unavailable' || details.message.toLowerCase().includes('offline')) {
-        await enableNetwork(db).catch(() => undefined);
+        await enableNetwork(getDb()).catch(() => undefined);
       }
-      const baseDelay =
-        FIRESTORE_RETRY_BACKOFF_MS[Math.min(attempt - 1, FIRESTORE_RETRY_BACKOFF_MS.length - 1)];
+      const baseDelay = details.isSdkAssertion
+        ? 250
+        : FIRESTORE_RETRY_BACKOFF_MS[Math.min(attempt - 1, FIRESTORE_RETRY_BACKOFF_MS.length - 1)];
       await delayMs(baseDelay + Math.round(Math.random() * 180));
     }
   }
@@ -786,14 +795,34 @@ function subscribeResilientSnapshot(
         cleanupCurrentListener();
 
         const details = extractCloudErrorDetails(error);
+        const isAssertion = details.isSdkAssertion || isFirestoreInternalAssertionError(error);
         console.warn('[FirestoreListener] Snapshot error:', {
           operationType,
           path,
           attempt: retryAttempt,
           code: details.code || 'unknown',
           isRetryable: details.isRetryable,
+          isAssertion,
           message: details.message,
         });
+
+        if (isAssertion && retryAttempt < maxTransientRetries) {
+          retryAttempt += 1;
+          wasReconnecting = true;
+          syncCallbacks?.onReconnecting?.(retryAttempt, details);
+
+          void resetFirestoreInstance().catch(() => undefined);
+
+          const fallbackDelay = 750 + retryAttempt * 450;
+          const triggerRetry = () => {
+            if (disposed) return;
+            clearRecoveryHooks();
+            subscribeOnce();
+          };
+          retryTimer = globalThis.setTimeout(triggerRetry, fallbackDelay);
+          registerWakeListeners(triggerRetry);
+          return;
+        }
 
         if (details.isRetryable && retryAttempt < maxTransientRetries) {
           retryAttempt += 1;
@@ -803,7 +832,7 @@ function subscribeResilientSnapshot(
           if (details.isAuth && auth.currentUser) {
             void getFirebaseIdToken(true).catch(() => null);
           } else if (details.code === 'unavailable' || details.isTimeout) {
-            void refreshFirestoreConnection(false).catch(() => false);
+            void testFirestoreConnection(false).catch(() => false);
           }
 
           const baseDelay =
@@ -821,7 +850,7 @@ function subscribeResilientSnapshot(
 
         // Retries exhausted or non-retryable failure -> report structured error AND auto-reattach on online/visible
         reportSnapshotError(error, operationType, path, onError);
-        if (details.isRetryable) {
+        if (details.isRetryable || isAssertion) {
           registerWakeListeners(() => {
             if (disposed) return;
             retryAttempt = 0;
@@ -841,10 +870,17 @@ function subscribeResilientSnapshot(
     );
   };
 
+  const unsubReset = subscribeFirestoreReset(() => {
+    if (disposed) return;
+    retryAttempt = 0;
+    subscribeOnce();
+  });
+
   subscribeOnce();
 
   return () => {
     disposed = true;
+    unsubReset();
     clearRecoveryHooks();
     cleanupCurrentListener();
   };
@@ -856,17 +892,17 @@ export function subscribeCloudLeaderboard(
   syncCallbacks?: SnapshotSyncCallbacks
 ): Unsubscribe {
   const path = 'rankings';
-  const q = query(
-    collection(db, path),
-    where('elo', '>=', 400),
-    orderBy('elo', 'desc'),
-    limit(50)
-  );
   return subscribeResilientSnapshot(
     OperationType.LIST,
     path,
-    (onErr, onTick) =>
-      onSnapshot(
+    (onErr, onTick) => {
+      const q = query(
+        collection(getDb(), path),
+        where('elo', '>=', 400),
+        orderBy('elo', 'desc'),
+        limit(50)
+      );
+      return onSnapshot(
         q,
         (snapshot) => {
           onTick();
@@ -890,7 +926,8 @@ export function subscribeCloudLeaderboard(
           onData(list);
         },
         onErr
-      ),
+      );
+    },
     onError,
     syncCallbacks
   );
@@ -943,16 +980,16 @@ export function subscribeCloudQueue(
     onData(Array.from(merged.values()));
   };
 
-  const q = query(
-    collection(db, path),
-    where('status', '==', 'searching'),
-    limit(120)
-  );
   const unsubList = subscribeResilientSnapshot(
     OperationType.LIST,
     path,
-    (onErr, onTick) =>
-      onSnapshot(
+    (onErr, onTick) => {
+      const q = query(
+        collection(getDb(), path),
+        where('status', '==', 'searching'),
+        limit(120)
+      );
+      return onSnapshot(
         q,
         (snapshot) => {
           onTick();
@@ -962,7 +999,8 @@ export function subscribeCloudQueue(
           emitMerged();
         },
         onErr
-      ),
+      );
+    },
     onError,
     syncCallbacks
   );
@@ -973,7 +1011,7 @@ export function subscribeCloudQueue(
         `${path}/${activeSelfUid}`,
         (onErr, onTick) =>
           onSnapshot(
-            doc(db, path, activeSelfUid),
+            doc(getDb(), path, activeSelfUid),
             { includeMetadataChanges: true },
             (snap) => {
               onTick();
@@ -1001,16 +1039,16 @@ export function subscribeCloudPublicMatches(
   syncCallbacks?: SnapshotSyncCallbacks
 ): Unsubscribe {
   const path = 'matches';
-  const q = query(
-    collection(db, path),
-    where('isPrivate', '==', false),
-    limit(120)
-  );
   return subscribeResilientSnapshot(
     OperationType.LIST,
     path,
-    (onErr, onTick) =>
-      onSnapshot(
+    (onErr, onTick) => {
+      const q = query(
+        collection(getDb(), path),
+        where('isPrivate', '==', false),
+        limit(120)
+      );
+      return onSnapshot(
         q,
         (snapshot) => {
           onTick();
@@ -1021,7 +1059,8 @@ export function subscribeCloudPublicMatches(
           onData(list);
         },
         onErr
-      ),
+      );
+    },
     onError,
     syncCallbacks
   );
@@ -1030,7 +1069,7 @@ export function subscribeCloudPublicMatches(
 export async function fetchCloudMatchSnapshot(matchId: string): Promise<FirestoreMatchDoc | null> {
   const path = `matches/${matchId}`;
   return withFirestoreRetry(OperationType.GET, path, async () => {
-    const snap = await getDocFromServer(doc(db, 'matches', matchId));
+    const snap = await getDocFromServer(doc(getDb(), 'matches', matchId));
     return snap.exists() ? (snap.data() as FirestoreMatchDoc) : null;
   });
 }
@@ -1047,7 +1086,7 @@ export function subscribeCloudMatch(
     path,
     (onErr, onTick) =>
       onSnapshot(
-        doc(db, 'matches', matchId),
+        doc(getDb(), 'matches', matchId),
         { includeMetadataChanges: true },
         (snap) => {
           if (!snap.exists()) {
@@ -1079,12 +1118,12 @@ export function subscribeCloudMatchChat(
   syncCallbacks?: SnapshotSyncCallbacks
 ): Unsubscribe {
   const path = `matches/${matchId}/chat`;
-  const q = query(collection(db, 'matches', matchId, 'chat'), orderBy('createdAt', 'asc'), limit(60));
   return subscribeResilientSnapshot(
     OperationType.LIST,
     path,
-    (onErr, onTick) =>
-      onSnapshot(
+    (onErr, onTick) => {
+      const q = query(collection(getDb(), 'matches', matchId, 'chat'), orderBy('createdAt', 'asc'), limit(60));
+      return onSnapshot(
         q,
         (snap) => {
           onTick();
@@ -1102,7 +1141,8 @@ export function subscribeCloudMatchChat(
           onData(msgs);
         },
         onErr
-      ),
+      );
+    },
     onError,
     syncCallbacks
   );
@@ -1128,11 +1168,6 @@ export async function claimQueueCandidateAtomically(
     return null;
   }
 
-  const selfTicketRef = doc(db, 'matchmakingQueue', selfUid);
-  const candTicketRef = doc(db, 'matchmakingQueue', candidate.uid);
-  const selfRankRef = doc(db, 'rankings', selfUid);
-  const candRankRef = doc(db, 'rankings', candidate.uid);
-
   const initialFen = new Chess().fen();
   let createdMatchId: string | null = null;
   const writeStartedAt = Date.now();
@@ -1142,7 +1177,13 @@ export async function claimQueueCandidateAtomically(
       OperationType.WRITE,
       `matchmakingQueue/${candidate.uid}`,
       async () => {
-        return runTransaction(db, async (tx) => {
+        const currentDb = getDb();
+        const selfTicketRef = doc(currentDb, 'matchmakingQueue', selfUid);
+        const candTicketRef = doc(currentDb, 'matchmakingQueue', candidate.uid);
+        const selfRankRef = doc(currentDb, 'rankings', selfUid);
+        const candRankRef = doc(currentDb, 'rankings', candidate.uid);
+
+        return runTransaction(currentDb, async (tx) => {
           const [selfSnap, candSnap, selfRankSnap, candRankSnap] = await Promise.all([
             tx.get(selfTicketRef),
             tx.get(candTicketRef),
@@ -1188,7 +1229,7 @@ export async function claimQueueCandidateAtomically(
           const tc = ONLINE_TIME_CONTROLS[timeControlId] ?? ONLINE_TIME_CONTROLS['5+0'];
 
           const matchId = generateId('match');
-          const matchRef = doc(db, 'matches', matchId);
+          const matchRef = doc(currentDb, 'matches', matchId);
           const selfIsWhite = Math.random() < 0.5;
 
           const selfSeat = {
@@ -1263,7 +1304,7 @@ export async function claimQueueCandidateAtomically(
 
     if (resolvedMatchId) {
       if (createdMatchId === resolvedMatchId) {
-        void getDocFromServer(doc(db, 'matches', resolvedMatchId))
+        void getDocFromServer(doc(getDb(), 'matches', resolvedMatchId))
           .then((snap) => {
             if (snap.exists()) {
               calibrateFirestoreClockFromCommit(snap.data().updatedAt, writeStartedAt);
@@ -1271,7 +1312,7 @@ export async function claimQueueCandidateAtomically(
           })
           .catch(() => undefined);
       }
-      await deleteDoc(selfTicketRef).catch(() => undefined);
+      await deleteDoc(doc(getDb(), 'matchmakingQueue', selfUid)).catch(() => undefined);
     }
 
     return resolvedMatchId;
@@ -1279,6 +1320,7 @@ export async function claimQueueCandidateAtomically(
     const details = extractCloudErrorDetails(err);
     if (details.code === 'permission-denied' || details.code === 'not-found' || details.code === 'aborted') {
       try {
+        const selfTicketRef = doc(getDb(), 'matchmakingQueue', selfUid);
         const selfSnap = await getDocPreferServer(selfTicketRef);
         if (selfSnap.exists()) {
           const selfData = selfSnap.data() as Record<string, unknown>;
@@ -1420,7 +1462,7 @@ export async function startCloudQueueSearch(
   // 1. Check active queue entries on server for compatible cross-platform players
   try {
     const queueSnap = await getDocsPreferServer(
-      query(collection(db, 'matchmakingQueue'), where('status', '==', 'searching'), limit(120))
+      query(collection(getDb(), 'matchmakingQueue'), where('status', '==', 'searching'), limit(120))
     );
     const tickets: CloudQueueTicket[] = queueSnap.docs.map((d) =>
       mapQueueTicketDoc(d.id, d.data() as Record<string, unknown>)
@@ -1450,7 +1492,7 @@ export async function startCloudQueueSearch(
   // 2. Check open public waiting matches on server
   try {
     const openSnap = await getDocsPreferServer(
-      query(collection(db, 'matches'), where('isPrivate', '==', false), limit(120))
+      query(collection(getDb(), 'matches'), where('isPrivate', '==', false), limit(120))
     );
     const summaries = openSnap.docs.map((d) => mapMatchDocToSummary(d.data() as FirestoreMatchDoc));
     const waitingMatch = findBestWaitingCloudRoom(
@@ -1478,15 +1520,17 @@ export async function startCloudQueueSearch(
   }
 
   // 3. Atomically register or reset self ticket in global waiting queue (preserving any simultaneous match claim)
-  const ticketRef = doc(db, 'matchmakingQueue', selfUid);
-  const rankingRef = doc(db, 'rankings', selfUid);
   const writeStartedAt = Date.now();
   try {
     const existingMatchedId = await withFirestoreRetry(
       OperationType.WRITE,
       `matchmakingQueue/${selfUid}`,
       async () => {
-        return runTransaction(db, async (tx) => {
+        const currentDb = getDb();
+        const ticketRef = doc(currentDb, 'matchmakingQueue', selfUid);
+        const rankingRef = doc(currentDb, 'rankings', selfUid);
+
+        return runTransaction(currentDb, async (tx) => {
           const [existingSnap, rankSnap] = await Promise.all([
             tx.get(ticketRef),
             tx.get(rankingRef),
@@ -1539,6 +1583,7 @@ export async function startCloudQueueSearch(
       }
     );
 
+    const ticketRef = doc(getDb(), 'matchmakingQueue', selfUid);
     if (existingMatchedId) {
       await deleteDoc(ticketRef).catch(() => undefined);
       return { matchedMatchId: existingMatchedId };
@@ -1560,10 +1605,11 @@ export async function startCloudQueueSearch(
 
 export async function touchCloudQueueTicket(uid: string): Promise<void> {
   const path = `matchmakingQueue/${uid}`;
-  const ref = doc(db, 'matchmakingQueue', uid);
   const writeStartedAt = Date.now();
   await withFirestoreRetry(OperationType.UPDATE, path, async () => {
-    await runTransaction(db, async (tx) => {
+    const currentDb = getDb();
+    const ref = doc(currentDb, 'matchmakingQueue', uid);
+    await runTransaction(currentDb, async (tx) => {
       const snap = await tx.get(ref);
       if (!snap.exists()) return;
       const data = snap.data() as Record<string, unknown>;
@@ -1573,7 +1619,7 @@ export async function touchCloudQueueTicket(uid: string): Promise<void> {
       });
     });
   });
-  void getDocFromServer(ref)
+  void getDocFromServer(doc(getDb(), 'matchmakingQueue', uid))
     .then((snap) => {
       if (snap.exists()) {
         calibrateFirestoreClockFromCommit(snap.data().updatedAt, writeStartedAt);
@@ -1586,7 +1632,7 @@ export async function cancelCloudQueueSearch(uid: string): Promise<void> {
   if (!uid) return;
   const path = `matchmakingQueue/${uid}`;
   await withFirestoreRetry(OperationType.DELETE, path, async () => {
-    await deleteDoc(doc(db, 'matchmakingQueue', uid));
+    await deleteDoc(doc(getDb(), 'matchmakingQueue', uid));
   });
 }
 
@@ -1619,7 +1665,7 @@ export async function createCloudRoom(
     const code = generateRoomCode();
     try {
       if (codeAttempt > 0) {
-        const existingCodeSnap = await getDocPreferServer(doc(db, 'roomCodes', code)).catch(() => null);
+        const existingCodeSnap = await getDocPreferServer(doc(getDb(), 'roomCodes', code)).catch(() => null);
         if (existingCodeSnap?.exists()) {
           continue;
         }
@@ -1657,24 +1703,24 @@ export async function createCloudRoom(
         drawOfferBy: '',
       };
 
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'matches', matchId), {
-        ...baseMatchDoc,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'roomCodes', code), {
-        code,
-        matchId,
-        createdByUid: selfUid,
-        createdAt: serverTimestamp(),
-      });
-
       await withFirestoreRetry(OperationType.CREATE, `matches/${matchId}`, async () => {
+        const currentDb = getDb();
+        const batch = writeBatch(currentDb);
+        batch.set(doc(currentDb, 'matches', matchId), {
+          ...baseMatchDoc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(currentDb, 'roomCodes', code), {
+          code,
+          matchId,
+          createdByUid: selfUid,
+          createdAt: serverTimestamp(),
+        });
         await batch.commit();
       });
 
-      void getDocFromServer(doc(db, 'matches', matchId))
+      void getDocFromServer(doc(getDb(), 'matches', matchId))
         .then((snap) => {
           if (snap.exists()) {
             calibrateFirestoreClockFromCommit(snap.data().updatedAt, writeStartedAt);
@@ -1682,7 +1728,7 @@ export async function createCloudRoom(
         })
         .catch(() => undefined);
 
-      void deleteDoc(doc(db, 'matchmakingQueue', selfUid)).catch(() => undefined);
+      void deleteDoc(doc(getDb(), 'matchmakingQueue', selfUid)).catch(() => undefined);
 
       const initialDoc: FirestoreMatchDoc = {
         ...baseMatchDoc,
@@ -1708,8 +1754,6 @@ async function joinCloudMatchDocument(
 ): Promise<CloudJoinRoomResult> {
   const selfUid = requireSignedInUid(selfProfile.playerId);
   const path = `matches/${m.matchId}`;
-  const matchRef = doc(db, 'matches', m.matchId);
-  const rankingRef = doc(db, 'rankings', selfUid);
   const myName = sanitizeDisplayName(selfProfile.name);
   const myCountry = sanitizeCountry(selfProfile.country);
   const myPlatform = sanitizePlatform(selfProfile.platform);
@@ -1718,7 +1762,10 @@ async function joinCloudMatchDocument(
   type JoinOutcome = 'joined' | 'already_participant' | CloudJoinFailureReason;
 
   const outcome = await withFirestoreRetry<JoinOutcome>(OperationType.UPDATE, path, async () => {
-    return runTransaction(db, async (tx): Promise<JoinOutcome> => {
+    const currentDb = getDb();
+    const matchRef = doc(currentDb, 'matches', m.matchId);
+    const rankingRef = doc(currentDb, 'rankings', selfUid);
+    return runTransaction(currentDb, async (tx): Promise<JoinOutcome> => {
       const [snap, rankSnap] = await Promise.all([tx.get(matchRef), tx.get(rankingRef)]);
       if (!snap.exists()) {
         return 'not_found';
@@ -1770,7 +1817,7 @@ async function joinCloudMatchDocument(
 
   if (outcome === 'joined' || outcome === 'already_participant') {
     if (outcome === 'joined') {
-      void getDocFromServer(matchRef)
+      void getDocFromServer(doc(getDb(), 'matches', m.matchId))
         .then((snap) => {
           if (snap.exists()) {
             calibrateFirestoreClockFromCommit(snap.data().updatedAt, writeStartedAt);
@@ -1778,7 +1825,7 @@ async function joinCloudMatchDocument(
         })
         .catch(() => undefined);
     }
-    await deleteDoc(doc(db, 'matchmakingQueue', selfUid)).catch(() => undefined);
+    await deleteDoc(doc(getDb(), 'matchmakingQueue', selfUid)).catch(() => undefined);
     return { matchId: m.matchId };
   }
 
@@ -1798,7 +1845,7 @@ export async function joinCloudRoomByIdOrCode(
     if (normalized.startsWith('match_')) {
       let snap;
       try {
-        snap = await getDocPreferServer(doc(db, 'matches', normalized));
+        snap = await getDocPreferServer(doc(getDb(), 'matches', normalized));
       } catch (err) {
         const details = extractCloudErrorDetails(err);
         if (details.code === 'permission-denied') {
@@ -1822,13 +1869,13 @@ export async function joinCloudRoomByIdOrCode(
 
     const upperCode = normalized.toUpperCase();
     if (/^[A-Z0-9]{6}$/.test(upperCode)) {
-      const codeSnap = await getDocPreferServer(doc(db, 'roomCodes', upperCode));
+      const codeSnap = await getDocPreferServer(doc(getDb(), 'roomCodes', upperCode));
       if (codeSnap.exists()) {
         const indexedMatchId = String((codeSnap.data() as Record<string, unknown>).matchId ?? '');
         if (indexedMatchId) {
           let matchSnap;
           try {
-            matchSnap = await getDocPreferServer(doc(db, 'matches', indexedMatchId));
+            matchSnap = await getDocPreferServer(doc(getDb(), 'matches', indexedMatchId));
           } catch (err) {
             const details = extractCloudErrorDetails(err);
             if (details.code === 'permission-denied') {
@@ -1854,7 +1901,7 @@ export async function joinCloudRoomByIdOrCode(
 
     const publicCodeSnap = await getDocsPreferServer(
       query(
-        collection(db, 'matches'),
+        collection(getDb(), 'matches'),
         where('isPrivate', '==', false),
         where('code', '==', upperCode),
         limit(1)
@@ -2065,11 +2112,12 @@ export async function submitCloudMove(
   }
 
   const path = `matches/${match.matchId}`;
-  const matchRef = doc(db, 'matches', match.matchId);
 
   return withFirestoreRetry(OperationType.UPDATE, path, async () => {
+    const currentDb = getDb();
+    const matchRef = doc(currentDb, 'matches', match.matchId);
     let committed = false;
-    await runTransaction(db, async (tx) => {
+    await runTransaction(currentDb, async (tx) => {
       const snap = await tx.get(matchRef);
       if (!snap.exists()) {
         throw createCodedCloudError('not-found', 'Match room no longer exists.');
@@ -2194,13 +2242,14 @@ export async function offerOrRespondCloudDraw(
 ): Promise<void> {
   const path = `matches/${matchId}`;
   await withFirestoreRetry(OperationType.UPDATE, path, async () => {
+    const matchRef = doc(getDb(), 'matches', matchId);
     if (action.type === 'offer') {
-      await updateDoc(doc(db, 'matches', matchId), {
+      await updateDoc(matchRef, {
         drawOfferBy: action.side,
         updatedAt: serverTimestamp(),
       });
     } else if (action.accept) {
-      await updateDoc(doc(db, 'matches', matchId), {
+      await updateDoc(matchRef, {
         status: 'finished',
         winner: 'draw',
         endReason: 'draw_agreement',
@@ -2208,7 +2257,7 @@ export async function offerOrRespondCloudDraw(
         updatedAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(doc(db, 'matches', matchId), {
+      await updateDoc(matchRef, {
         drawOfferBy: '',
         updatedAt: serverTimestamp(),
       });
@@ -2223,7 +2272,7 @@ export async function resignCloudMatch(
 ): Promise<void> {
   const path = `matches/${matchId}`;
   await withFirestoreRetry(OperationType.UPDATE, path, async () => {
-    await updateDoc(doc(db, 'matches', matchId), {
+    await updateDoc(doc(getDb(), 'matches', matchId), {
       status: 'finished',
       winner: resigningSide === 'w' ? 'b' : 'w',
       endReason,
@@ -2240,10 +2289,11 @@ export async function claimCloudTimeout(
   blackTimeMs: number
 ): Promise<boolean> {
   const path = `matches/${matchId}`;
-  const matchRef = doc(db, 'matches', matchId);
   return withFirestoreRetry(OperationType.UPDATE, path, async () => {
+    const currentDb = getDb();
+    const matchRef = doc(currentDb, 'matches', matchId);
     let claimed = false;
-    await runTransaction(db, async (tx) => {
+    await runTransaction(currentDb, async (tx) => {
       const snap = await tx.get(matchRef);
       if (!snap.exists()) return;
       const current = snap.data() as FirestoreMatchDoc;
@@ -2276,7 +2326,7 @@ export async function sendCloudMatchChat(
   const msgId = generateId('msg');
   const path = `matches/${matchId}/chat/${msgId}`;
   await withFirestoreRetry(OperationType.CREATE, path, async () => {
-    await setDoc(doc(db, 'matches', matchId, 'chat', msgId), {
+    await setDoc(doc(getDb(), 'matches', matchId, 'chat', msgId), {
       uid: selfUid,
       name: sanitizeDisplayName(selfProfile.name),
       country: sanitizeCountry(selfProfile.country),
@@ -2298,8 +2348,9 @@ export async function commitCloudMatchRating(
   const path = `rankings/${selfUid}`;
 
   try {
-    const markerRef = doc(db, 'rankings', selfUid, 'appliedMatches', match.matchId);
-    const rankingRef = doc(db, 'rankings', selfUid);
+    const currentDb = getDb();
+    const markerRef = doc(currentDb, 'rankings', selfUid, 'appliedMatches', match.matchId);
+    const rankingRef = doc(currentDb, 'rankings', selfUid);
 
     const [markerSnap, snap] = await Promise.all([getDoc(markerRef), getDoc(rankingRef)]);
     if (markerSnap.exists() || !snap.exists()) return;
@@ -2325,7 +2376,7 @@ export async function commitCloudMatchRating(
     const prevGames = Number(data.gamesPlayed ?? 0);
     const prevStreak = Number(data.streak ?? 0);
 
-    const batch = writeBatch(db);
+    const batch = writeBatch(currentDb);
     batch.set(markerRef, {
       matchId: match.matchId,
       appliedAt: serverTimestamp(),
@@ -2361,9 +2412,10 @@ export async function findActiveCloudMatchForUser(uid: string): Promise<string |
     return null;
   }
   try {
+    const currentDb = getDb();
     const [whiteSnap, blackSnap] = await Promise.all([
-      getDocsPreferServer(query(collection(db, 'matches'), where('whiteUid', '==', uid), limit(25))),
-      getDocsPreferServer(query(collection(db, 'matches'), where('blackUid', '==', uid), limit(25))),
+      getDocsPreferServer(query(collection(currentDb, 'matches'), where('whiteUid', '==', uid), limit(25))),
+      getDocsPreferServer(query(collection(currentDb, 'matches'), where('blackUid', '==', uid), limit(25))),
     ]);
 
     const candidates = [...whiteSnap.docs, ...blackSnap.docs]
@@ -2388,9 +2440,10 @@ export async function deleteWaitingCloudMatch(
 ): Promise<'deleted' | 'already_playing' | 'not_found'> {
   const selfUid = requireSignedInUid();
   const path = `matches/${matchId}`;
-  const matchRef = doc(db, 'matches', matchId);
   try {
-    const result = await runTransaction(db, async (tx) => {
+    const currentDb = getDb();
+    const matchRef = doc(currentDb, 'matches', matchId);
+    const result = await runTransaction(currentDb, async (tx) => {
       const snap = await tx.get(matchRef);
       if (!snap.exists()) {
         return 'not_found' as const;
@@ -2405,7 +2458,7 @@ export async function deleteWaitingCloudMatch(
       const resolvedCode = code && /^[A-Z0-9]{6}$/.test(code) ? code : data.code;
       tx.delete(matchRef);
       if (resolvedCode && /^[A-Z0-9]{6}$/.test(resolvedCode)) {
-        tx.delete(doc(db, 'roomCodes', resolvedCode));
+        tx.delete(doc(currentDb, 'roomCodes', resolvedCode));
       }
       return 'deleted' as const;
     });
@@ -2422,15 +2475,16 @@ export async function deleteCloudMatchAndArtifacts(
   const selfUid = auth.currentUser?.uid;
   if (!selfUid || !matchId) return 'not_found';
 
-  const matchRef = doc(db, 'matches', matchId);
   const safeCode = code && /^[A-Z0-9]{6}$/.test(code) ? code : undefined;
 
   for (let attempt = 1; attempt <= 3; attempt++) {
+    const currentDb = getDb();
+    const matchRef = doc(currentDb, 'matches', matchId);
     try {
       const snap = await getDocFromServer(matchRef).catch(() => getDoc(matchRef));
       if (!snap.exists()) {
         if (safeCode) {
-          await deleteDoc(doc(db, 'roomCodes', safeCode)).catch(() => undefined);
+          await deleteDoc(doc(currentDb, 'roomCodes', safeCode)).catch(() => undefined);
         }
         return 'not_found';
       }
@@ -2449,13 +2503,13 @@ export async function deleteCloudMatchAndArtifacts(
       const resolvedCode =
         safeCode ?? (data.code && /^[A-Z0-9]{6}$/.test(data.code) ? data.code : undefined);
 
-      const roomCodeRef = resolvedCode ? doc(db, 'roomCodes', resolvedCode) : null;
+      const roomCodeRef = resolvedCode ? doc(currentDb, 'roomCodes', resolvedCode) : null;
       const [chatSnap, roomCodeSnap] = await Promise.all([
-        getDocs(query(collection(db, 'matches', matchId, 'chat'), limit(250))).catch(() => null),
+        getDocs(query(collection(currentDb, 'matches', matchId, 'chat'), limit(250))).catch(() => null),
         roomCodeRef ? getDoc(roomCodeRef).catch(() => null) : Promise.resolve(null),
       ]);
 
-      const batch = writeBatch(db);
+      const batch = writeBatch(currentDb);
       if (chatSnap && !chatSnap.empty) {
         chatSnap.docs.forEach((chatDoc) => {
           batch.delete(chatDoc.ref);
@@ -2466,7 +2520,7 @@ export async function deleteCloudMatchAndArtifacts(
       }
       batch.delete(matchRef);
       await batch.commit();
-      void deleteDoc(doc(db, 'matchmakingQueue', selfUid)).catch(() => undefined);
+      void deleteDoc(doc(currentDb, 'matchmakingQueue', selfUid)).catch(() => undefined);
       return 'deleted';
     } catch (error) {
       const details = extractCloudErrorDetails(error);
@@ -2514,7 +2568,7 @@ export async function deleteFinishedCloudMatchWhenReady(
     if (!auth.currentUser || auth.currentUser.uid !== selfUid) {
       return;
     }
-    const oppRankSnap = await getDocFromServer(doc(db, 'rankings', oppUid)).catch(() => null);
+    const oppRankSnap = await getDocFromServer(doc(getDb(), 'rankings', oppUid)).catch(() => null);
     if (oppRankSnap?.exists()) {
       const oppLastMatchId = String((oppRankSnap.data() as Record<string, unknown>).lastMatchId ?? '');
       if (oppLastMatchId === match.matchId) {
@@ -2529,9 +2583,10 @@ export async function deleteFinishedCloudMatchWhenReady(
 export async function cleanupOwnLingeringCloudMatches(uid: string): Promise<void> {
   if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
   try {
+    const currentDb = getDb();
     const [whiteSnap, blackSnap] = await Promise.all([
-      getDocsPreferServer(query(collection(db, 'matches'), where('whiteUid', '==', uid), limit(25))),
-      getDocsPreferServer(query(collection(db, 'matches'), where('blackUid', '==', uid), limit(25))),
+      getDocsPreferServer(query(collection(currentDb, 'matches'), where('whiteUid', '==', uid), limit(25))),
+      getDocsPreferServer(query(collection(currentDb, 'matches'), where('blackUid', '==', uid), limit(25))),
     ]);
 
     const seen = new Set<string>();
