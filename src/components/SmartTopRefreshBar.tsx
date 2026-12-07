@@ -29,12 +29,17 @@ import {
 } from '../engine/localStockfishEngine.ts';
 import {
   checkRemoteServerHealth,
-  getAuthorizedClientHeaders,
+  hasExplicitExternalBackendUrl,
   invalidateClientTokenCache,
+  isCapacitorNativeRuntime,
+  issueAndVerifySessionHandshake,
   probeFirebaseHttps,
   repairClientStorageConflicts,
   runServerSmartAudit,
+  runStandaloneLibraryAudit,
+  type BackendArchitectureMode,
   type RemoteServerStatus,
+  type SessionHandshakeMethod,
   type SmartLibraryAuditItem,
   type SmartSystemAuditResponse,
 } from '../utils/networkAndServer.ts';
@@ -62,6 +67,7 @@ interface SmartRefreshReport {
     firestoreReachable: boolean;
     firestoreLatencyMs: number | null;
     backendReachable: boolean;
+    backendMode: BackendArchitectureMode;
     backendLatencyMs: number | null;
     provider: string;
     region: string;
@@ -71,6 +77,8 @@ interface SmartRefreshReport {
     firebaseSignedIn: boolean;
     firebaseTokenRefreshed: boolean;
     ed25519Issued: boolean;
+    handshakeMethod: SessionHandshakeMethod;
+    handshakeReason: string;
     staleMatchKeysCleaned: number;
     adminUnlocked: boolean;
   };
@@ -79,6 +87,7 @@ interface SmartRefreshReport {
     repairedCount: number;
     details: string[];
     swUpdated: boolean;
+    swStatus: 'updated' | 'current' | 'native-apk' | 'unsupported';
     routesUnique: boolean;
     stockfishHealthy: boolean;
   };
@@ -89,6 +98,8 @@ interface SmartRefreshReport {
     items: SmartLibraryAuditItem[];
     stockfish: SmartSystemAuditResponse['stockfish'] | null;
     serverAuditError: string | null;
+    standaloneMode: boolean;
+    registryReachable: boolean;
   };
 }
 
@@ -115,11 +126,16 @@ interface CopyPack {
   backendApiLabel: string;
   reachableLabel: string;
   unreachableLabel: string;
+  serverlessLabel: string;
   firebaseAuthLabel: string;
   signedInValid: string;
   guestSession: string;
   ed25519Label: string;
   issuedLabel: string;
+  issuedServerEd25519: string;
+  issuedWebCryptoEd25519: string;
+  issuedNobleEd25519: string;
+  issuedEcdsaFallback: string;
   unverifiedLabel: string;
   cleanedMatchesLabel: (n: number) => string;
   repairedCountLabel: (n: number) => string;
@@ -128,6 +144,7 @@ interface CopyPack {
   swLabel: string;
   swRefreshed: string;
   swCurrent: string;
+  swNativeApk: string;
   libsSummary: (checked: number, outdated: number) => string;
   libUpToDate: string;
   libOutdated: string;
@@ -137,6 +154,8 @@ interface CopyPack {
   unlockToUpdateBtn: string;
   updateStockfishNowBtn: string;
   serverUnavailableHint: string;
+  standaloneModeNote: string;
+  standaloneOfflineRegistryNote: string;
 }
 
 const COPY: Record<SupportedLanguage, CopyPack> = {
@@ -163,11 +182,16 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     backendApiLabel: 'خادم API الخلفي',
     reachableLabel: 'متصل',
     unreachableLabel: 'غير متاح',
+    serverlessLabel: 'وضع مستقل (Firebase + Stockfish)',
     firebaseAuthLabel: 'جلسة Firebase Auth',
     signedInValid: 'نشطة ومحدّثة',
     guestSession: 'وضع الضيف',
     ed25519Label: 'توقيع الجلسة Ed25519',
     issuedLabel: 'مصدّق ومجدّد',
+    issuedServerEd25519: 'مصدّق (خادم Ed25519)',
+    issuedWebCryptoEd25519: 'مصدّق محلياً (WebCrypto Ed25519)',
+    issuedNobleEd25519: 'مصدّق محلياً (Ed25519 WebView)',
+    issuedEcdsaFallback: 'مصدّق محلياً (ECDSA P-256)',
     unverifiedLabel: 'تعذر الإصدار',
     cleanedMatchesLabel: (n) => `روابط غرف قديمة منظّفة: ${n}`,
     repairedCountLabel: (n) => `تعارضات/ملفات مؤقتة مُعالجة: ${n}`,
@@ -176,6 +200,7 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     swLabel: 'عامل الخدمة (PWA)',
     swRefreshed: 'تم تحديث النسخة',
     swCurrent: 'أحدث نسخة',
+    swNativeApk: 'مضمّن محلياً (APK)',
     libsSummary: (checked, outdated) =>
       outdated > 0
         ? `تم فحص ${checked} مكتبة — يوجد ${outdated} مكتبة بإصدار أحدث متاح`
@@ -187,7 +212,9 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     stockfishUpToDate: 'محرك Stockfish على أحدث إصدار متاح',
     unlockToUpdateBtn: 'فتح بوابة AI_CHESS لتحديث Stockfish',
     updateStockfishNowBtn: 'تحديث Stockfish الآن',
-    serverUnavailableHint: 'فحص سجل npm يتطلب اتصال خادم API الخلفي.',
+    serverUnavailableHint: 'تعذر الوصول إلى خادم API الخارجي المُعد حالياً.',
+    standaloneModeNote: 'وضع الإنتاج المستقل (Firebase + Stockfish) — فحص مباشر من سجل npm العام.',
+    standaloneOfflineRegistryNote: 'سجل npm غير متاح حالياً؛ تم التحقق من النسخ المضمّنة محلياً.',
   },
   en: {
     smartRefreshBtn: 'Smart Refresh',
@@ -212,11 +239,16 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     backendApiLabel: 'Backend API Server',
     reachableLabel: 'Connected',
     unreachableLabel: 'Unreachable',
+    serverlessLabel: 'Standalone (Firebase + Stockfish)',
     firebaseAuthLabel: 'Firebase Auth Session',
     signedInValid: 'Active & refreshed',
     guestSession: 'Guest mode',
     ed25519Label: 'Ed25519 Session Handshake',
     issuedLabel: 'Verified & renewed',
+    issuedServerEd25519: 'Verified (Server Ed25519)',
+    issuedWebCryptoEd25519: 'Verified Locally (WebCrypto Ed25519)',
+    issuedNobleEd25519: 'Verified Locally (Ed25519 WebView)',
+    issuedEcdsaFallback: 'Verified Locally (ECDSA P-256)',
     unverifiedLabel: 'Unavailable',
     cleanedMatchesLabel: (n) => `Stale room pointers cleaned: ${n}`,
     repairedCountLabel: (n) => `Conflicts / temp entries resolved: ${n}`,
@@ -225,6 +257,7 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     swLabel: 'Service Worker',
     swRefreshed: 'Update applied',
     swCurrent: 'Up to date',
+    swNativeApk: 'Bundled (APK)',
     libsSummary: (checked, outdated) =>
       outdated > 0
         ? `Checked ${checked} libraries — ${outdated} newer release(s) detected`
@@ -236,7 +269,9 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     stockfishUpToDate: 'Stockfish engine is up to date',
     unlockToUpdateBtn: 'Open AI_CHESS to update Stockfish',
     updateStockfishNowBtn: 'Update Stockfish Now',
-    serverUnavailableHint: 'npm registry package audit requires the backend API server.',
+    serverUnavailableHint: 'Configured external backend API server is currently unreachable.',
+    standaloneModeNote: 'Standalone production mode (Firebase + Stockfish) — direct public npm check.',
+    standaloneOfflineRegistryNote: 'Public npm registry unreachable right now; bundled versions verified locally.',
   },
   fr: {
     smartRefreshBtn: 'Actualisation intelligente',
@@ -261,11 +296,16 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     backendApiLabel: 'Serveur API',
     reachableLabel: 'Connecté',
     unreachableLabel: 'Inaccessible',
+    serverlessLabel: 'Autonome (Firebase + Stockfish)',
     firebaseAuthLabel: 'Session Firebase Auth',
     signedInValid: 'Active et rafraîchie',
     guestSession: 'Mode invité',
     ed25519Label: 'Jeton Ed25519',
     issuedLabel: 'Vérifié et renouvelé',
+    issuedServerEd25519: 'Vérifié (Serveur Ed25519)',
+    issuedWebCryptoEd25519: 'Vérifié localement (WebCrypto Ed25519)',
+    issuedNobleEd25519: 'Vérifié localement (Ed25519 WebView)',
+    issuedEcdsaFallback: 'Vérifié localement (ECDSA P-256)',
     unverifiedLabel: 'Indisponible',
     cleanedMatchesLabel: (n) => `Anciens liens de salle nettoyés : ${n}`,
     repairedCountLabel: (n) => `Conflits / caches temporaires résolus : ${n}`,
@@ -274,6 +314,7 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     swLabel: 'Service Worker',
     swRefreshed: 'Mis à jour',
     swCurrent: 'À jour',
+    swNativeApk: 'Intégré (APK)',
     libsSummary: (checked, outdated) =>
       outdated > 0
         ? `${checked} bibliothèques vérifiées — ${outdated} mise(s) à jour disponible(s)`
@@ -281,11 +322,13 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     libUpToDate: 'À jour',
     libOutdated: 'Mise à jour dispo',
     stockfishUpdateAvail: (latest) => `Mise à jour Stockfish disponible (${latest})`,
-    stockfishUpdatedNow: 'Stockfish mis à jour automatiquement',
     stockfishUpToDate: 'Stockfish est à jour',
+    stockfishUpdatedNow: 'Stockfish mis à jour automatiquement',
     unlockToUpdateBtn: 'Ouvrir AI_CHESS pour mettre à jour',
     updateStockfishNowBtn: 'Mettre à jour Stockfish',
-    serverUnavailableHint: 'La vérification npm nécessite le serveur API.',
+    serverUnavailableHint: 'Le serveur API externe configuré est inaccessible.',
+    standaloneModeNote: 'Mode autonome (Firebase + Stockfish) — vérification directe via npm.',
+    standaloneOfflineRegistryNote: 'Registre npm inaccessible ; versions locales vérifiées.',
   },
   ru: {
     smartRefreshBtn: 'Умное обновление',
@@ -310,11 +353,16 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     backendApiLabel: 'Сервер API',
     reachableLabel: 'Подключено',
     unreachableLabel: 'Недоступен',
+    serverlessLabel: 'Автономно (Firebase + Stockfish)',
     firebaseAuthLabel: 'Сессия Firebase Auth',
     signedInValid: 'Активна и обновлена',
     guestSession: 'Гостевой режим',
     ed25519Label: 'Токен Ed25519',
     issuedLabel: 'Подтверждён',
+    issuedServerEd25519: 'Подтверждён (Сервер Ed25519)',
+    issuedWebCryptoEd25519: 'Локально (WebCrypto Ed25519)',
+    issuedNobleEd25519: 'Локально (Ed25519 WebView)',
+    issuedEcdsaFallback: 'Локально (ECDSA P-256)',
     unverifiedLabel: 'Недоступен',
     cleanedMatchesLabel: (n) => `Очищено старых комнат: ${n}`,
     repairedCountLabel: (n) => `Устранено конфликтов/кэша: ${n}`,
@@ -323,6 +371,7 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     swLabel: 'Service Worker',
     swRefreshed: 'Обновлён',
     swCurrent: 'Актуален',
+    swNativeApk: 'Встроен (APK)',
     libsSummary: (checked, outdated) =>
       outdated > 0
         ? `Проверено ${checked} библиотек — доступно обновлений: ${outdated}`
@@ -334,7 +383,9 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     stockfishUpToDate: 'Stockfish актуален',
     unlockToUpdateBtn: 'Открыть AI_CHESS для обновления',
     updateStockfishNowBtn: 'Обновить Stockfish',
-    serverUnavailableHint: 'Проверка npm требует подключения к серверу API.',
+    serverUnavailableHint: 'Указанный внешний сервер API сейчас недоступен.',
+    standaloneModeNote: 'Автономный режим (Firebase + Stockfish) — прямая проверка через npm.',
+    standaloneOfflineRegistryNote: 'Реестр npm сейчас недоступен; локальные версии проверены.',
   },
   zh: {
     smartRefreshBtn: '智能刷新',
@@ -359,11 +410,16 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     backendApiLabel: '后端 API 服务',
     reachableLabel: '已连接',
     unreachableLabel: '不可达',
+    serverlessLabel: '独立运行 (Firebase + Stockfish)',
     firebaseAuthLabel: 'Firebase 登录会话',
     signedInValid: '已刷新且有效',
     guestSession: '访客模式',
     ed25519Label: 'Ed25519 会话握手',
     issuedLabel: '已验证并续签',
+    issuedServerEd25519: '已验证 (服务器 Ed25519)',
+    issuedWebCryptoEd25519: '本地已验证 (WebCrypto Ed25519)',
+    issuedNobleEd25519: '本地已验证 (Ed25519 WebView)',
+    issuedEcdsaFallback: '本地已验证 (ECDSA P-256)',
     unverifiedLabel: '未连接',
     cleanedMatchesLabel: (n) => `已清理过期房间指针: ${n}`,
     repairedCountLabel: (n) => `已修复冲突/临时项: ${n}`,
@@ -372,6 +428,7 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     swLabel: 'Service Worker',
     swRefreshed: '已更新',
     swCurrent: '最新版本',
+    swNativeApk: '本地内置 (APK)',
     libsSummary: (checked, outdated) =>
       outdated > 0
         ? `已检查 ${checked} 个库 — 发现 ${outdated} 个可更新版本`
@@ -383,7 +440,9 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     stockfishUpToDate: 'Stockfish 已是最新版本',
     unlockToUpdateBtn: '打开 AI_CHESS 解锁更新',
     updateStockfishNowBtn: '立即更新 Stockfish',
-    serverUnavailableHint: '检查 npm 注册表版本需要后端 API 服务。',
+    serverUnavailableHint: '当前无法连接到已配置的外部后端 API 服务。',
+    standaloneModeNote: '独立生产模式 (Firebase + Stockfish) — 直接校验公共 npm 版本。',
+    standaloneOfflineRegistryNote: '暂无法访问 npm 注册表，已校验本地内置版本。',
   },
 };
 
@@ -476,8 +535,13 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
         }
 
         invalidateClientTokenCache();
-        const authHeaders = await getAuthorizedClientHeaders(externalServerUrl, externalServerId);
-        const ed25519Issued = Boolean(authHeaders.Authorization);
+        const handshake = await issueAndVerifySessionHandshake({
+          externalServerUrl,
+          externalServerId,
+          backendMode: backendHealth.backendMode,
+          firebaseUid: auth.currentUser?.uid ?? null,
+        });
+        const ed25519Issued = handshake.issued && handshake.verified;
 
         let staleMatchKeysCleaned = 0;
         if (!isLiveMatchLocked) {
@@ -595,9 +659,13 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
         const engineVerify = await localStockfishEngine.verifyLocalEngine(meta.locale);
         onEngineVerified?.(engineVerify);
 
-        // Check Service Worker update safely
+        // Check Service Worker update safely (or mark bundled native runtime on Capacitor APK)
         let swUpdated = false;
-        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        let swStatus: SmartRefreshReport['conflicts']['swStatus'] = isCapacitorNativeRuntime()
+          ? 'native-apk'
+          : 'unsupported';
+        if (!isCapacitorNativeRuntime() && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+          swStatus = 'current';
           try {
             const reg = await navigator.serviceWorker.getRegistration();
             if (reg) {
@@ -605,6 +673,7 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
               if (reg.waiting && !isLiveMatchLocked) {
                 reg.waiting.postMessage({ type: 'SKIP_WAITING' });
                 swUpdated = true;
+                swStatus = 'updated';
                 conflictDetails.push('service-worker-updated');
               }
             }
@@ -613,18 +682,35 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
           }
         }
 
-        // Stage 4: Server System Audit + Package Registry + Optional Stockfish Auto-Update
-        const serverAuditRes = await runServerSmartAudit(
-          {
-            adminToken: vaultAdminToken || undefined,
-            firebaseIdToken,
-            autoUpdateStockfish: forceStockfishUpdate || Boolean(vaultAdminToken),
-          },
-          externalServerUrl,
-          externalServerId
-        );
+        // Stage 4: Express Server System Audit OR Standalone Direct npm Registry Audit
+        const isExpressOnline = backendHealth.backendMode === 'express' && backendHealth.reachable;
+        const explicitExternalConfigured = hasExplicitExternalBackendUrl(externalServerUrl);
 
-        const auditData = serverAuditRes.ok ? serverAuditRes.data : null;
+        let auditData: SmartSystemAuditResponse | null = null;
+        let standaloneAudit: Awaited<ReturnType<typeof runStandaloneLibraryAudit>> | null = null;
+        let serverAuditError: string | null = null;
+
+        if (isExpressOnline) {
+          const serverAuditRes = await runServerSmartAudit(
+            {
+              adminToken: vaultAdminToken || undefined,
+              firebaseIdToken,
+              autoUpdateStockfish: forceStockfishUpdate || Boolean(vaultAdminToken),
+            },
+            externalServerUrl,
+            externalServerId
+          );
+          if (serverAuditRes.ok && serverAuditRes.data) {
+            auditData = serverAuditRes.data;
+          } else {
+            serverAuditError = serverAuditRes.error;
+          }
+        } else if (backendHealth.backendMode === 'serverless' || !explicitExternalConfigured) {
+          standaloneAudit = await runStandaloneLibraryAudit();
+        } else {
+          serverAuditError = copy.serverUnavailableHint;
+        }
+
         if (auditData?.stockfish.updatedNow) {
           const refreshedEngine = await localStockfishEngine.verifyLocalEngine(meta.locale);
           onEngineVerified?.(refreshedEngine);
@@ -642,12 +728,11 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
         const stockfishHealthy =
           engineVerify.ok && (auditData ? auditData.conflicts.stockfishAssetsHealthy : true);
 
+        const firestoreOk = firebaseOk || fbProbe.reachable;
+        const backendAcceptable =
+          backendHealth.reachable || backendHealth.backendMode === 'serverless';
         const cloudState: StageState =
-          (firebaseOk || fbProbe.reachable) && backendHealth.reachable
-            ? 'pass'
-            : firebaseOk || fbProbe.reachable || backendHealth.reachable
-            ? 'warn'
-            : 'warn';
+          firestoreOk && backendAcceptable ? 'pass' : 'warn';
 
         const sessionState: StageState =
           (!firebaseSignedIn || Boolean(firebaseIdToken)) && ed25519Issued
@@ -663,14 +748,26 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
             ? 'repaired'
             : 'pass';
 
-        const librariesOutdated = auditData?.libraries.outdatedCount ?? 0;
-        const librariesState: StageState = !auditData
-          ? 'warn'
-          : auditData.stockfish.updatedNow
-          ? 'repaired'
-          : librariesOutdated > 0 || auditData.stockfish.updateAvailable
-          ? 'warn'
-          : 'pass';
+        const checkedCount =
+          auditData?.libraries.checkedCount ?? standaloneAudit?.checkedCount ?? 0;
+        const librariesOutdated =
+          auditData?.libraries.outdatedCount ?? standaloneAudit?.outdatedCount ?? 0;
+        const items =
+          auditData?.libraries.items ?? standaloneAudit?.items ?? [];
+        const stockfishAuditInfo =
+          auditData?.stockfish ?? standaloneAudit?.stockfish ?? null;
+
+        const librariesState: StageState = auditData
+          ? auditData.stockfish.updatedNow
+            ? 'repaired'
+            : librariesOutdated > 0 || auditData.stockfish.updateAvailable
+            ? 'warn'
+            : 'pass'
+          : standaloneAudit
+          ? librariesOutdated > 0 || standaloneAudit.stockfish.updateAvailable
+            ? 'warn'
+            : 'pass'
+          : 'warn';
 
         const elapsedMs = Math.max(
           1,
@@ -684,9 +781,10 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
           durationMs: elapsedMs,
           cloud: {
             status: cloudState,
-            firestoreReachable: firebaseOk || fbProbe.reachable,
+            firestoreReachable: firestoreOk,
             firestoreLatencyMs: fbProbe.latencyMs,
             backendReachable: backendHealth.reachable,
+            backendMode: backendHealth.backendMode,
             backendLatencyMs,
             provider: auditData?.cloud.provider ?? 'firebase-https',
             region: auditData?.cloud.region ?? 'firebase-https',
@@ -696,6 +794,8 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
             firebaseSignedIn,
             firebaseTokenRefreshed: Boolean(firebaseIdToken),
             ed25519Issued,
+            handshakeMethod: handshake.method,
+            handshakeReason: handshake.reason,
             staleMatchKeysCleaned,
             adminUnlocked: Boolean(auditData?.session.adminAuthorized),
           },
@@ -704,16 +804,19 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
             repairedCount: totalRepaired,
             details: conflictDetails,
             swUpdated,
+            swStatus,
             routesUnique,
             stockfishHealthy,
           },
           libraries: {
             status: librariesState,
-            checkedCount: auditData?.libraries.checkedCount ?? 0,
+            checkedCount,
             outdatedCount: librariesOutdated,
-            items: auditData?.libraries.items ?? [],
-            stockfish: auditData?.stockfish ?? null,
-            serverAuditError: serverAuditRes.ok ? null : serverAuditRes.error,
+            items,
+            stockfish: stockfishAuditInfo,
+            serverAuditError,
+            standaloneMode: Boolean(standaloneAudit),
+            registryReachable: standaloneAudit ? standaloneAudit.registryReachable : Boolean(auditData),
           },
         });
         setShowReportModal(true);
@@ -722,6 +825,7 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
       }
     },
     [
+      copy.serverUnavailableHint,
       externalServerId,
       externalServerUrl,
       isLiveMatchLocked,
@@ -882,7 +986,11 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
                     <span>{copy.backendApiLabel}</span>
                     <span
                       className={
-                        report.cloud.backendReachable ? 'text-emerald-300 font-semibold' : 'text-amber-300'
+                        report.cloud.backendReachable
+                          ? 'text-emerald-300 font-semibold'
+                          : report.cloud.backendMode === 'serverless'
+                          ? 'text-cyan-300 font-semibold'
+                          : 'text-amber-300'
                       }
                     >
                       {report.cloud.backendReachable
@@ -891,6 +999,8 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
                               ? ` · ${report.cloud.backendLatencyMs}ms`
                               : ''
                           }`
+                        : report.cloud.backendMode === 'serverless'
+                        ? copy.serverlessLabel
                         : copy.unreachableLabel}
                     </span>
                   </div>
@@ -924,7 +1034,17 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
                         report.session.ed25519Issued ? 'text-emerald-300 font-semibold' : 'text-amber-300'
                       }
                     >
-                      {report.session.ed25519Issued ? copy.issuedLabel : copy.unverifiedLabel}
+                      {report.session.ed25519Issued
+                        ? report.session.handshakeMethod === 'server-ed25519'
+                          ? copy.issuedServerEd25519
+                          : report.session.handshakeMethod === 'ed25519-webcrypto'
+                          ? copy.issuedWebCryptoEd25519
+                          : report.session.handshakeMethod === 'ed25519-noble'
+                          ? copy.issuedNobleEd25519
+                          : report.session.handshakeMethod === 'ecdsa-p256'
+                          ? copy.issuedEcdsaFallback
+                          : copy.issuedLabel
+                        : copy.unverifiedLabel}
                     </span>
                   </div>
                   {report.session.staleMatchKeysCleaned > 0 && (
@@ -955,7 +1075,12 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
                       {copy.stockfishCoreLabel}: {report.conflicts.stockfishHealthy ? 'OK' : 'WARN'}
                     </span>
                     <span className="text-slate-300">
-                      {copy.swLabel}: {report.conflicts.swUpdated ? copy.swRefreshed : copy.swCurrent}
+                      {copy.swLabel}:{' '}
+                      {report.conflicts.swStatus === 'native-apk'
+                        ? copy.swNativeApk
+                        : report.conflicts.swUpdated
+                        ? copy.swRefreshed
+                        : copy.swCurrent}
                     </span>
                   </div>
                 </div>
@@ -984,7 +1109,15 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
                 </div>
 
                 {report.libraries.serverAuditError && (
-                  <p className="text-xs text-amber-300">{copy.serverUnavailableHint}</p>
+                  <p className="text-xs text-amber-300">{report.libraries.serverAuditError}</p>
+                )}
+
+                {report.libraries.standaloneMode && (
+                  <p className="text-xs text-cyan-200/90">
+                    {report.libraries.registryReachable
+                      ? copy.standaloneModeNote
+                      : copy.standaloneOfflineRegistryNote}
+                  </p>
                 )}
 
                 {report.libraries.stockfish && (
@@ -1004,7 +1137,7 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
                       </span>
                     </span>
 
-                    {report.libraries.stockfish.updateAvailable && (
+                    {!report.libraries.standaloneMode && report.libraries.stockfish.updateAvailable && (
                       vaultAdminToken ? (
                         <button
                           type="button"

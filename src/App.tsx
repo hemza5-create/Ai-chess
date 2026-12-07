@@ -170,7 +170,7 @@ export default function App() {
   );
   const [remoteServerStatus, setRemoteServerStatus] = useState<RemoteServerStatus>(() => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'offline';
-    return buildApiUrl(API_ROUTES.engineHealth) ? 'checking' : 'unconfigured';
+    return buildApiUrl(API_ROUTES.engineHealth) ? 'checking' : 'serverless';
   });
   const [activeEngineSource, setActiveEngineSource] = useState<ActiveEngineSource>('local-wasm');
   const [localEngineVerify, setLocalEngineVerify] =
@@ -411,7 +411,7 @@ export default function App() {
       }
 
       if (!buildApiUrl(API_ROUTES.engineHealth, targetUrl)) {
-        setRemoteServerStatus('unconfigured');
+        setRemoteServerStatus('serverless');
         return;
       }
 

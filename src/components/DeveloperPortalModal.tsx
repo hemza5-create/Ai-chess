@@ -1006,12 +1006,16 @@ export const DeveloperPortalModal: React.FC<DeveloperPortalModalProps> = ({
                       className={`w-3.5 h-3.5 shrink-0 ${
                         remoteServerStatus === 'connected'
                           ? 'text-emerald-300'
+                          : remoteServerStatus === 'serverless'
+                          ? 'text-cyan-300'
                           : 'text-slate-400'
                       }`}
                     />
                     <span>
                       {remoteServerStatus === 'connected'
                         ? t.externalVisionConnectedBadge
+                        : remoteServerStatus === 'serverless'
+                        ? 'Firebase + Stockfish (Standalone)'
                         : t.externalServerBtn}
                     </span>
                   </div>

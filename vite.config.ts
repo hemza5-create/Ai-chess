@@ -28,6 +28,36 @@ export default defineConfig(() => {
     define['import.meta.env.VITE_API_ROUTE_EXPLAIN'] = JSON.stringify('/api/v2/coach/explain');
   }
 
+  // Expose strictly client-side runtime package versions (zero secrets or server dependencies)
+  const clientSafePackages = [
+    'stockfish',
+    'firebase',
+    'chess.js',
+    '@noble/ed25519',
+    'react',
+    'react-dom',
+    'lucide-react',
+    'motion',
+  ];
+  let clientDepsJson = '{"stockfish":"19.0.1"}';
+  try {
+    const pkgRaw = fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8');
+    const pkgParsed = JSON.parse(pkgRaw) as { dependencies?: Record<string, string> };
+    const safeMap: Record<string, string> = {};
+    for (const pkgName of clientSafePackages) {
+      const ver = pkgParsed.dependencies?.[pkgName];
+      if (typeof ver === 'string' && ver.trim()) {
+        safeMap[pkgName] = ver.trim().replace(/^[\^~>=<\s]+/, '');
+      }
+    }
+    if (Object.keys(safeMap).length > 0) {
+      clientDepsJson = JSON.stringify(safeMap);
+    }
+  } catch {
+    // Fallback to stockfish baseline if package.json read is unavailable
+  }
+  define['import.meta.env.VITE_CLIENT_DEPS_JSON'] = JSON.stringify(clientDepsJson);
+
   return {
     define,
     plugins: [

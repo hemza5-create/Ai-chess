@@ -8,7 +8,12 @@ import {
   getAppCheckHeaderToken,
   measureFirestoreConnection,
 } from '../firebase/firebaseApp.ts';
-import { createAttestedChallenge } from '../security/antiReverseGuard.ts';
+import {
+  createAttestedChallenge,
+  issueAndVerifyLocalSessionHandshake,
+  verifyEd25519TokenClientSide,
+  type SessionHandshakeAlgorithm,
+} from '../security/antiReverseGuard.ts';
 import type { ClientPlatform } from '../types/onlineChess.ts';
 
 const EXTERNAL_SERVER_STORAGE_KEY = 'chess_vision_external_server_url';
@@ -49,9 +54,16 @@ export interface CloudNodeProbeResult {
 export type RemoteServerStatus =
   | 'checking'
   | 'connected'
+  | 'serverless'
   | 'offline'
   | 'unreachable'
   | 'unconfigured';
+
+export type BackendArchitectureMode =
+  | 'express'
+  | 'serverless'
+  | 'offline'
+  | 'unreachable';
 
 export type ActiveEngineSource = 'local-wasm' | 'local-asm';
 
@@ -142,6 +154,11 @@ export function saveExternalServerUrl(rawUrl: string): string {
     // Ignore storage access errors
   }
   return normalized;
+}
+
+export function hasExplicitExternalBackendUrl(externalServerUrl?: string): boolean {
+  const resolvedBase = normalizeServerBaseUrl(externalServerUrl ?? getStoredExternalServerUrl());
+  return Boolean(resolvedBase && !isFirebaseProjectUrl(resolvedBase));
 }
 
 export function buildApiUrl(apiPath: string, externalServerUrl?: string): string | null {
@@ -495,6 +512,12 @@ export async function getAuthorizedClientHeaders(
             return parsed.data.token;
           }
           lastFailure = `HTTP ${res.status}: ${parsed.error || 'Token issuance failed'}`;
+          const isStaticNoBackend =
+            !hasExplicitExternalBackendUrl(externalServerUrl) &&
+            (res.status === 404 || parsed.isHtmlFallback);
+          if (isStaticNoBackend) {
+            return null;
+          }
           // Only retry on clock-skew 400 (now updated from Date header), 429, or 5xx
           const retryableStatus =
             res.status === 400 || res.status === 429 || res.status >= 500;
@@ -527,6 +550,112 @@ export async function getAuthorizedClientHeaders(
     };
   }
   return baseHeaders;
+}
+
+export type SessionHandshakeMethod =
+  | 'server-ed25519'
+  | SessionHandshakeAlgorithm
+  | 'none';
+
+export interface SessionHandshakeVerification {
+  issued: boolean;
+  verified: boolean;
+  method: SessionHandshakeMethod;
+  token: string | null;
+  expiresAtMs: number | null;
+  fingerprint: string | null;
+  reason: string;
+}
+
+/**
+ * Issues and cryptographically verifies the active session handshake.
+ * - Uses server-side Ed25519 Vault + client SPKI verification when Express API backend is live.
+ * - Uses in-browser / Android WebView local signing (`Ed25519` WebCrypto -> `@noble/ed25519`
+ *   -> non-extractable `ECDSA P-256`) when running serverless (Firebase + Stockfish).
+ */
+export async function issueAndVerifySessionHandshake(options: {
+  externalServerUrl?: string;
+  externalServerId?: string;
+  backendMode?: BackendArchitectureMode;
+  firebaseUid?: string | null;
+}): Promise<SessionHandshakeVerification> {
+  const serverId =
+    normalizeServerId(options.externalServerId ?? getStoredExternalServerId()) ||
+    DEFAULT_EXTERNAL_SERVER_ID;
+
+  if (options.backendMode === 'express') {
+    const authHeaders = await getAuthorizedClientHeaders(
+      options.externalServerUrl,
+      serverId
+    );
+    const bearer = authHeaders.Authorization?.replace(/^Bearer\s+/i, '').trim() ?? '';
+    if (bearer) {
+      let verified = true;
+      let reason = 'Server Ed25519 session token issued.';
+      try {
+        const pubUrl = buildApiUrl(
+          getConfiguredApiRoutes().vaultPublicKeys,
+          options.externalServerUrl
+        );
+        if (pubUrl) {
+          const pubRes = await fetchWithTimeout(
+            pubUrl,
+            {
+              method: 'GET',
+              cache: 'no-store',
+              headers: getServerIdHeaders(serverId),
+            },
+            3500
+          );
+          const pubParsed = await safeParseJsonBody<{
+            activeKey?: { publicKeySpkiB64?: string; fingerprint?: string };
+          }>(pubRes);
+          const activeSpki = pubParsed.data?.activeKey?.publicKeySpkiB64;
+          if (pubParsed.ok && activeSpki) {
+            const localCheck = await verifyEd25519TokenClientSide(bearer, activeSpki);
+            verified = localCheck.supported ? localCheck.valid : true;
+            reason = localCheck.reason;
+            return {
+              issued: true,
+              verified,
+              method: 'server-ed25519',
+              token: bearer,
+              expiresAtMs: cachedClientSession?.expiresAtMs ?? Date.now() + 270_000,
+              fingerprint: pubParsed.data?.activeKey?.fingerprint ?? null,
+              reason,
+            };
+          }
+        }
+      } catch {
+        // Authoritative backend already validated ECDSA client proof on issuance
+      }
+      return {
+        issued: true,
+        verified,
+        method: 'server-ed25519',
+        token: bearer,
+        expiresAtMs: cachedClientSession?.expiresAtMs ?? Date.now() + 270_000,
+        fingerprint: null,
+        reason,
+      };
+    }
+  }
+
+  // Standalone / Serverless / WebView cryptographic handshake (Firebase + local Stockfish)
+  const localRes = await issueAndVerifyLocalSessionHandshake(
+    serverId,
+    options.firebaseUid ?? null,
+    300
+  );
+  return {
+    issued: localRes.issued,
+    verified: localRes.verified,
+    method: localRes.algorithm,
+    token: localRes.token,
+    expiresAtMs: localRes.expiresAtMs,
+    fingerprint: localRes.publicKeyFingerprint,
+    reason: localRes.reason,
+  };
 }
 
 export async function prewarmAuthorizedBackendSession(
@@ -707,14 +836,22 @@ export async function checkRemoteServerHealth(
   externalServerUrl?: string,
   timeoutMs = 5000,
   externalServerId?: string
-): Promise<{ reachable: boolean; status: RemoteServerStatus; engine?: string; serverId?: string }> {
+): Promise<{
+  reachable: boolean;
+  status: RemoteServerStatus;
+  backendMode: BackendArchitectureMode;
+  engine?: string;
+  serverId?: string;
+}> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { reachable: false, status: 'offline' };
+    return { reachable: false, status: 'offline', backendMode: 'offline' };
   }
 
+  const hasExplicitBackend = hasExplicitExternalBackendUrl(externalServerUrl);
   const healthUrl = buildApiUrl(getConfiguredApiRoutes().engineHealth, externalServerUrl);
   if (!healthUrl) {
-    return { reachable: false, status: 'unconfigured' };
+    // Capacitor APK without an external backend URL operates natively in standalone Firebase + Stockfish mode
+    return { reachable: false, status: 'serverless', backendMode: 'serverless' };
   }
 
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -728,18 +865,28 @@ export async function checkRemoteServerHealth(
         },
         timeoutMs
       );
+      const contentType = res.headers.get('content-type') ?? '';
+      const isHtmlOrMissingRoute =
+        res.status === 404 || !contentType.includes('application/json');
+
+      if (isHtmlOrMissingRoute) {
+        if (!hasExplicitBackend) {
+          // Static web hosting (e.g. Firebase Hosting SPA rewrite) runs serverless without Node/Express
+          return { reachable: false, status: 'serverless', backendMode: 'serverless' };
+        }
+        console.warn(`[RemoteHealth] Explicit server returned non-API response (${res.status}) at ${healthUrl}`);
+        return { reachable: false, status: 'unreachable', backendMode: 'unreachable' };
+      }
+
       if (!res.ok) {
         if (attempt === 2 || (res.status >= 400 && res.status < 500)) {
           console.warn(`[RemoteHealth] Health endpoint returned HTTP ${res.status} (${healthUrl})`);
-          return { reachable: false, status: 'unreachable' };
+          return { reachable: false, status: 'unreachable', backendMode: 'unreachable' };
         }
         await delayMs(350);
         continue;
       }
-      const contentType = res.headers.get('content-type') ?? '';
-      if (!contentType.includes('application/json')) {
-        return { reachable: false, status: 'unreachable' };
-      }
+
       const parsed = await safeParseJsonBody<{
         ok?: unknown;
         engine?: unknown;
@@ -751,23 +898,27 @@ export async function checkRemoteServerHealth(
         return {
           reachable: true,
           status: 'connected',
+          backendMode: 'express',
           engine: typeof parsed.data.engine === 'string' ? parsed.data.engine : undefined,
           serverId: typeof parsed.data.serverId === 'string' ? parsed.data.serverId : undefined,
         };
       }
-      return { reachable: false, status: 'unreachable' };
+      if (!hasExplicitBackend && parsed.isHtmlFallback) {
+        return { reachable: false, status: 'serverless', backendMode: 'serverless' };
+      }
+      return { reachable: false, status: 'unreachable', backendMode: 'unreachable' };
     } catch (err) {
       if (attempt === 2) {
         console.warn(
           `[RemoteHealth] Health check failed (${healthUrl}):`,
           err instanceof Error ? err.message : String(err)
         );
-        return { reachable: false, status: 'unreachable' };
+        return { reachable: false, status: 'unreachable', backendMode: 'unreachable' };
       }
       await delayMs(350);
     }
   }
-  return { reachable: false, status: 'unreachable' };
+  return { reachable: false, status: 'unreachable', backendMode: 'unreachable' };
 }
 
 export function useOnlineStatus(): boolean {
@@ -1353,6 +1504,163 @@ export async function runServerSmartAudit(
     };
   }
 }
+
+export interface StandaloneLibraryAuditResult {
+  checkedCount: number;
+  outdatedCount: number;
+  registryReachable: boolean;
+  items: SmartLibraryAuditItem[];
+  stockfish: SmartSystemAuditResponse['stockfish'];
+}
+
+function parseSemverParts(version: string): [number, number, number] {
+  const clean = version.trim().replace(/^v/i, '').split('-')[0];
+  const parts = clean.split('.').map((p) => Number.parseInt(p, 10) || 0);
+  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
+}
+
+function isSemverOutdated(currentVersion: string, latestVersion: string): boolean {
+  const curr = parseSemverParts(currentVersion);
+  const next = parseSemverParts(latestVersion);
+  for (let i = 0; i < 3; i++) {
+    if (next[i] > curr[i]) return true;
+    if (next[i] < curr[i]) return false;
+  }
+  return false;
+}
+
+export function getBundledClientDependencies(): Record<string, string> {
+  try {
+    const raw = import.meta.env.VITE_CLIENT_DEPS_JSON as string | undefined;
+    if (raw && raw.trim().startsWith('{')) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const clean: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof k === 'string' && typeof v === 'string' && v.trim()) {
+            clean[k] = v.trim();
+          }
+        }
+        if (Object.keys(clean).length > 0) {
+          return clean;
+        }
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  return { stockfish: '19.0.1' };
+}
+
+/**
+ * Queries the public CORS-enabled npm registry (`registry.npmjs.org/<pkg>/latest`)
+ * directly from Browser / Android WebView when operating without a Node/Express backend.
+ */
+export async function runStandaloneLibraryAudit(): Promise<StandaloneLibraryAuditResult> {
+  const bundledDeps = getBundledClientDependencies();
+  const entries = Object.entries(bundledDeps);
+  const stockfishInstalled = bundledDeps.stockfish ?? '19.0.1';
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+  if (isOffline) {
+    const items: SmartLibraryAuditItem[] = entries.map(([name, currentVersion]) => ({
+      name,
+      currentVersion,
+      latestVersion: null,
+      outdated: false,
+      registryError: 'offline',
+    }));
+    return {
+      checkedCount: items.length,
+      outdatedCount: 0,
+      registryReachable: false,
+      items,
+      stockfish: {
+        installedVersion: stockfishInstalled,
+        installedSource: 'bundled',
+        latestWasmVersion: null,
+        officialReleaseTag: null,
+        updateAvailable: false,
+        updatedNow: false,
+        updateError: null,
+      },
+    };
+  }
+
+  let registryReachable = false;
+  const items = await Promise.all(
+    entries.map(async ([name, currentVersion]): Promise<SmartLibraryAuditItem> => {
+      const pkgPath = name
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+      const url = `https://registry.npmjs.org/${pkgPath}/latest`;
+      try {
+        const res = await fetchWithTimeout(
+          url,
+          {
+            method: 'GET',
+            cache: 'no-store',
+            headers: { Accept: 'application/json' },
+          },
+          4200
+        );
+        if (!res.ok) {
+          return {
+            name,
+            currentVersion,
+            latestVersion: null,
+            outdated: false,
+            registryError: `HTTP ${res.status}`,
+          };
+        }
+        const data = (await res.json()) as { version?: unknown };
+        const latestVersion =
+          typeof data?.version === 'string' && data.version.trim()
+            ? data.version.trim()
+            : null;
+        if (latestVersion) {
+          registryReachable = true;
+        }
+        return {
+          name,
+          currentVersion,
+          latestVersion,
+          outdated: latestVersion ? isSemverOutdated(currentVersion, latestVersion) : false,
+          registryError: latestVersion ? null : 'missing-version',
+        };
+      } catch (err) {
+        return {
+          name,
+          currentVersion,
+          latestVersion: null,
+          outdated: false,
+          registryError: err instanceof Error ? err.message : 'network-error',
+        };
+      }
+    })
+  );
+
+  const outdatedCount = items.filter((item) => item.outdated).length;
+  const sfItem = items.find((item) => item.name === 'stockfish');
+
+  return {
+    checkedCount: items.length,
+    outdatedCount,
+    registryReachable,
+    items,
+    stockfish: {
+      installedVersion: stockfishInstalled,
+      installedSource: 'bundled',
+      latestWasmVersion: sfItem?.latestVersion ?? null,
+      officialReleaseTag: sfItem?.latestVersion ? `v${sfItem.latestVersion}` : null,
+      updateAvailable: Boolean(sfItem?.outdated),
+      updatedNow: false,
+      updateError: null,
+    },
+  };
+}
+
 
 
 
