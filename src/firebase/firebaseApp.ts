@@ -27,6 +27,7 @@ import {
   type TotpSecret,
   type User,
 } from 'firebase/auth';
+import { getDatabase, type Database } from 'firebase/database';
 import {
   doc,
   enableNetwork,
@@ -91,23 +92,46 @@ export async function getFirebaseIdToken(forceRefresh = false): Promise<string |
   }
 }
 
-export async function refreshFirebaseAuthToken(): Promise<boolean> {
+export async function refreshFirebaseAuthToken(forceRefresh = false): Promise<boolean> {
   const current = auth.currentUser;
   if (!current) return true;
   try {
-    await current.getIdToken(true);
+    await current.getIdToken(forceRefresh);
     return true;
   } catch {
     return false;
   }
 }
 
-function createResilientFirestore(): Firestore {
+const poisonedDbInstances = new WeakSet<Firestore>();
+
+export function markFirestoreInstancePoisoned(targetDb: Firestore = db): void {
+  poisonedDbInstances.add(targetDb);
+}
+
+export function isFirestoreInstancePoisoned(targetDb: Firestore = db): boolean {
+  return poisonedDbInstances.has(targetDb);
+}
+
+function isEmbeddedIframeContext(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function createResilientFirestore(forceLongPolling = false): Firestore {
+  const useForceLongPolling = forceLongPolling || isEmbeddedIframeContext();
   try {
     return initializeFirestore(
       app,
       {
         localCache: memoryLocalCache(),
+        ...(useForceLongPolling
+          ? { experimentalForceLongPolling: true }
+          : { experimentalAutoDetectLongPolling: true }),
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -120,7 +144,55 @@ export let db: Firestore = createResilientFirestore();
 export function getDb(): Firestore {
   return db;
 }
-export { auth };
+
+let cachedRealtimeDb: Database | null | undefined;
+
+export function getConfiguredRealtimeDatabaseUrl(): string {
+  const envUrl =
+    typeof import.meta !== 'undefined'
+      ? ((import.meta.env?.VITE_FIREBASE_DATABASE_URL as string | undefined) || '').trim()
+      : '';
+  const configUrl =
+    typeof (firebaseConfig as { databaseURL?: unknown }).databaseURL === 'string'
+      ? ((firebaseConfig as { databaseURL?: string }).databaseURL || '').trim()
+      : '';
+  const candidate = envUrl || configUrl;
+  if (!candidate) return '';
+  try {
+    const parsed = new URL(candidate);
+    const isHttps = parsed.protocol === 'https:';
+    const isLocalEmulator =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (!isHttps && !isLocalEmulator) {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+export function getRealtimeDatabase(): Database | null {
+  if (cachedRealtimeDb !== undefined) {
+    return cachedRealtimeDb;
+  }
+  const databaseUrl = getConfiguredRealtimeDatabaseUrl();
+  if (!databaseUrl) {
+    cachedRealtimeDb = null;
+    return null;
+  }
+  try {
+    cachedRealtimeDb = getDatabase(app, databaseUrl);
+    return cachedRealtimeDb;
+  } catch (err) {
+    console.warn('[FirebaseRTDB] Disabled due to initialization error:', err);
+    cachedRealtimeDb = null;
+    return null;
+  }
+}
+
+export { app as firebaseApp, auth };
 
 export function isFirestoreInternalAssertionError(err: unknown): boolean {
   const msg =
@@ -199,8 +271,10 @@ export interface FirestoreProbeResult {
   errorReason?: string;
 }
 
-const FIRESTORE_PROBE_TIMEOUT_MS = 4000;
+const FIRESTORE_PROBE_TIMEOUT_MS = 9000;
 const FIRESTORE_PROBE_CACHE_TTL_MS = 10_000;
+const MAX_FIRESTORE_RESETS_PER_SESSION = 10;
+const MIN_RESET_INTERVAL_MS = 1500;
 
 let inFlightProbe: Promise<FirestoreProbeResult> | null = null;
 let inFlightRefresh: Promise<boolean> | null = null;
@@ -224,12 +298,21 @@ export async function resetFirestoreInstance(): Promise<Firestore> {
   if (inFlightReset) {
     return inFlightReset;
   }
-  const now = Date.now();
-  if (resetCountInSession >= 4 || (lastResetAt > 0 && now - lastResetAt < 5000)) {
+  if (resetCountInSession >= MAX_FIRESTORE_RESETS_PER_SESSION) {
     return db;
   }
 
   const task = (async (): Promise<Firestore> => {
+    const elapsedSinceLastReset = lastResetAt > 0 ? Date.now() - lastResetAt : MIN_RESET_INTERVAL_MS;
+    if (!poisonedDbInstances.has(db) && elapsedSinceLastReset < 5000) {
+      return db;
+    }
+    if (elapsedSinceLastReset < MIN_RESET_INTERVAL_MS) {
+      await new Promise<void>((resolve) => {
+        globalThis.setTimeout(resolve, MIN_RESET_INTERVAL_MS - elapsedSinceLastReset);
+      });
+    }
+
     lastResetAt = Date.now();
     resetCountInSession += 1;
     lastProbeSuccessAt = 0;
@@ -237,13 +320,20 @@ export async function resetFirestoreInstance(): Promise<Firestore> {
     inFlightRefresh = null;
 
     const previousDb = db;
+    poisonedDbInstances.add(previousDb);
+
+    // Invoke terminate synchronously first so _removeServiceInstance clears the provider
+    // immediately before allocating the replacement Firestore instance.
+    let terminatePromise: Promise<void> = Promise.resolve();
     try {
-      await terminate(previousDb);
+      terminatePromise = terminate(previousDb).catch(() => undefined);
     } catch {
-      // Ignore termination errors if the internal AsyncQueue already panicked
+      terminatePromise = Promise.resolve();
     }
 
-    db = createResilientFirestore();
+    db = createResilientFirestore(true);
+    await Promise.resolve();
+
     for (const listener of Array.from(firestoreResetListeners)) {
       try {
         listener();
@@ -251,6 +341,8 @@ export async function resetFirestoreInstance(): Promise<Firestore> {
         // Ignore individual listener errors during reset
       }
     }
+
+    void terminatePromise;
     return db;
   })().finally(() => {
     inFlightReset = null;
@@ -292,10 +384,12 @@ export function getLastKnownFirestoreLatencyMs(): number | null {
 
 export async function flushFirestorePendingWrites(timeoutMs = 1500): Promise<void> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  const targetDb = db;
+  if (poisonedDbInstances.has(targetDb)) return;
   let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
   try {
     await Promise.race([
-      waitForPendingWrites(db),
+      waitForPendingWrites(targetDb),
       new Promise<void>((resolve) => {
         timer = globalThis.setTimeout(resolve, timeoutMs);
       }),
@@ -317,6 +411,10 @@ export async function measureFirestoreConnection(
     return { reachable: false, latencyMs: null, errorReason: 'navigator-offline' };
   }
 
+  if (poisonedDbInstances.has(db)) {
+    await resetFirestoreInstance();
+  }
+
   const now = Date.now();
   if (!force && lastProbeSuccessAt > 0 && now - lastProbeSuccessAt < FIRESTORE_PROBE_CACHE_TTL_MS) {
     return {
@@ -330,12 +428,13 @@ export async function measureFirestoreConnection(
   }
 
   const task = (async (): Promise<FirestoreProbeResult> => {
+    const targetDb = db;
     const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
     let timeoutId: ReturnType<typeof globalThis.setTimeout> | null = null;
     try {
       const timedOut = Symbol('firestore_probe_timeout');
       const result = await Promise.race([
-        getDocFromServer(doc(db, 'test', 'connection')).then(() => true),
+        getDocFromServer(doc(targetDb, 'test', 'connection')).then(() => true),
         new Promise<symbol>((resolve) => {
           timeoutId = globalThis.setTimeout(() => resolve(timedOut), timeoutMs);
         }),
@@ -358,6 +457,7 @@ export async function measureFirestoreConnection(
       const message = error instanceof Error ? error.message : String(error);
 
       if (isFirestoreInternalAssertionError(error)) {
+        poisonedDbInstances.add(targetDb);
         console.warn('Firestore internal state assertion detected during probe; recycling instance.');
         return {
           reachable: false,
@@ -415,9 +515,13 @@ export async function refreshFirestoreConnection(force = true): Promise<boolean>
         void flushFirestorePendingWrites();
         return true;
       }
-      if (firstProbe.errorReason === 'firestore-internal-assertion') {
+      if (firstProbe.errorReason === 'firestore-internal-assertion' || poisonedDbInstances.has(db)) {
         await resetFirestoreInstance();
-      } else {
+      } else if (
+        firstProbe.errorReason === 'unavailable' ||
+        firstProbe.errorReason === 'failed-precondition' ||
+        firstProbe.errorReason?.toLowerCase().includes('offline')
+      ) {
         await enableNetwork(db).catch(() => undefined);
       }
       const retryProbe = await measureFirestoreConnection(true);
@@ -689,5 +793,10 @@ export async function signOutFirebase(): Promise<void> {
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+export const FIREBASE_FIRESTORE_REGION = (
+  (typeof import.meta !== 'undefined'
+    ? (import.meta.env?.VITE_FIRESTORE_REGION as string | undefined)
+    : undefined) || 'europe-west2'
+).trim();
 export const FIREBASE_AUTH_DOMAIN = firebaseConfig.authDomain;
 export const FIREBASE_OAUTH_CLIENT_ID = firebaseConfig.oAuthClientId;

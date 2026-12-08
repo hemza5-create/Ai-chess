@@ -91,6 +91,7 @@ import {
   registerPreSignOutCleanup,
 } from '../firebase/sessionLockService.ts';
 import {
+  bindCloudRoomOnDisconnectCleanup,
   cancelCloudQueueSearch,
   claimCloudTimeout,
   claimQueueCandidateAtomically,
@@ -112,6 +113,7 @@ import {
   mapMatchDocToRoomState,
   offerOrRespondCloudDraw,
   prewarmMatchConnection,
+  removeRealtimeRoomNode,
   resignCloudMatch,
   sendCloudMatchChat,
   startCloudQueueSearch,
@@ -132,7 +134,7 @@ import {
   resolveBoardWinPercentages,
 } from '../engine/localStockfishEngine.ts';
 
-export type OnlineWorkspaceTabTarget = 'analyzer' | 'coach' | 'puzzles' | 'keyVault';
+export type OnlineWorkspaceTabTarget = 'analyzer' | 'coach' | 'puzzles' | 'traps' | 'keyVault';
 
 interface OnlinePlayPageProps {
   externalServerUrl: string;
@@ -2227,6 +2229,65 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     };
   }, [activeCloudMatchId, isCloudMatchParticipant, isCloudMode]);
 
+  // Arm Firebase Realtime Database onDisconnect(ref(db, 'rooms/' + roomId)).remove() for active/waiting rooms
+  useEffect(() => {
+    if (!isCloudMode || !activeCloudMatchDoc || !activePlayerId) return;
+    const { matchId, code, status, createdByUid, whiteUid, blackUid } = activeCloudMatchDoc;
+    const isRoomOwnerOrPlayer =
+      createdByUid === activePlayerId ||
+      whiteUid === activePlayerId ||
+      blackUid === activePlayerId;
+    if (!isRoomOwnerOrPlayer) return;
+
+    if (status === 'finished') {
+      void removeRealtimeRoomNode(matchId);
+      return;
+    }
+    if (status !== 'waiting' && status !== 'playing') return;
+
+    let unmountedOrChanged = false;
+    const binding = bindCloudRoomOnDisconnectCleanup({
+      roomId: matchId,
+      ownerUid: activePlayerId,
+      createdByUid,
+      code,
+      status,
+      onRoomNodeRemoved: () => {
+        if (unmountedOrChanged) return;
+        void fetchCloudMatchSnapshot(matchId)
+          .then((latest) => {
+            if (unmountedOrChanged) return;
+            if (!latest) {
+              lastObservedMatchRef.current = null;
+              setActiveCloudMatchId(null);
+              setActiveCloudMatchDoc(null);
+              setOptimisticMatchPatch(null);
+              setCloudChat([]);
+            }
+          })
+          .catch(() => undefined);
+      },
+    });
+
+    return () => {
+      unmountedOrChanged = true;
+      const latestDoc = lastObservedMatchRef.current;
+      const shouldRemoveNode = Boolean(
+        !latestDoc || latestDoc.matchId !== matchId || latestDoc.status === 'finished'
+      );
+      void binding.detach(shouldRemoveNode);
+    };
+  }, [
+    activeCloudMatchDoc?.matchId,
+    activeCloudMatchDoc?.code,
+    activeCloudMatchDoc?.status,
+    activeCloudMatchDoc?.createdByUid,
+    activeCloudMatchDoc?.whiteUid,
+    activeCloudMatchDoc?.blackUid,
+    activePlayerId,
+    isCloudMode,
+  ]);
+
   // Commit Cloud Elo update once a match finishes and automatically delete finished room after sync grace window
   useEffect(() => {
     if (!isCloudMode || !activeCloudMatchDoc) return;
@@ -3252,8 +3313,19 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         });
       }
       const snap = activeRoomLifecycleRef.current;
-      if (isCloudMode && snap.matchDoc?.status === 'finished' && snap.uid) {
-        void deleteCloudMatchAndArtifacts(snap.matchDoc.matchId, snap.matchDoc.code);
+      if (isCloudMode && snap.matchDoc && snap.uid) {
+        if (snap.matchDoc.status === 'waiting' && snap.matchDoc.createdByUid === snap.uid) {
+          try {
+            globalThis.sessionStorage?.removeItem(`${ACTIVE_MATCH_SESSION_KEY_PREFIX}${snap.uid}`);
+          } catch {
+            // ignore
+          }
+          void deleteWaitingCloudMatch(snap.matchDoc.matchId, snap.matchDoc.code).catch(() => undefined);
+          void removeRealtimeRoomNode(snap.matchDoc.matchId);
+        } else if (snap.matchDoc.status === 'finished') {
+          void deleteCloudMatchAndArtifacts(snap.matchDoc.matchId, snap.matchDoc.code);
+          void removeRealtimeRoomNode(snap.matchDoc.matchId);
+        }
       }
     };
 

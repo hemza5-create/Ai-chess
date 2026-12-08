@@ -5,12 +5,15 @@ import {
   runTransaction,
   serverTimestamp,
   updateDoc,
+  type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
   auth,
   getDb,
+  isFirestoreInstancePoisoned,
   isFirestoreInternalAssertionError,
+  markFirestoreInstancePoisoned,
   resetFirestoreInstance,
   subscribeFirestoreReset,
 } from './firebaseApp.ts';
@@ -425,9 +428,13 @@ export async function heartbeatUserSessionLock(uid: string): Promise<'ok' | 'con
   if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) {
     return 'error';
   }
+  const firestore = getDb();
+  if (isFirestoreInstancePoisoned(firestore)) {
+    return 'error';
+  }
   const sessionId = getClientTabSessionId();
   const platform = detectClientPlatform();
-  const sessionRef = doc(getDb(), 'userSessions', uid);
+  const sessionRef = doc(firestore, 'userSessions', uid);
 
   try {
     const snap = await getDocFromServer(sessionRef);
@@ -471,6 +478,9 @@ export async function releaseUserSessionLock(uid: string): Promise<void> {
   const sessionId = getClientTabSessionId();
   const platform = detectClientPlatform();
   const firestore = getDb();
+  if (isFirestoreInstancePoisoned(firestore)) {
+    return;
+  }
   const sessionRef = doc(firestore, 'userSessions', uid);
   try {
     await runTransaction(firestore, async (tx) => {
@@ -496,38 +506,63 @@ export function subscribeUserSessionLock(
   const sessionId = getClientTabSessionId();
   let disposed = false;
   let activeUnsub: Unsubscribe | null = null;
+  let attachedDb: Firestore | null = null;
 
-  const attach = () => {
-    if (disposed) return;
-    if (activeUnsub) {
+  const cleanupListener = () => {
+    const unsubToCall = activeUnsub;
+    const dbForListener = attachedDb;
+    activeUnsub = null;
+    attachedDb = null;
+    if (unsubToCall && dbForListener && !isFirestoreInstancePoisoned(dbForListener)) {
       try {
-        activeUnsub();
+        unsubToCall();
       } catch {
         // ignore unsubscribe cleanup issues
       }
-      activeUnsub = null;
     }
-    const sessionRef = doc(getDb(), 'userSessions', uid);
-    activeUnsub = onSnapshot(
-      sessionRef,
-      { includeMetadataChanges: true },
-      (snap) => {
-        if (disposed || !snap.exists() || snap.metadata.fromCache) return;
-        const data = snap.data() as Record<string, unknown>;
-        if (
-          data.active === true &&
-          typeof data.sessionId === 'string' &&
-          data.sessionId !== sessionId
-        ) {
-          onConflict();
+  };
+
+  const attach = () => {
+    if (disposed) return;
+    cleanupListener();
+
+    const currentDb = getDb();
+    if (isFirestoreInstancePoisoned(currentDb)) {
+      return;
+    }
+
+    attachedDb = currentDb;
+    const sessionRef = doc(currentDb, 'userSessions', uid);
+    try {
+      activeUnsub = onSnapshot(
+        sessionRef,
+        { includeMetadataChanges: true },
+        (snap) => {
+          if (disposed || !snap.exists() || snap.metadata.fromCache) return;
+          const data = snap.data() as Record<string, unknown>;
+          if (
+            data.active === true &&
+            typeof data.sessionId === 'string' &&
+            data.sessionId !== sessionId
+          ) {
+            onConflict();
+          }
+        },
+        (err) => {
+          if (!disposed && isFirestoreInternalAssertionError(err)) {
+            markFirestoreInstancePoisoned(attachedDb ?? currentDb);
+            cleanupListener();
+            void resetFirestoreInstance();
+          }
         }
-      },
-      (err) => {
-        if (!disposed && isFirestoreInternalAssertionError(err)) {
-          void resetFirestoreInstance();
-        }
+      );
+    } catch (err) {
+      activeUnsub = null;
+      if (isFirestoreInternalAssertionError(err)) {
+        markFirestoreInstancePoisoned(currentDb);
+        void resetFirestoreInstance();
       }
-    );
+    }
   };
 
   attach();
@@ -538,13 +573,6 @@ export function subscribeUserSessionLock(
   return () => {
     disposed = true;
     unsubReset();
-    if (activeUnsub) {
-      try {
-        activeUnsub();
-      } catch {
-        // ignore
-      }
-      activeUnsub = null;
-    }
+    cleanupListener();
   };
 }

@@ -10,9 +10,11 @@ import {
   auth,
   FIREBASE_PROJECT_ID,
   extractMultiFactorResolver,
+  getDb,
   getEnrolledMfaFactors,
   getLastKnownFirestoreLatencyMs,
   isFirestoreInternalAssertionError,
+  markFirestoreInstancePoisoned,
   measureFirestoreConnection,
   parseFirebaseAuthError,
   refreshFirebaseAuthToken,
@@ -229,9 +231,6 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           const verifiedAt = Date.now();
           lastVerifiedAtRef.current = verifiedAt;
           setLastSyncAt(verifiedAt);
-          if (auth.currentUser) {
-            void refreshFirebaseAuthToken();
-          }
         }
         return ok;
       } catch {
@@ -446,7 +445,8 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (isFirestoreInternalAssertionError(event.reason)) {
         event.preventDefault();
         console.warn('[AutoRecovery] Firestore internal state assertion caught; resetting client instance.');
-        void resetFirestoreInstance().then(() => recheckCloudConnection(true));
+        markFirestoreInstancePoisoned(getDb());
+        void resetFirestoreInstance();
         return;
       }
       const { message, isTransientFirebaseOrNetwork } = normalizeRuntimeError(event.reason);
@@ -465,7 +465,8 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (isFirestoreInternalAssertionError(rawErr)) {
         event.preventDefault();
         console.warn('[AutoRecovery] Firestore internal state assertion error caught; resetting client instance.');
-        void resetFirestoreInstance().then(() => recheckCloudConnection(true));
+        markFirestoreInstancePoisoned(getDb());
+        void resetFirestoreInstance();
         return;
       }
       const { message, isTransientFirebaseOrNetwork } = normalizeRuntimeError(rawErr);
@@ -634,7 +635,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!user) return;
     const tokenRefreshId = globalThis.setInterval(() => {
       if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        void refreshFirebaseAuthToken();
+        void refreshFirebaseAuthToken(false);
       }
     }, AUTH_TOKEN_REFRESH_INTERVAL_MS);
     return () => globalThis.clearInterval(tokenRefreshId);
@@ -946,7 +947,11 @@ export class FirebaseErrorBoundary extends React.Component<
         globalThis.clearTimeout(this.recoveryTimer);
       }
       this.recoveryTimer = globalThis.setTimeout(() => {
-        const recover = isFirestoreInternalAssertionError(error)
+        const isAssertion = isFirestoreInternalAssertionError(error);
+        if (isAssertion) {
+          markFirestoreInstancePoisoned(getDb());
+        }
+        const recover = isAssertion
           ? resetFirestoreInstance().then(() => refreshFirestoreConnection(true))
           : refreshFirestoreConnection();
         void recover.finally(() => {

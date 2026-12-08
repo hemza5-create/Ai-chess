@@ -225,7 +225,7 @@ export default defineConfig(() => {
             '**/dev-dist/**',
             '**/*.map',
           ],
-          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           navigateFallbackDenylist: [
             /^\/api(?:\/|$)/,
             /^\/__\//,
@@ -321,6 +321,9 @@ export default defineConfig(() => {
           manualChunks(id) {
             if (id.includes('antiReverseGuard')) {
               return 'security-core';
+            }
+            if (id.includes('node_modules/firebase') || id.includes('node_modules/@firebase')) {
+              return 'firebase-sdk';
             }
             return undefined;
           },

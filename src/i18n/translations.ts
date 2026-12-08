@@ -329,6 +329,7 @@ export interface TranslationDictionary {
   tabAnalyzer: string;
   tabCoach: string;
   tabPuzzles: string;
+  tabTraps: string;
   tabKeyVault: string;
 
   // Interactive Coach
@@ -823,6 +824,7 @@ def analyze_and_explain(uci_move):
     tabAnalyzer: 'الرقعة والتحليل',
     tabCoach: 'المدرب',
     tabPuzzles: 'حل الألغاز',
+    tabTraps: 'أفخاخ الشطرنج',
     tabKeyVault: 'مفاتيح التشفير',
 
     coachTitle: 'المدرب التفاعلي للتكتيكات',
@@ -1359,6 +1361,7 @@ def analyze_and_explain(uci_move):
     tabAnalyzer: 'Board & Analysis',
     tabCoach: 'Coach',
     tabPuzzles: 'Solve Puzzles',
+    tabTraps: 'Chess Traps',
     tabKeyVault: 'Key Vault',
 
     coachTitle: 'Interactive Tactics Coach',
@@ -1895,6 +1898,7 @@ def analyze_and_explain(uci_move):
     tabAnalyzer: 'Доска и анализ',
     tabCoach: 'Тренер',
     tabPuzzles: 'Задачи',
+    tabTraps: 'Ловушки',
     tabKeyVault: 'Крипто-ключи',
 
     coachTitle: 'Интерактивный тактический тренер',
@@ -2421,6 +2425,7 @@ def analyze_and_explain(uci_move):
     tabAnalyzer: '棋盘与分析',
     tabCoach: '战术教练',
     tabPuzzles: '谜题训练',
+    tabTraps: '战术陷阱',
     tabKeyVault: '密钥保险库',
 
     coachTitle: '交互式战术教练',
@@ -2951,6 +2956,7 @@ def analyze_and_explain(uci_move):
     tabAnalyzer: 'Échiquier & Analyse',
     tabCoach: 'Coach',
     tabPuzzles: 'Problèmes',
+    tabTraps: 'Pièges d’échecs',
     tabKeyVault: 'Clés Crypto',
 
     coachTitle: 'Coach Tactique Interactif',

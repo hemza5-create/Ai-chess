@@ -531,7 +531,7 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
         let firebaseIdToken: string | null = null;
         const firebaseSignedIn = Boolean(auth.currentUser);
         if (firebaseSignedIn) {
-          firebaseIdToken = await getFirebaseIdToken(true);
+          firebaseIdToken = await getFirebaseIdToken(false);
         }
 
         invalidateClientTokenCache();

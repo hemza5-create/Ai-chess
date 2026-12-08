@@ -20,6 +20,7 @@ import {
   where,
   writeBatch,
   type DocumentReference,
+  type Firestore,
   type Query,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -36,13 +37,28 @@ import {
   type PlatformFilter,
 } from '../types/onlineChess.ts';
 import {
+  getDatabase,
+  onDisconnect,
+  onValue,
+  ref,
+  remove,
+  serverTimestamp as rtdbServerTimestamp,
+  set,
+  type Database,
+} from 'firebase/database';
+import {
   auth,
+  firebaseApp,
   getAppCheckHeaderToken,
+  getConfiguredRealtimeDatabaseUrl,
   getDb,
   getFirebaseIdToken,
+  getRealtimeDatabase,
   handleFirestoreError,
+  isFirestoreInstancePoisoned,
   isFirestoreInternalAssertionError,
   markFirestoreHealthy,
+  markFirestoreInstancePoisoned,
   OperationType,
   resetFirestoreInstance,
   subscribeFirestoreReset,
@@ -676,6 +692,7 @@ async function withFirestoreRetry<T>(
         message: details.message,
       });
       if (details.isSdkAssertion) {
+        markFirestoreInstancePoisoned(getDb());
         await resetFirestoreInstance().catch(() => undefined);
       } else if (details.isAuth && auth.currentUser) {
         await getFirebaseIdToken(true).catch(() => null);
@@ -739,6 +756,7 @@ function subscribeResilientSnapshot(
   let retryAttempt = 0;
   let wasReconnecting = false;
   let activeUnsub: Unsubscribe | null = null;
+  let attachedDb: Firestore | null = null;
   let retryTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   let onlineHandler: (() => void) | null = null;
   let visibilityHandler: (() => void) | null = null;
@@ -759,13 +777,16 @@ function subscribeResilientSnapshot(
   };
 
   const cleanupCurrentListener = () => {
-    if (activeUnsub) {
+    const unsubToCall = activeUnsub;
+    const dbForListener = attachedDb;
+    activeUnsub = null;
+    attachedDb = null;
+    if (unsubToCall && dbForListener && !isFirestoreInstancePoisoned(dbForListener)) {
       try {
-        activeUnsub();
+        unsubToCall();
       } catch {
         // ignore unsubscribe cleanup issues
       }
-      activeUnsub = null;
     }
   };
 
@@ -789,76 +810,97 @@ function subscribeResilientSnapshot(
     cleanupCurrentListener();
     clearRecoveryHooks();
 
-    activeUnsub = attach(
-      (error: unknown) => {
-        if (disposed) return;
-        cleanupCurrentListener();
+    const currentDb = getDb();
+    if (isFirestoreInstancePoisoned(currentDb)) {
+      void resetFirestoreInstance().catch(() => undefined);
+      return;
+    }
 
-        const details = extractCloudErrorDetails(error);
-        const isAssertion = details.isSdkAssertion || isFirestoreInternalAssertionError(error);
-        console.warn('[FirestoreListener] Snapshot error:', {
-          operationType,
-          path,
-          attempt: retryAttempt,
-          code: details.code || 'unknown',
-          isRetryable: details.isRetryable,
-          isAssertion,
-          message: details.message,
+    attachedDb = currentDb;
+    const onErrorCb = (error: unknown) => {
+      if (disposed) return;
+      const failedDb = attachedDb ?? currentDb;
+      const details = extractCloudErrorDetails(error);
+      const isAssertion = details.isSdkAssertion || isFirestoreInternalAssertionError(error);
+      if (isAssertion) {
+        markFirestoreInstancePoisoned(failedDb);
+      }
+      cleanupCurrentListener();
+
+      console.warn('[FirestoreListener] Snapshot error:', {
+        operationType,
+        path,
+        attempt: retryAttempt,
+        code: details.code || 'unknown',
+        isRetryable: details.isRetryable,
+        isAssertion,
+        message: details.message,
+      });
+
+      if (isAssertion && retryAttempt < maxTransientRetries) {
+        retryAttempt += 1;
+        wasReconnecting = true;
+        syncCallbacks?.onReconnecting?.(retryAttempt, details);
+
+        void resetFirestoreInstance()
+          .then((nextDb) => {
+            if (disposed || activeUnsub) return;
+            if (nextDb !== failedDb && !isFirestoreInstancePoisoned(nextDb)) {
+              clearRecoveryHooks();
+              retryAttempt = 0;
+              subscribeOnce();
+              return;
+            }
+            const fallbackDelay = 1500 + retryAttempt * 600;
+            const triggerRetry = () => {
+              if (disposed) return;
+              clearRecoveryHooks();
+              subscribeOnce();
+            };
+            retryTimer = globalThis.setTimeout(triggerRetry, fallbackDelay);
+            registerWakeListeners(triggerRetry);
+          })
+          .catch(() => undefined);
+        return;
+      }
+
+      if (details.isRetryable && retryAttempt < maxTransientRetries) {
+        retryAttempt += 1;
+        wasReconnecting = true;
+        syncCallbacks?.onReconnecting?.(retryAttempt, details);
+
+        if (details.isAuth && auth.currentUser) {
+          void getFirebaseIdToken(true).catch(() => null);
+        } else if (details.code === 'unavailable' || details.isTimeout) {
+          void testFirestoreConnection(false).catch(() => false);
+        }
+
+        const baseDelay =
+          SNAPSHOT_RETRY_BACKOFF_MS[Math.min(retryAttempt - 1, SNAPSHOT_RETRY_BACKOFF_MS.length - 1)];
+        const delay = baseDelay + Math.round(Math.random() * 280);
+        const triggerRetry = () => {
+          if (disposed) return;
+          clearRecoveryHooks();
+          subscribeOnce();
+        };
+        retryTimer = globalThis.setTimeout(triggerRetry, delay);
+        registerWakeListeners(triggerRetry);
+        return;
+      }
+
+      // Retries exhausted or non-retryable failure -> report structured error AND auto-reattach on online/visible
+      reportSnapshotError(error, operationType, path, onError);
+      if (details.isRetryable || isAssertion) {
+        registerWakeListeners(() => {
+          if (disposed) return;
+          retryAttempt = 0;
+          subscribeOnce();
         });
+      }
+    };
 
-        if (isAssertion && retryAttempt < maxTransientRetries) {
-          retryAttempt += 1;
-          wasReconnecting = true;
-          syncCallbacks?.onReconnecting?.(retryAttempt, details);
-
-          void resetFirestoreInstance().catch(() => undefined);
-
-          const fallbackDelay = 750 + retryAttempt * 450;
-          const triggerRetry = () => {
-            if (disposed) return;
-            clearRecoveryHooks();
-            subscribeOnce();
-          };
-          retryTimer = globalThis.setTimeout(triggerRetry, fallbackDelay);
-          registerWakeListeners(triggerRetry);
-          return;
-        }
-
-        if (details.isRetryable && retryAttempt < maxTransientRetries) {
-          retryAttempt += 1;
-          wasReconnecting = true;
-          syncCallbacks?.onReconnecting?.(retryAttempt, details);
-
-          if (details.isAuth && auth.currentUser) {
-            void getFirebaseIdToken(true).catch(() => null);
-          } else if (details.code === 'unavailable' || details.isTimeout) {
-            void testFirestoreConnection(false).catch(() => false);
-          }
-
-          const baseDelay =
-            SNAPSHOT_RETRY_BACKOFF_MS[Math.min(retryAttempt - 1, SNAPSHOT_RETRY_BACKOFF_MS.length - 1)];
-          const delay = baseDelay + Math.round(Math.random() * 280);
-          const triggerRetry = () => {
-            if (disposed) return;
-            clearRecoveryHooks();
-            subscribeOnce();
-          };
-          retryTimer = globalThis.setTimeout(triggerRetry, delay);
-          registerWakeListeners(triggerRetry);
-          return;
-        }
-
-        // Retries exhausted or non-retryable failure -> report structured error AND auto-reattach on online/visible
-        reportSnapshotError(error, operationType, path, onError);
-        if (details.isRetryable || isAssertion) {
-          registerWakeListeners(() => {
-            if (disposed) return;
-            retryAttempt = 0;
-            subscribeOnce();
-          });
-        }
-      },
-      () => {
+    try {
+      activeUnsub = attach(onErrorCb, () => {
         if (disposed) return;
         retryAttempt = 0;
         markFirestoreHealthy();
@@ -866,12 +908,17 @@ function subscribeResilientSnapshot(
           wasReconnecting = false;
           syncCallbacks?.onRecovered?.();
         }
-      }
-    );
+      });
+    } catch (err) {
+      activeUnsub = null;
+      attachedDb = null;
+      onErrorCb(err);
+    }
   };
 
   const unsubReset = subscribeFirestoreReset(() => {
     if (disposed) return;
+    clearRecoveryHooks();
     retryAttempt = 0;
     subscribeOnce();
   });
@@ -2462,6 +2509,9 @@ export async function deleteWaitingCloudMatch(
       }
       return 'deleted' as const;
     });
+    if (result === 'deleted') {
+      void removeRealtimeRoomNode(matchId);
+    }
     return result;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -2521,6 +2571,7 @@ export async function deleteCloudMatchAndArtifacts(
       batch.delete(matchRef);
       await batch.commit();
       void deleteDoc(doc(currentDb, 'matchmakingQueue', selfUid)).catch(() => undefined);
+      void removeRealtimeRoomNode(matchId);
       return 'deleted';
     } catch (error) {
       const details = extractCloudErrorDetails(error);
@@ -2614,5 +2665,158 @@ export async function cleanupOwnLingeringCloudMatches(uid: string): Promise<void
   } catch {
     // Best-effort cleanup of lingering finished or abandoned rooms
   }
+}
+
+export interface CloudRoomDisconnectBinding {
+  isRealtimeDisconnectArmed: boolean;
+  detach: (shouldRemoveRoomNode?: boolean) => Promise<void>;
+}
+
+function sanitizeRealtimeRoomId(roomId: string): string {
+  const cleaned = (roomId || '').trim();
+  if (!cleaned || /[.#$\[\]/]/.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
+}
+
+function resolveRealtimeDbForRooms(): Database | null {
+  const existing = getRealtimeDatabase();
+  if (existing) {
+    return existing;
+  }
+  const rtdbUrl = getConfiguredRealtimeDatabaseUrl();
+  if (!rtdbUrl) {
+    return null;
+  }
+  try {
+    return getDatabase(firebaseApp, rtdbUrl);
+  } catch {
+    return null;
+  }
+}
+
+export async function removeRealtimeRoomNode(roomId: string): Promise<void> {
+  const safeRoomId = sanitizeRealtimeRoomId(roomId);
+  if (!safeRoomId) return;
+  const db = resolveRealtimeDbForRooms();
+  if (!db) return;
+  try {
+    const roomRef = ref(db, 'rooms/' + safeRoomId);
+    await onDisconnect(roomRef).cancel().catch(() => undefined);
+    await remove(roomRef);
+  } catch {
+    // Ignore best-effort RTDB cleanup errors when unconfigured or offline
+  }
+}
+
+/**
+ * Registers Firebase Realtime Database onDisconnect(roomRef).remove() for `'rooms/' + roomId`
+ * so the room node is automatically deleted on abrupt connection loss, tab close, or app kill.
+ */
+export function bindCloudRoomOnDisconnectCleanup(params: {
+  roomId: string;
+  ownerUid: string;
+  createdByUid: string;
+  code?: string;
+  status: 'waiting' | 'playing';
+  onRoomNodeRemoved?: () => void;
+}): CloudRoomDisconnectBinding {
+  const safeRoomId = sanitizeRealtimeRoomId(params.roomId);
+  if (!safeRoomId || !params.ownerUid) {
+    return {
+      isRealtimeDisconnectArmed: false,
+      detach: async () => undefined,
+    };
+  }
+
+  const db = resolveRealtimeDbForRooms();
+  if (!db) {
+    return {
+      isRealtimeDisconnectArmed: false,
+      detach: async () => undefined,
+    };
+  }
+
+  const roomRef = ref(db, 'rooms/' + safeRoomId);
+  const connectedRef = ref(db, '.info/connected');
+  let disposed = false;
+  let hasRegisteredRoomNode = false;
+
+  const unsubConnected = onValue(
+    connectedRef,
+    (snapshot) => {
+      if (disposed || snapshot.val() !== true) {
+        return;
+      }
+      void (async () => {
+        try {
+          await onDisconnect(roomRef).remove();
+          if (disposed) return;
+          await set(roomRef, {
+            roomId: safeRoomId,
+            code: params.code || '',
+            ownerUid: params.ownerUid,
+            createdByUid: params.createdByUid,
+            status: params.status,
+            updatedAt: rtdbServerTimestamp(),
+          });
+          if (!disposed) {
+            hasRegisteredRoomNode = true;
+          }
+        } catch (err) {
+          console.warn('[RealtimeRoom] Failed to arm onDisconnect cleanup:', err);
+        }
+      })();
+    },
+    (err) => {
+      console.warn('[RealtimeRoom] Connection listener error:', err);
+    }
+  );
+
+  const unsubRoomWatch = onValue(
+    roomRef,
+    (snapshot) => {
+      if (disposed || !hasRegisteredRoomNode) {
+        return;
+      }
+      if (!snapshot.exists()) {
+        params.onRoomNodeRemoved?.();
+      }
+    },
+    () => {
+      // Ignore transient watch permission errors on teardown
+    }
+  );
+
+  return {
+    isRealtimeDisconnectArmed: true,
+    detach: async (shouldRemoveRoomNode = false) => {
+      if (disposed) return;
+      disposed = true;
+      try {
+        unsubConnected();
+      } catch {
+        // ignore
+      }
+      try {
+        unsubRoomWatch();
+      } catch {
+        // ignore
+      }
+      try {
+        await onDisconnect(roomRef).cancel();
+      } catch {
+        // ignore
+      }
+      if (shouldRemoveRoomNode) {
+        try {
+          await remove(roomRef);
+        } catch {
+          // ignore
+        }
+      }
+    },
+  };
 }
 
