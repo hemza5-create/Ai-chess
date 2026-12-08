@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalCompletedGames": 0,
+  "totalCompletedGames": 1,
   "profiles": {
     "plr_23b3a7074e72044f": {
       "playerId": "plr_23b3a7074e72044f",
@@ -43,6 +43,62 @@
       "streak": 0,
       "bestElo": 1200,
       "updatedAt": 1796237689431
+    },
+    "guest_sess_60ca166803f67d0b6b715e67": {
+      "playerId": "guest_sess_60ca166803f67d0b6b715e67",
+      "name": "HEMZA55",
+      "country": "DZ",
+      "platform": "android",
+      "elo": 1200,
+      "wins": 0,
+      "losses": 0,
+      "draws": 0,
+      "gamesPlayed": 0,
+      "streak": 0,
+      "bestElo": 1200,
+      "updatedAt": 1796738013166
+    },
+    "GqsqkjNRKuOJlcMPt59PxhWNyZh2": {
+      "playerId": "GqsqkjNRKuOJlcMPt59PxhWNyZh2",
+      "name": "Hemza Harigui",
+      "country": "DZ",
+      "platform": "android",
+      "elo": 1200,
+      "wins": 0,
+      "losses": 0,
+      "draws": 0,
+      "gamesPlayed": 0,
+      "streak": 0,
+      "bestElo": 1200,
+      "updatedAt": 1796738040929
+    },
+    "guest_sess_alpha_0001": {
+      "playerId": "guest_sess_alpha_0001",
+      "name": "Alpha",
+      "country": "DZ",
+      "platform": "web",
+      "elo": 1216,
+      "wins": 1,
+      "losses": 0,
+      "draws": 0,
+      "gamesPlayed": 1,
+      "streak": 1,
+      "bestElo": 1216,
+      "updatedAt": 1796738255549
+    },
+    "guest_sess_beta_0002": {
+      "playerId": "guest_sess_beta_0002",
+      "name": "Beta",
+      "country": "DZ",
+      "platform": "web",
+      "elo": 1184,
+      "wins": 0,
+      "losses": 1,
+      "draws": 0,
+      "gamesPlayed": 1,
+      "streak": -1,
+      "bestElo": 1200,
+      "updatedAt": 1796738255549
     }
   }
 }

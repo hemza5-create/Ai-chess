@@ -11,6 +11,7 @@ import {
   TotpMultiFactorGenerator,
   createUserWithEmailAndPassword,
   getMultiFactorResolver,
+  getRedirectResult,
   multiFactor,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
@@ -19,6 +20,7 @@ import {
   signInAnonymously,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type MultiFactorError,
@@ -41,6 +43,12 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { auth, firebaseApp as app } from '../auth.ts';
+
+try {
+  auth.useDeviceLanguage?.();
+} catch {
+  // Ignore if auth language binding is unavailable in SSR/tests
+}
 
 const configuredAppCheckSiteKey = (
   (import.meta.env?.VITE_FIREBASE_APP_CHECK_SITE_KEY as string | undefined) ||
@@ -577,11 +585,48 @@ export async function signInWithEmail(email: string, password: string): Promise<
   return result.user;
 }
 
-export async function signInWithGooglePopup(): Promise<User> {
+export function buildGoogleOAuthProvider(loginHintEmail?: string): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
+  provider.addScope('email');
+  provider.addScope('profile');
+  const params: Record<string, string> = { prompt: 'select_account' };
+  if (loginHintEmail && loginHintEmail.trim()) {
+    params.login_hint = loginHintEmail.trim();
+  }
+  provider.setCustomParameters(params);
+  return provider;
+}
+
+export async function signInWithGooglePopup(): Promise<User> {
+  const provider = buildGoogleOAuthProvider();
   const result = await signInWithPopup(auth, provider);
   return result.user;
+}
+
+export async function signInWithGoogleAdaptive(): Promise<{ user: User | null; redirected: boolean }> {
+  const provider = buildGoogleOAuthProvider();
+  try {
+    const result = await signInWithPopup(auth, provider);
+    return { user: result.user, redirected: false };
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+        ? (err as { code: string }).code
+        : '';
+    const canFallbackToRedirect =
+      !isEmbeddedIframeContext() &&
+      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment');
+    if (canFallbackToRedirect) {
+      await signInWithRedirect(auth, provider);
+      return { user: null, redirected: true };
+    }
+    throw err;
+  }
+}
+
+export async function consumeGoogleRedirectResult(): Promise<User | null> {
+  const result = await getRedirectResult(auth);
+  return result?.user ?? null;
 }
 
 export function extractMultiFactorResolver(err: unknown): MultiFactorResolver | null {
@@ -800,3 +845,22 @@ export const FIREBASE_FIRESTORE_REGION = (
 ).trim();
 export const FIREBASE_AUTH_DOMAIN = firebaseConfig.authDomain;
 export const FIREBASE_OAUTH_CLIENT_ID = firebaseConfig.oAuthClientId;
+
+export function getOAuthConfigurationStatus(): {
+  projectId: string;
+  authDomain: string;
+  oAuthClientId: string;
+  oAuthClientIdValid: boolean;
+  appCheckEnabled: boolean;
+  embeddedIframe: boolean;
+} {
+  const clientId = (FIREBASE_OAUTH_CLIENT_ID || '').trim();
+  return {
+    projectId: FIREBASE_PROJECT_ID,
+    authDomain: FIREBASE_AUTH_DOMAIN,
+    oAuthClientId: clientId,
+    oAuthClientIdValid: /^\d+-[a-z0-9_.-]+\.apps\.googleusercontent\.com$/i.test(clientId),
+    appCheckEnabled: Boolean(appCheckInstance),
+    embeddedIframe: isEmbeddedIframeContext(),
+  };
+}

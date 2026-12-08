@@ -231,6 +231,7 @@ export default defineConfig(() => {
             /^\/__\//,
             /^\/ws\//,
             /^\/stockfish\//,
+            /^\/\.well-known\//,
             /^\/(?:healthz|_ah\/health)$/i,
           ],
           runtimeCaching: [
@@ -240,6 +241,10 @@ export default defineConfig(() => {
             },
             {
               urlPattern: /^\/ws\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/\.well-known\/.*/i,
               handler: 'NetworkOnly',
             },
             {

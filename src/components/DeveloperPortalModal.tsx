@@ -36,10 +36,12 @@ import {
   APP_VERSION,
   buildApiUrl,
   DEFAULT_EXTERNAL_SERVER_ID,
+  fetchOAuthSigningAudit,
   getAuthorizedClientHeaders,
   getServerIdHeaders,
   safeParseJsonBody,
   type ActiveEngineSource,
+  type OAuthSigningAuditResponse,
   type RemoteServerStatus,
 } from '../utils/networkAndServer.ts';
 
@@ -337,6 +339,7 @@ export const DeveloperPortalModal: React.FC<DeveloperPortalModalProps> = ({
     'pending' | 'verified' | 'unavailable'
   >('pending');
   const [serverAttest, setServerAttest] = useState<OwnershipAttestationResponse | null>(null);
+  const [oauthSigningAudit, setOauthSigningAudit] = useState<OAuthSigningAuditResponse | null>(null);
 
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
   const [passcodeInput, setPasscodeInput] = useState<string>('');
@@ -392,6 +395,7 @@ export const DeveloperPortalModal: React.FC<DeveloperPortalModalProps> = ({
             setClientAttest(null);
             setDiagnostics(null);
             setServerAttest(null);
+            setOauthSigningAudit(null);
             setVersionInfo(null);
             return;
           }
@@ -464,6 +468,13 @@ export const DeveloperPortalModal: React.FC<DeveloperPortalModalProps> = ({
         }
       } catch {
         setServerVerifyState('unavailable');
+      }
+
+      if (isOnline) {
+        const auditRes = await fetchOAuthSigningAudit(externalServerUrl, externalServerId);
+        if (auditRes.ok && auditRes.data) {
+          setOauthSigningAudit(auditRes.data);
+        }
       }
     },
     [adminToken, externalServerId, externalServerUrl, isOnline, onAdminTokenChange]
@@ -664,6 +675,7 @@ export const DeveloperPortalModal: React.FC<DeveloperPortalModalProps> = ({
     setClientAttest(null);
     setDiagnostics(null);
     setServerAttest(null);
+    setOauthSigningAudit(null);
     setVersionInfo(null);
     setAutoUpdateNotice(null);
     setRotateStatusMsg(null);
@@ -860,6 +872,79 @@ export const DeveloperPortalModal: React.FC<DeveloperPortalModalProps> = ({
                   </div>
                 )}
               </div>
+
+              {oauthSigningAudit && (
+                <div className="rounded-xl border border-slate-700/80 bg-slate-900/70 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-white">
+                      {language === 'ar'
+                        ? 'التحقق من بصمات التوقيع و OAuth'
+                        : 'OAuth & Signing Fingerprints Audit'}
+                    </span>
+                    <span className="font-mono text-[11px] text-cyan-300" dir="ltr">
+                      {oauthSigningAudit.signing.packageName}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]" dir="ltr">
+                    <div className="rounded bg-slate-950/70 border border-slate-800 px-2 py-1.5">
+                      <span className="text-slate-400">OAuth Client ID: </span>
+                      <strong
+                        className={
+                          oauthSigningAudit.oauth.webClientIdValid &&
+                          oauthSigningAudit.oauth.googleServicesWebClientMatches
+                            ? 'text-emerald-300'
+                            : 'text-amber-300'
+                        }
+                      >
+                        {oauthSigningAudit.oauth.webClientIdValid &&
+                        oauthSigningAudit.oauth.googleServicesWebClientMatches
+                          ? 'SYNCED'
+                          : 'CHECK'}
+                      </strong>
+                    </div>
+                    <div className="rounded bg-slate-950/70 border border-slate-800 px-2 py-1.5">
+                      <span className="text-slate-400">COOP / CSP OAuth: </span>
+                      <strong className="text-emerald-300">
+                        {oauthSigningAudit.oauth.cspGoogleOAuthReady
+                          ? oauthSigningAudit.oauth.coopPolicy
+                          : 'WARN'}
+                      </strong>
+                    </div>
+                    <div className="rounded bg-slate-950/70 border border-slate-800 px-2 py-1.5">
+                      <span className="text-slate-400">Android SHA-1 OAuth: </span>
+                      <strong
+                        className={
+                          oauthSigningAudit.oauth.androidSha1OauthCount > 0
+                            ? 'text-emerald-300'
+                            : 'text-amber-300'
+                        }
+                      >
+                        {oauthSigningAudit.oauth.androidSha1OauthCount > 0
+                          ? `${oauthSigningAudit.oauth.androidSha1OauthCount} ACTIVE`
+                          : 'WEB CLIENT ONLY'}
+                      </strong>
+                    </div>
+                    <div className="rounded bg-slate-950/70 border border-slate-800 px-2 py-1.5">
+                      <span className="text-slate-400">AssetLinks SHA-256: </span>
+                      <strong
+                        className={
+                          oauthSigningAudit.signing.assetLinksFingerprintsCount > 0
+                            ? 'text-emerald-300'
+                            : 'text-amber-300'
+                        }
+                      >
+                        {oauthSigningAudit.signing.assetLinksFingerprintsCount > 0
+                          ? `${oauthSigningAudit.signing.assetLinksFingerprintsCount} VERIFIED`
+                          : 'SET ENV CERT'}
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-300 break-all" dir="ltr">
+                    Web OAuth: {oauthSigningAudit.oauth.webClientId || '—'} · AuthDomain:{' '}
+                    {oauthSigningAudit.oauth.authDomain}
+                  </div>
+                </div>
+              )}
 
               {/* Hidden Local Stockfish WebAssembly Engine & External API Server Box */}
               <div className="rounded-xl border border-slate-700/80 bg-slate-900/70 p-3 space-y-2.5">

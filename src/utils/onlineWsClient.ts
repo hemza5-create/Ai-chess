@@ -5,8 +5,10 @@ import {
   getAuthorizedClientHeaders,
   getConfiguredApiRoutes,
   getStoredExternalServerId,
+  invalidateScopedRelayToken,
   issueScopedRelayToken,
   normalizeServerId,
+  syncEstimatedServerTimestampMs,
 } from './networkAndServer.ts';
 import type {
   ClientPlatform,
@@ -27,14 +29,16 @@ export type OnlineWsServerFrame =
       leaderboard: OnlineLeaderboardSnapshot;
       activeRoom: OnlineRoomState | null;
       matchmaking: OnlineMatchmakingStatus;
+      serverTime?: number;
     }
   | { type: 'profile:updated'; profile: OnlinePlayerProfile }
-  | { type: 'room:state'; room: OnlineRoomState }
+  | { type: 'room:state'; room: OnlineRoomState; serverTime?: number }
   | { type: 'room:closed'; roomId: string; reason: 'abandoned' | 'cancelled' }
   | { type: 'match:found'; room: OnlineRoomState }
   | { type: 'lobby:update'; rooms: OnlineRoomSummary[] }
   | { type: 'leaderboard:update'; leaderboard: OnlineLeaderboardSnapshot }
   | { type: 'matchmaking:status'; status: OnlineMatchmakingStatus }
+  | { type: 'pong'; ts?: number; serverTime?: number }
   | { type: 'error'; code: string; message: string; roomId?: string };
 
 export interface OnlineWsIdentity {
@@ -61,13 +65,22 @@ export interface OnlineWsCallbacks {
   onSessionConflict?: (message: string) => void;
 }
 
+const WS_RECONNECT_BACKOFF_MS = [200, 500, 1000, 2000, 4000, 6500] as const;
+
 export class OnlineChessWsClient {
   private ws: WebSocket | null = null;
   private disposed = false;
   private reconnectTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private heartbeatInterval: ReturnType<typeof globalThis.setInterval> | null = null;
+  private pongTimeoutTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private onlineListener: (() => void) | null = null;
+  private visibilityListener: (() => void) | null = null;
   private reconnectAttempt = 0;
   private isAuthenticated = false;
   private hasConnectedOnce = false;
+  private forceTokenRefresh = false;
+  private activeRoomId: string | null = null;
+  private pendingRoomFrames: Array<{ roomId: string; payload: Record<string, unknown>; queuedAt: number }> = [];
   private readonly externalServerUrl: string;
   private readonly externalServerId: string;
   private readonly identity: OnlineWsIdentity;
@@ -84,7 +97,9 @@ export class OnlineChessWsClient {
       normalizeServerId(externalServerId || getStoredExternalServerId()) ||
       DEFAULT_EXTERNAL_SERVER_ID;
     this.identity = { ...identity };
+    this.activeRoomId = identity.initialRoomId ?? null;
     this.callbacks = callbacks;
+    this.registerBrowserWakeHandlers();
   }
 
   public updateIdentityDraft(next: Partial<Pick<OnlineWsIdentity, 'name' | 'country' | 'platform'>>): void {
@@ -105,6 +120,100 @@ export class OnlineChessWsClient {
     void this.openSocket();
   }
 
+  private registerBrowserWakeHandlers(): void {
+    if (typeof window !== 'undefined') {
+      this.onlineListener = () => {
+        if (this.disposed) return;
+        this.wakeAndSync();
+      };
+      window.addEventListener('online', this.onlineListener);
+    }
+    if (typeof document !== 'undefined') {
+      this.visibilityListener = () => {
+        if (this.disposed || document.visibilityState === 'hidden') return;
+        this.wakeAndSync();
+      };
+      document.addEventListener('visibilitychange', this.visibilityListener);
+    }
+  }
+
+  private unregisterBrowserWakeHandlers(): void {
+    if (this.onlineListener && typeof window !== 'undefined') {
+      window.removeEventListener('online', this.onlineListener);
+      this.onlineListener = null;
+    }
+    if (this.visibilityListener && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityListener);
+      this.visibilityListener = null;
+    }
+  }
+
+  private wakeAndSync(): void {
+    if (this.isConnected()) {
+      this.sendHeartbeatPing();
+      this.requestSync(this.activeRoomId ?? undefined);
+      return;
+    }
+    if (this.reconnectTimer) {
+      globalThis.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (!this.ws || this.ws.readyState === WebSocket.CLOSED) {
+      this.reconnectAttempt = 0;
+      void this.openSocket();
+    }
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatInterval = globalThis.setInterval(() => {
+      if (this.disposed || !this.isConnected()) return;
+      this.sendHeartbeatPing();
+    }, 15_000);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatInterval) {
+      globalThis.clearInterval(this.heartbeatInterval);
+      this.heartbeatInterval = null;
+    }
+    if (this.pongTimeoutTimer) {
+      globalThis.clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
+  }
+
+  private sendHeartbeatPing(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.pongTimeoutTimer) {
+      globalThis.clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
+    const sentAt = Date.now();
+    this.sendRaw({ type: 'ping', ts: sentAt });
+    this.pongTimeoutTimer = globalThis.setTimeout(() => {
+      this.pongTimeoutTimer = null;
+      if (this.disposed || !this.ws) return;
+      try {
+        this.ws.close(4008, 'heartbeat_timeout');
+      } catch {
+        // ignore
+      }
+    }, 5000);
+  }
+
+  private flushPendingRoomFrames(confirmedRoomId: string | null): void {
+    if (this.pendingRoomFrames.length === 0) return;
+    const now = Date.now();
+    const toFlush = this.pendingRoomFrames;
+    this.pendingRoomFrames = [];
+    for (const item of toFlush) {
+      if (now - item.queuedAt > 6000) continue;
+      if (confirmedRoomId && item.roomId !== confirmedRoomId) continue;
+      this.sendRaw(item.payload);
+    }
+  }
+
   private async openSocket(): Promise<void> {
     if (this.disposed) return;
     const baseWsUrl = buildWebSocketUrl('/ws/online-chess', this.externalServerUrl);
@@ -115,14 +224,18 @@ export class OnlineChessWsClient {
 
     this.callbacks.onStatusChange?.(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
 
+    const forceRefresh = this.forceTokenRefresh;
+    this.forceTokenRefresh = false;
+
     const [wsToken, firebaseToken] = await Promise.all([
-      issueScopedRelayToken('online:ws', this.externalServerUrl, this.externalServerId),
+      issueScopedRelayToken('online:ws', this.externalServerUrl, this.externalServerId, forceRefresh),
       this.identity.getFirebaseToken ? this.identity.getFirebaseToken().catch(() => null) : Promise.resolve(null),
     ]);
 
     if (this.disposed) return;
 
     if (!wsToken) {
+      this.forceTokenRefresh = true;
       this.scheduleReconnect();
       return;
     }
@@ -166,12 +279,16 @@ export class OnlineChessWsClient {
         name: this.identity.name,
         country: this.identity.country,
         platform: this.identity.platform,
-        roomId: this.identity.initialRoomId,
+        roomId: this.activeRoomId || this.identity.initialRoomId,
       });
     };
 
     socket.onmessage = (event) => {
       if (this.disposed || this.ws !== socket) return;
+      if (this.pongTimeoutTimer) {
+        globalThis.clearTimeout(this.pongTimeoutTimer);
+        this.pongTimeoutTimer = null;
+      }
       let frame: OnlineWsServerFrame;
       try {
         frame = JSON.parse(String(event.data)) as OnlineWsServerFrame;
@@ -181,23 +298,44 @@ export class OnlineChessWsClient {
       if (!frame || typeof frame !== 'object' || typeof frame.type !== 'string') return;
 
       switch (frame.type) {
+        case 'pong':
+          if (typeof frame.serverTime === 'number') {
+            const rtt = typeof frame.ts === 'number' ? Math.max(0, Date.now() - frame.ts) : 0;
+            syncEstimatedServerTimestampMs(frame.serverTime, rtt);
+          }
+          break;
         case 'welcome':
           this.isAuthenticated = true;
           this.hasConnectedOnce = true;
           this.reconnectAttempt = 0;
+          this.activeRoomId = frame.activeRoom?.roomId ?? null;
+          if (typeof frame.serverTime === 'number') {
+            syncEstimatedServerTimestampMs(frame.serverTime);
+          }
+          this.startHeartbeat();
           this.callbacks.onStatusChange?.('connected');
           this.callbacks.onWelcome?.(frame);
+          this.flushPendingRoomFrames(this.activeRoomId);
           break;
         case 'profile:updated':
           this.callbacks.onProfileUpdated?.(frame.profile);
           break;
         case 'room:state':
+          this.activeRoomId = frame.room.status === 'finished' ? null : frame.room.roomId;
+          if (typeof frame.serverTime === 'number') {
+            syncEstimatedServerTimestampMs(frame.serverTime);
+          }
           this.callbacks.onRoomState?.(frame.room);
           break;
         case 'room:closed':
+          if (this.activeRoomId === frame.roomId) {
+            this.activeRoomId = null;
+          }
+          this.pendingRoomFrames = this.pendingRoomFrames.filter((item) => item.roomId !== frame.roomId);
           this.callbacks.onRoomClosed?.(frame.roomId, frame.reason);
           break;
         case 'match:found':
+          this.activeRoomId = frame.room.roomId;
           this.callbacks.onMatchFound?.(frame.room);
           break;
         case 'lobby:update':
@@ -227,10 +365,16 @@ export class OnlineChessWsClient {
       if (this.ws === socket) {
         this.ws = null;
       }
+      this.stopHeartbeat();
+      const wasAuthenticated = this.isAuthenticated;
       this.isAuthenticated = false;
       if (this.disposed) {
         this.callbacks.onStatusChange?.('disconnected');
         return;
+      }
+      if (!wasAuthenticated) {
+        this.forceTokenRefresh = true;
+        invalidateScopedRelayToken('online:ws', this.externalServerUrl, this.externalServerId);
       }
       if (event.code === 4009) {
         this.callbacks.onStatusChange?.('disconnected');
@@ -258,7 +402,8 @@ export class OnlineChessWsClient {
       return;
     }
     this.callbacks.onStatusChange?.('reconnecting');
-    const delay = Math.min(8000, 600 * Math.pow(1.6, Math.min(this.reconnectAttempt, 5)));
+    const delay =
+      WS_RECONNECT_BACKOFF_MS[Math.min(this.reconnectAttempt, WS_RECONNECT_BACKOFF_MS.length - 1)];
     this.reconnectAttempt += 1;
     this.reconnectTimer = globalThis.setTimeout(() => {
       this.reconnectTimer = null;
@@ -278,6 +423,21 @@ export class OnlineChessWsClient {
     } catch {
       return false;
     }
+  }
+
+  private sendRoomFrameOrQueue(roomId: string, payload: Record<string, unknown>): boolean {
+    if (this.isConnected() && this.sendRaw(payload)) {
+      return true;
+    }
+    if (!this.disposed && this.hasConnectedOnce && roomId) {
+      this.pendingRoomFrames.push({ roomId, payload, queuedAt: Date.now() });
+      if (this.pendingRoomFrames.length > 16) {
+        this.pendingRoomFrames = this.pendingRoomFrames.slice(-16);
+      }
+      this.connect();
+      return true;
+    }
+    return false;
   }
 
   public updateProfile(name: string, country: string, platform: ClientPlatform): boolean {
@@ -326,6 +486,8 @@ export class OnlineChessWsClient {
   }
 
   public leaveRoom(): boolean {
+    this.activeRoomId = null;
+    this.pendingRoomFrames = [];
     return this.sendRaw({ type: 'leave_room' });
   }
 
@@ -336,7 +498,7 @@ export class OnlineChessWsClient {
     promotion?: string,
     clientMoveId?: string
   ): boolean {
-    return this.sendRaw({
+    return this.sendRoomFrameOrQueue(roomId, {
       type: 'make_move',
       roomId,
       from,
@@ -347,19 +509,19 @@ export class OnlineChessWsClient {
   }
 
   public resign(roomId: string): boolean {
-    return this.sendRaw({ type: 'resign', roomId });
+    return this.sendRoomFrameOrQueue(roomId, { type: 'resign', roomId });
   }
 
   public offerDraw(roomId: string): boolean {
-    return this.sendRaw({ type: 'offer_draw', roomId });
+    return this.sendRoomFrameOrQueue(roomId, { type: 'offer_draw', roomId });
   }
 
   public respondDraw(roomId: string, accept: boolean): boolean {
-    return this.sendRaw({ type: 'respond_draw', roomId, accept });
+    return this.sendRoomFrameOrQueue(roomId, { type: 'respond_draw', roomId, accept });
   }
 
   public sendChat(roomId: string, text: string): boolean {
-    return this.sendRaw({ type: 'send_chat', roomId, text });
+    return this.sendRoomFrameOrQueue(roomId, { type: 'send_chat', roomId, text });
   }
 
   public requestSync(roomId?: string): boolean {
@@ -369,6 +531,9 @@ export class OnlineChessWsClient {
   public dispose(leaveActiveRoomFirst = false): void {
     this.disposed = true;
     this.isAuthenticated = false;
+    this.pendingRoomFrames = [];
+    this.stopHeartbeat();
+    this.unregisterBrowserWakeHandlers();
     if (this.reconnectTimer) {
       globalThis.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

@@ -72,7 +72,8 @@ type OnlineWsClientMessage =
   | { type: 'respond_draw'; roomId: string; accept: boolean }
   | { type: 'rematch'; roomId: string }
   | { type: 'send_chat'; roomId: string; text: string }
-  | { type: 'request_sync'; roomId?: string };
+  | { type: 'request_sync'; roomId?: string }
+  | { type: 'ping'; ts?: number };
 
 type OnlineWsServerMessage =
   | {
@@ -82,14 +83,16 @@ type OnlineWsServerMessage =
       leaderboard: OnlineLeaderboardSnapshot;
       activeRoom: OnlineRoomState | null;
       matchmaking: OnlineMatchmakingStatus;
+      serverTime: number;
     }
   | { type: 'profile:updated'; profile: OnlinePlayerProfile }
-  | { type: 'room:state'; room: OnlineRoomState }
+  | { type: 'room:state'; room: OnlineRoomState; serverTime?: number }
   | { type: 'room:closed'; roomId: string; reason: 'abandoned' | 'cancelled' }
   | { type: 'match:found'; room: OnlineRoomState }
   | { type: 'lobby:update'; rooms: OnlineRoomSummary[] }
   | { type: 'leaderboard:update'; leaderboard: OnlineLeaderboardSnapshot }
   | { type: 'matchmaking:status'; status: OnlineMatchmakingStatus }
+  | { type: 'pong'; ts?: number; serverTime: number }
   | { type: 'error'; code: string; message: string; roomId?: string };
 
 const RANKINGS_STORE_FILE = path.resolve(process.cwd(), '.online-chess-rankings.json');
@@ -241,6 +244,7 @@ export class OnlineChessHub {
   private store: PersistedRankingsStore;
   private sweepInterval: ReturnType<typeof globalThis.setInterval> | null = null;
   private heartbeatInterval: ReturnType<typeof globalThis.setInterval> | null = null;
+  private lobbyBroadcastTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private getExpectedServerId: () => string;
   private verifyFirebaseIdToken?: (idToken: string) => Promise<{ uid: string } | null>;
 
@@ -558,6 +562,10 @@ export class OnlineChessHub {
       globalThis.clearInterval(this.heartbeatInterval);
       this.heartbeatInterval = null;
     }
+    if (this.lobbyBroadcastTimer) {
+      globalThis.clearTimeout(this.lobbyBroadcastTimer);
+      this.lobbyBroadcastTimer = null;
+    }
     for (const t of this.disconnectTimers.values()) {
       globalThis.clearTimeout(t);
     }
@@ -593,7 +601,23 @@ export class OnlineChessHub {
     }
   }
 
+  private scheduleLobbyBroadcast(delayMs = 300): void {
+    if (this.lobbyBroadcastTimer) return;
+    this.lobbyBroadcastTimer = globalThis.setTimeout(() => {
+      this.lobbyBroadcastTimer = null;
+      this.broadcastLobbyNow();
+    }, delayMs);
+  }
+
   private broadcastLobby(): void {
+    if (this.lobbyBroadcastTimer) {
+      globalThis.clearTimeout(this.lobbyBroadcastTimer);
+      this.lobbyBroadcastTimer = null;
+    }
+    this.broadcastLobbyNow();
+  }
+
+  private broadcastLobbyNow(): void {
     const payload: OnlineWsServerMessage = {
       type: 'lobby:update',
       rooms: this.getPublicLobbyRooms(),
@@ -677,6 +701,12 @@ export class OnlineChessHub {
     session: ClientSession,
     msg: OnlineWsClientMessage
   ): Promise<void> {
+    session.isAlive = true;
+    if (msg.type === 'ping') {
+      this.send(ws, { type: 'pong', ts: msg.ts, serverTime: Date.now() });
+      return;
+    }
+
     if (msg.type === 'hello') {
       const expectedId = this.getExpectedServerId();
       const providedId = typeof msg.serverId === 'string' ? msg.serverId.trim() : '';
@@ -838,6 +868,7 @@ export class OnlineChessHub {
         this.broadcastToRoom(activeRoom, {
           type: 'room:state',
           room: this.toRoomState(activeRoom),
+          serverTime: Date.now(),
         });
       }
 
@@ -848,6 +879,7 @@ export class OnlineChessHub {
         leaderboard: this.getLeaderboardSnapshot(),
         activeRoom: activeRoom ? this.toRoomState(activeRoom) : null,
         matchmaking: this.getMatchmakingStatusForPlayer(playerId),
+        serverTime: Date.now(),
       });
 
       this.broadcastLeaderboard();
@@ -1122,6 +1154,11 @@ export class OnlineChessHub {
 
         const clientMoveId = typeof msg.clientMoveId === 'string' ? msg.clientMoveId : '';
         if (clientMoveId && room.processedMoveIds.has(clientMoveId)) {
+          this.send(ws, {
+            type: 'room:state',
+            room: this.toRoomState(room),
+            serverTime: Date.now(),
+          });
           return;
         }
 
@@ -1229,8 +1266,12 @@ export class OnlineChessHub {
           return;
         }
 
-        this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
-        this.broadcastLobby();
+        this.broadcastToRoom(room, {
+          type: 'room:state',
+          room: this.toRoomState(room),
+          serverTime: now,
+        });
+        this.scheduleLobbyBroadcast(300);
         break;
       }
 
@@ -1351,6 +1392,7 @@ export class OnlineChessHub {
           leaderboard: this.getLeaderboardSnapshot(),
           activeRoom: activeRoom ? this.toRoomState(activeRoom) : null,
           matchmaking: this.getMatchmakingStatusForPlayer(playerId),
+          serverTime: Date.now(),
         });
         break;
       }

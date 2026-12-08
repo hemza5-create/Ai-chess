@@ -61,6 +61,7 @@ const AUTH_COPY: Record<
     mfaBackBtn: string;
     popupClosedError: string;
     popupBlockedError: string;
+    unauthorizedDomainError: (host: string) => string;
   }
 > = {
   ar: {
@@ -106,6 +107,8 @@ const AUTH_COPY: Record<
     mfaBackBtn: 'العودة لتسجيل الدخول',
     popupClosedError: 'تم إغلاق نافذة تسجيل الدخول قبل الإكمال.',
     popupBlockedError: 'حظر المتصفح النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة والمحاولة مجدداً.',
+    unauthorizedDomainError: (host) =>
+      `النطاق (${host}) غير مضاف بعد ضمن النطاقات المصرح بها (Authorized Domains) في Firebase Authentication OAuth.`,
   },
   en: {
     title: 'Account & Security',
@@ -148,6 +151,8 @@ const AUTH_COPY: Record<
     mfaBackBtn: 'Back to Sign In',
     popupClosedError: 'Sign-in popup was closed before finishing.',
     popupBlockedError: 'Popup was blocked by your browser. Please allow popups and try again.',
+    unauthorizedDomainError: (host) =>
+      `Domain (${host}) is not listed in Firebase Authentication Authorized Domains for OAuth.`,
   },
   fr: {
     title: 'Compte & Sécurité',
@@ -190,6 +195,8 @@ const AUTH_COPY: Record<
     mfaBackBtn: 'Retour',
     popupClosedError: 'La fenêtre de connexion a été fermée.',
     popupBlockedError: 'Fenêtre contextuelle bloquée par le navigateur.',
+    unauthorizedDomainError: (host) =>
+      `Le domaine (${host}) n’est pas encore autorisé dans Firebase Authentication (Authorized Domains).`,
   },
   ru: {
     title: 'Аккаунт и безопасность',
@@ -231,6 +238,8 @@ const AUTH_COPY: Record<
     mfaBackBtn: 'Назад',
     popupClosedError: 'Окно входа было закрыто.',
     popupBlockedError: 'Браузер заблокировал всплывающее окно.',
+    unauthorizedDomainError: (host) =>
+      `Домен (${host}) не добавлен в список разрешённых доменов (Authorized Domains) Firebase OAuth.`,
   },
   zh: {
     title: '账号与安全',
@@ -270,6 +279,8 @@ const AUTH_COPY: Record<
     mfaBackBtn: '返回登录',
     popupClosedError: '登录弹窗已关闭。',
     popupBlockedError: '浏览器拦截了弹窗，请允许弹窗后重试。',
+    unauthorizedDomainError: (host) =>
+      `域名 (${host}) 尚未添加到 Firebase Authentication OAuth 的授权域名列表中。`,
   },
 };
 
@@ -330,6 +341,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     if (code === 'auth/totp-challenge-timeout') return copy.mfaTimeoutError;
     if (code === 'auth/popup-closed-by-user') return copy.popupClosedError;
     if (code === 'auth/popup-blocked') return copy.popupBlockedError;
+    if (code === 'auth/unauthorized-domain') {
+      return copy.unauthorizedDomainError(authErrorInfo?.hostname || 'localhost');
+    }
     return authError;
   })();
 

@@ -263,6 +263,7 @@ const FIXED_CLIENT_API_ROUTES = {
   vaultVerify: '/api/v2/vault/verify',
   vaultRotate: '/api/v2/vault/rotate',
   vaultPolicy: '/api/v2/vault/policy',
+  vaultOAuthSigningAudit: '/api/v2/vault/oauth-signing-audit',
   onlineBootstrap: '/api/v2/online/bootstrap',
   onlineProfile: '/api/v2/online/profile',
   onlineLeave: '/api/v2/online/leave',
@@ -373,6 +374,12 @@ export function invalidateClientTokenCache(): void {
 
 export function getEstimatedServerTimestampMs(): number {
   return Date.now() + serverClockOffsetMs;
+}
+
+export function syncEstimatedServerTimestampMs(serverTimeMs: number, rttMs = 0): void {
+  if (!Number.isFinite(serverTimeMs) || serverTimeMs <= 1_000_000_000_000) return;
+  const halfRtt = Number.isFinite(rttMs) && rttMs > 0 && rttMs < 10_000 ? rttMs / 2 : 0;
+  serverClockOffsetMs = serverTimeMs + halfRtt - Date.now();
 }
 
 function updateServerClockOffsetFromResponse(res: Response, bodyServerTime?: unknown): void {
@@ -695,10 +702,25 @@ export async function prewarmAuthorizedBackendSession(
   };
 }
 
-export async function issueScopedRelayToken(
+const cachedRelayTokens = new Map<string, { token: string; expiresAtMs: number }>();
+
+export function invalidateScopedRelayToken(
   scope: 'online:ws' | 'engine:verified',
   externalServerUrl?: string,
   externalServerId?: string
+): void {
+  const serverBase = normalizeServerBaseUrl(externalServerUrl ?? getStoredExternalServerUrl());
+  const serverId =
+    normalizeServerId(externalServerId ?? getStoredExternalServerId()) ||
+    DEFAULT_EXTERNAL_SERVER_ID;
+  cachedRelayTokens.delete(`${scope}|${serverBase}|${serverId}`);
+}
+
+export async function issueScopedRelayToken(
+  scope: 'online:ws' | 'engine:verified',
+  externalServerUrl?: string,
+  externalServerId?: string,
+  forceRefresh = false
 ): Promise<string | null> {
   const serverBase = normalizeServerBaseUrl(externalServerUrl ?? getStoredExternalServerUrl());
   const serverId =
@@ -706,6 +728,16 @@ export async function issueScopedRelayToken(
     DEFAULT_EXTERNAL_SERVER_ID;
   const issueUrl = buildApiUrl(getConfiguredApiRoutes().vaultIssueToken, serverBase);
   if (!issueUrl) return null;
+
+  const cacheKey = `${scope}|${serverBase}|${serverId}`;
+  if (!forceRefresh) {
+    const cached = cachedRelayTokens.get(cacheKey);
+    if (cached && cached.expiresAtMs - Date.now() > 30_000) {
+      return cached.token;
+    }
+  } else {
+    cachedRelayTokens.delete(cacheKey);
+  }
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
@@ -733,6 +765,10 @@ export async function issueScopedRelayToken(
       updateServerClockOffsetFromResponse(res);
       const parsed = await safeParseJsonBody<{ token?: string }>(res);
       if (parsed.ok && parsed.data?.token) {
+        cachedRelayTokens.set(cacheKey, {
+          token: parsed.data.token,
+          expiresAtMs: Date.now() + 270_000,
+        });
         return parsed.data.token;
       }
       if ((res.status === 400 || res.status === 429 || res.status >= 500) && attempt < 2) {
@@ -1659,6 +1695,79 @@ export async function runStandaloneLibraryAudit(): Promise<StandaloneLibraryAudi
       updateError: null,
     },
   };
+}
+
+export interface OAuthSigningAuditResponse {
+  ok: boolean;
+  serverTime: number;
+  oauth: {
+    projectId: string;
+    authDomain: string;
+    firestoreDatabaseId: string;
+    webClientId: string;
+    webClientIdValid: boolean;
+    coopPolicy: string;
+    cspGoogleOAuthReady: boolean;
+    capacitorOAuthNavigationReady: boolean;
+    googleServicesPresent: boolean;
+    googleServicesProjectMatch: boolean;
+    googleServicesPackageMatch: boolean;
+    googleServicesWebClientMatches: boolean;
+    androidSha1OauthCount: number;
+    androidSha1Fingerprints: string[];
+  };
+  signing: {
+    packageName: string;
+    assetLinksPath: string;
+    assetLinksFingerprintsCount: number;
+    assetLinksSha256Fingerprints: string[];
+    authorFingerprintId: string;
+    authorDigestSha256: string;
+    activeVaultKid: string | null;
+    activeVaultAlgorithm: string;
+    activeVaultSha256Fingerprint: string;
+  };
+}
+
+export async function fetchOAuthSigningAudit(
+  externalServerUrl?: string,
+  externalServerId?: string
+): Promise<SafeJsonResult<OAuthSigningAuditResponse>> {
+  const url = buildApiUrl(getConfiguredApiRoutes().vaultOAuthSigningAudit, externalServerUrl);
+  if (!url) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: 'No backend API server URL configured.',
+      isEmpty: true,
+      isHtmlFallback: false,
+    };
+  }
+  try {
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'GET',
+        cache: 'no-store',
+        headers: getServerIdHeaders(externalServerId),
+      },
+      7000
+    );
+    return await safeParseJsonBody<OAuthSigningAuditResponse>(
+      res,
+      'Failed to load OAuth & signing audit'
+    );
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: err instanceof Error ? err.message : 'OAuth audit request failed.',
+      isEmpty: true,
+      isHtmlFallback: false,
+    };
+  }
 }
 
 

@@ -87,6 +87,7 @@ jobs:
       - name: Initialize Capacitor and add Android platform
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          ANDROID_SHA256_CERT_FINGERPRINTS: ${{ vars.ANDROID_SHA256_CERT_FINGERPRINTS }}
         run: |
           if [ ! -f capacitor.config.ts ] && [ ! -f capacitor.config.json ]; then
             ./node_modules/.bin/cap init "AI Chess" "com.hemza.aichess" --web-dir dist
@@ -104,11 +105,13 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SHA256_CERT_FINGERPRINTS: ${{ vars.ANDROID_SHA256_CERT_FINGERPRINTS }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             mkdir -p .signing
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > .signing/release.keystore
             ANDROID_KEYSTORE_PATH="$PWD/.signing/release.keystore" node scripts/configure-android.mjs
+            ANDROID_KEYSTORE_PATH="$PWD/.signing/release.keystore" node scripts/verify-mobile-signing.mjs
           else
             echo "ANDROID_KEYSTORE_BASE64 not set; building debug APK only."
           fi
@@ -133,6 +136,7 @@ jobs:
           unzip -l "$APK_PATH" | grep -q "AndroidManifest.xml"
           unzip -l "$APK_PATH" | grep -q "classes.dex"
           unzip -l "$APK_PATH" | grep -q "resources.arsc"
+          keytool -printcert -jarfile "$APK_PATH" | grep -E "SHA1:|SHA256:|Owner:" || true
           BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           if [ -n "$BUILD_TOOLS_DIR" ]; then
             "$BUILD_TOOLS_DIR/zipalign" -c -v 4 "$APK_PATH" >/dev/null

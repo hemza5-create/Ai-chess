@@ -109,6 +109,7 @@ import {
   findBestCloudQueueCandidate,
   findBestWaitingCloudRoom,
   getSynchronizedServerNowMs,
+  isCloudMatchSnapshotNewerOrEqual,
   joinCloudRoomByIdOrCode,
   mapMatchDocToRoomState,
   offerOrRespondCloudDraw,
@@ -1640,6 +1641,16 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           setWsSelfProfile(profile);
         },
         onRoomState: (room: OnlineRoomState) => {
+          const prevRoom = wsActiveRoomRef.current;
+          if (
+            prevRoom &&
+            prevRoom.roomId === room.roomId &&
+            prevRoom.status === 'playing' &&
+            room.status === 'playing' &&
+            room.moves.length < prevRoom.moves.length
+          ) {
+            return;
+          }
           setWsActiveRoom(room);
           setWsOptimisticPatch((prev) =>
             prev && prev.roomId === room.roomId && room.moves.length <= prev.baseMovesLen
@@ -2050,6 +2061,37 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     // Pre-warm Firebase ID token, server Ed25519 bearer token, and server clock skew before first move
     void prewarmMatchConnection(externalServerUrl, externalServerId);
 
+    const applyCloudMatchDoc = (matchDoc: FirestoreMatchDoc, isRealtimeSnapshot: boolean) => {
+      if (
+        !isRealtimeSnapshot &&
+        !isCloudMatchSnapshotNewerOrEqual(lastObservedMatchRef.current, matchDoc)
+      ) {
+        return;
+      }
+      if (
+        isRealtimeSnapshot &&
+        lastObservedMatchRef.current &&
+        !isCloudMatchSnapshotNewerOrEqual(lastObservedMatchRef.current, matchDoc)
+      ) {
+        return;
+      }
+      lastObservedMatchRef.current = matchDoc;
+      setActiveCloudMatchDoc(matchDoc);
+      setFinishedRoomSummary(null);
+      setOptimisticMatchPatch((prev) =>
+        prev && prev.matchId === matchDoc.matchId && matchDoc.moveCount <= prev.baseMoveCount
+          ? prev
+          : null
+      );
+      setConnStatus('connected');
+      setErrorBanner((prev) =>
+        prev && prev.startsWith(offlineNoticeRef.current) ? null : prev
+      );
+      if (isRealtimeSnapshot) {
+        setConfirmingResign(false);
+      }
+    };
+
     const reconcileFromServer = async () => {
       if (cancelled) return;
       try {
@@ -2074,12 +2116,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           setCloudChat([]);
           return;
         }
-        lastObservedMatchRef.current = latest;
-        setActiveCloudMatchDoc(latest);
-        setConnStatus('connected');
-        setErrorBanner((prev) =>
-          prev && prev.startsWith(offlineNoticeRef.current) ? null : prev
-        );
+        applyCloudMatchDoc(latest, false);
       } catch (err) {
         const details = extractCloudErrorDetails(err);
         if (details.code === 'permission-denied') {
@@ -2130,19 +2167,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           setCloudChat([]);
           return;
         }
-        lastObservedMatchRef.current = matchDoc;
-        setActiveCloudMatchDoc(matchDoc);
-        setFinishedRoomSummary(null);
-        setOptimisticMatchPatch((prev) =>
-          prev && prev.matchId === matchDoc.matchId && matchDoc.moveCount <= prev.baseMoveCount
-            ? prev
-            : null
-        );
-        setConnStatus('connected');
-        setErrorBanner((prev) =>
-          prev && prev.startsWith(offlineNoticeRef.current) ? null : prev
-        );
-        setConfirmingResign(false);
+        applyCloudMatchDoc(matchDoc, true);
       },
       (err) => {
         if (cancelled) return;
@@ -3514,9 +3539,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         return false;
       }
 
-      if (useWsTransport && wsActiveRoom && wsClientRef.current?.isConnected()) {
+      if (useWsTransport && wsActiveRoom && wsClientRef.current) {
         try {
-          const probe = new Chess(wsActiveRoom.fen);
+          const probe = new Chess(effectiveActiveRoom.fen);
           const result = probe.move({
             from,
             to,
@@ -3525,10 +3550,20 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           if (!result) return false;
           const uci = `${result.from}${result.to}${result.promotion ?? ''}`;
           const clientMoveId = `mv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          const sentOrQueued = wsClientRef.current.makeMove(
+            wsActiveRoom.roomId,
+            from,
+            to,
+            promotion || result.promotion,
+            clientMoveId
+          );
+          if (!sentOrQueued) {
+            return false;
+          }
           setErrorBanner(null);
           setWsOptimisticPatch({
             roomId: wsActiveRoom.roomId,
-            baseMovesLen: wsActiveRoom.moves.length,
+            baseMovesLen: effectiveActiveRoom.moves.length,
             fen: probe.fen(),
             turn: probe.turn(),
             lastMove: {
@@ -3538,24 +3573,18 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
               uci,
             },
             moves: [
-              ...wsActiveRoom.moves,
+              ...effectiveActiveRoom.moves,
               {
-                ply: wsActiveRoom.moves.length + 1,
+                ply: effectiveActiveRoom.moves.length + 1,
                 san: result.san,
                 uci,
                 fen: probe.fen(),
-                by: wsActiveRoom.turn,
+                by: effectiveActiveRoom.turn,
                 timestamp: Date.now(),
               },
             ],
           });
-          return wsClientRef.current.makeMove(
-            wsActiveRoom.roomId,
-            from,
-            to,
-            promotion || result.promotion,
-            clientMoveId
-          );
+          return true;
         } catch {
           return false;
         }
@@ -3662,7 +3691,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     const text = rawText.trim();
     if (!text) return false;
 
-    if (useWsTransport && wsActiveRoom && wsClientRef.current?.isConnected()) {
+    if (useWsTransport && wsActiveRoom && wsClientRef.current) {
       return wsClientRef.current.sendChat(wsActiveRoom.roomId, text);
     }
 
@@ -3679,7 +3708,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
   const handleOfferDraw = async () => {
     if (!effectiveActiveRoom || (playerSide !== 'w' && playerSide !== 'b')) return;
-    if (useWsTransport && wsActiveRoom && wsClientRef.current?.isConnected()) {
+    if (useWsTransport && wsActiveRoom && wsClientRef.current) {
       wsClientRef.current.offerDraw(wsActiveRoom.roomId);
       return;
     }
@@ -3693,7 +3722,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
   const handleRespondDraw = async (accept: boolean) => {
     if (!effectiveActiveRoom) return;
-    if (useWsTransport && wsActiveRoom && wsClientRef.current?.isConnected()) {
+    if (useWsTransport && wsActiveRoom && wsClientRef.current) {
       wsClientRef.current.respondDraw(wsActiveRoom.roomId, accept);
       return;
     }
@@ -3707,7 +3736,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
   const handleResign = async () => {
     if (!effectiveActiveRoom || (playerSide !== 'w' && playerSide !== 'b')) return;
-    if (useWsTransport && wsActiveRoom && wsClientRef.current?.isConnected()) {
+    if (useWsTransport && wsActiveRoom && wsClientRef.current) {
       wsClientRef.current.resign(wsActiveRoom.roomId);
       setConfirmingResign(false);
       return;

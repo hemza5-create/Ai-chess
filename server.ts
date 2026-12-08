@@ -77,6 +77,7 @@ const RESERVED_FIXED_SERVER_ROUTES = {
   vaultVerify: '/api/v2/vault/verify',
   vaultRotate: '/api/v2/vault/rotate',
   vaultPolicy: '/api/v2/vault/policy',
+  vaultOAuthSigningAudit: '/api/v2/vault/oauth-signing-audit',
   onlineBootstrap: '/api/v2/online/bootstrap',
   onlineProfile: '/api/v2/online/profile',
   onlineLeave: '/api/v2/online/leave',
@@ -477,11 +478,18 @@ async function startServer() {
           'connect-src': ["'self'", 'https:', 'wss:', 'ws:'],
           'frame-src': [
             "'self'",
+            'https://accounts.google.com',
             `https://${FIREBASE_PROJECT_ID}.firebaseapp.com`,
             `https://${FIREBASE_PROJECT_ID}.web.app`,
             'https://challenges.cloudflare.com',
             'https://www.google.com',
             'https://www.recaptcha.net',
+          ],
+          'form-action': [
+            "'self'",
+            'https://accounts.google.com',
+            `https://${FIREBASE_PROJECT_ID}.firebaseapp.com`,
+            `https://${FIREBASE_PROJECT_ID}.web.app`,
           ],
           'worker-src': ["'self'", 'blob:'],
           'media-src': ["'self'", 'blob:'],
@@ -585,11 +593,50 @@ async function startServer() {
     }
   })();
 
+  const normalizeSha256Fingerprint = (raw: unknown): string | null => {
+    if (typeof raw !== 'string') return null;
+    const hexOnly = raw.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+    if (hexOnly.length !== 64) return null;
+    return hexOnly.match(/.{2}/g)?.join(':') ?? null;
+  };
+
+  const collectConfiguredAndroidSha256Fingerprints = (): string[] => {
+    const out = new Set<string>();
+    const rawInputs = [
+      process.env.ANDROID_SHA256_CERT_FINGERPRINTS ?? '',
+      process.env.ANDROID_RELEASE_SHA256_FINGERPRINT ?? '',
+      process.env.ANDROID_DEBUG_SHA256_FINGERPRINT ?? '',
+    ];
+    for (const chunk of rawInputs) {
+      for (const token of chunk.split(/[\s,;]+/)) {
+        const normalized = normalizeSha256Fingerprint(token);
+        if (normalized) out.add(normalized);
+      }
+    }
+    try {
+      const fpFile = path.resolve(process.cwd(), 'android', 'signing-fingerprints.json');
+      if (fs.existsSync(fpFile)) {
+        const parsed = JSON.parse(fs.readFileSync(fpFile, 'utf8')) as {
+          sha256?: unknown;
+          fingerprints?: unknown;
+        };
+        const candidates = [
+          parsed.sha256,
+          ...(Array.isArray(parsed.fingerprints) ? parsed.fingerprints : []),
+        ];
+        for (const item of candidates) {
+          const normalized = normalizeSha256Fingerprint(item);
+          if (normalized) out.add(normalized);
+        }
+      }
+    } catch {
+      // Ignore unreadable optional build-time fingerprint file
+    }
+    return Array.from(out);
+  };
+
   app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
-    const fingerprints = (process.env.ANDROID_SHA256_CERT_FINGERPRINTS ?? '')
-      .split(',')
-      .map((s) => s.trim().toUpperCase())
-      .filter((s) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(s));
+    const fingerprints = collectConfiguredAndroidSha256Fingerprints();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.json([
@@ -1364,6 +1411,128 @@ async function startServer() {
       bundle: cryptoKeyVault.getPublicKeyBundle(),
     });
   });
+
+  app.get(
+    SERVER_ROUTES.vaultOAuthSigningAudit,
+    requireTrustedServerChannel,
+    (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      let webCfg: {
+        projectId?: string;
+        authDomain?: string;
+        appId?: string;
+        oAuthClientId?: string;
+        firestoreDatabaseId?: string;
+      } = {};
+      let capCfg: {
+        appId?: string;
+        server?: { androidScheme?: string; allowNavigation?: string[] };
+      } = {};
+      let gsCfg: {
+        project_info?: { project_id?: string; project_number?: string };
+        client?: Array<{
+          client_info?: {
+            mobilesdk_app_id?: string;
+            android_client_info?: { package_name?: string };
+          };
+          oauth_client?: Array<{
+            client_id?: string;
+            client_type?: number;
+            android_info?: { package_name?: string; certificate_hash?: string };
+          }>;
+        }>;
+      } | null = null;
+
+      try {
+        webCfg = JSON.parse(
+          fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8')
+        );
+      } catch {
+        webCfg = {};
+      }
+      try {
+        capCfg = JSON.parse(
+          fs.readFileSync(path.resolve(process.cwd(), 'capacitor.config.json'), 'utf8')
+        );
+      } catch {
+        capCfg = {};
+      }
+      try {
+        const gsPath = path.resolve(process.cwd(), 'google-services.json');
+        if (fs.existsSync(gsPath)) {
+          gsCfg = JSON.parse(fs.readFileSync(gsPath, 'utf8'));
+        }
+      } catch {
+        gsCfg = null;
+      }
+
+      const webClientId = typeof webCfg.oAuthClientId === 'string' ? webCfg.oAuthClientId.trim() : '';
+      const webClientIdValid = /^\d+-[a-z0-9_.-]+\.apps\.googleusercontent\.com$/i.test(webClientId);
+      const authDomain =
+        typeof webCfg.authDomain === 'string' && webCfg.authDomain.trim()
+          ? webCfg.authDomain.trim()
+          : `${FIREBASE_PROJECT_ID}.firebaseapp.com`;
+
+      const matchingGsClient =
+        gsCfg?.client?.find(
+          (c) => c.client_info?.android_client_info?.package_name === mobileAppBundleId
+        ) ?? gsCfg?.client?.[0];
+
+      const gsWebClients = (matchingGsClient?.oauth_client ?? []).filter((o) => o.client_type === 3);
+      const gsAndroidClients = (matchingGsClient?.oauth_client ?? []).filter(
+        (o) => o.client_type === 1
+      );
+      const gsWebClientMatches = gsWebClients.some((o) => (o.client_id ?? '').trim() === webClientId);
+      const androidSha1Fingerprints = gsAndroidClients
+        .map((o) => (o.android_info?.certificate_hash ?? '').trim().toUpperCase())
+        .filter((h) => /^[0-9A-F]{40}$/.test(h));
+
+      const sha256Fingerprints = collectConfiguredAndroidSha256Fingerprints();
+      const ownershipAttestation = cryptoKeyVault.getSignedOwnershipAttestation();
+      const publicBundle = cryptoKeyVault.getPublicKeyBundle();
+
+      const allowNav = Array.isArray(capCfg.server?.allowNavigation)
+        ? capCfg.server.allowNavigation
+        : [];
+      const capacitorOAuthNavigationReady =
+        allowNav.includes(authDomain) && allowNav.includes('accounts.google.com');
+
+      res.json({
+        ok: true,
+        serverTime: Date.now(),
+        oauth: {
+          projectId: webCfg.projectId || FIREBASE_PROJECT_ID,
+          authDomain,
+          firestoreDatabaseId: webCfg.firestoreDatabaseId || '',
+          webClientId,
+          webClientIdValid,
+          coopPolicy: 'same-origin-allow-popups',
+          cspGoogleOAuthReady: true,
+          capacitorOAuthNavigationReady,
+          googleServicesPresent: Boolean(gsCfg),
+          googleServicesProjectMatch:
+            Boolean(gsCfg?.project_info?.project_id) &&
+            gsCfg?.project_info?.project_id === (webCfg.projectId || FIREBASE_PROJECT_ID),
+          googleServicesPackageMatch:
+            matchingGsClient?.client_info?.android_client_info?.package_name === mobileAppBundleId,
+          googleServicesWebClientMatches: gsWebClientMatches,
+          androidSha1OauthCount: androidSha1Fingerprints.length,
+          androidSha1Fingerprints,
+        },
+        signing: {
+          packageName: mobileAppBundleId,
+          assetLinksPath: '/.well-known/assetlinks.json',
+          assetLinksFingerprintsCount: sha256Fingerprints.length,
+          assetLinksSha256Fingerprints: sha256Fingerprints,
+          authorFingerprintId: ownershipAttestation.fingerprint.fingerprintId,
+          authorDigestSha256: ownershipAttestation.digestSha256,
+          activeVaultKid: publicBundle.activeKid,
+          activeVaultAlgorithm: publicBundle.activeKey?.algorithm ?? 'Ed25519',
+          activeVaultSha256Fingerprint: publicBundle.activeKey?.fingerprintSha256 ?? '',
+        },
+      });
+    }
+  );
 
   app.get(SERVER_ROUTES.onlineBootstrap, requireVerifiedCaller, (_req: Request, res: Response) => {
     res.json({

@@ -65,15 +65,9 @@ import {
   testFirestoreConnection,
 } from './firebaseApp.ts';
 import {
-  API_ROUTES,
-  buildApiUrl,
   delayMs,
-  fetchWithTimeout,
-  getAuthorizedClientHeaders,
   getEstimatedServerTimestampMs,
-  invalidateClientTokenCache,
   prewarmAuthorizedBackendSession,
-  safeParseJsonBody,
 } from '../utils/networkAndServer.ts';
 
 const VALID_PLATFORMS = new Set<ClientPlatform>(['web', 'android']);
@@ -656,7 +650,7 @@ function enrichErrorWithCode(error: unknown): unknown {
   return error;
 }
 
-const FIRESTORE_RETRY_BACKOFF_MS = [350, 900, 1800] as const;
+const FIRESTORE_RETRY_BACKOFF_MS = [180, 450, 950] as const;
 
 async function withFirestoreRetry<T>(
   operationType: OperationType,
@@ -742,7 +736,7 @@ export interface SnapshotSyncCallbacks {
   onRecovered?: () => void;
 }
 
-const SNAPSHOT_RETRY_BACKOFF_MS = [650, 1400, 2800, 4800] as const;
+const SNAPSHOT_RETRY_BACKOFF_MS = [200, 600, 1400, 2600, 4200] as const;
 
 function subscribeResilientSnapshot(
   operationType: OperationType,
@@ -1121,6 +1115,18 @@ export async function fetchCloudMatchSnapshot(matchId: string): Promise<Firestor
   });
 }
 
+export function isCloudMatchSnapshotNewerOrEqual(
+  prev: FirestoreMatchDoc | null,
+  next: FirestoreMatchDoc
+): boolean {
+  if (!prev || prev.matchId !== next.matchId) return true;
+  if (next.moveCount > prev.moveCount) return true;
+  if (next.moveCount < prev.moveCount) return false;
+  if (prev.status === 'finished' && next.status !== 'finished') return false;
+  if (prev.status === 'playing' && next.status === 'waiting') return false;
+  return true;
+}
+
 export function subscribeCloudMatch(
   matchId: string,
   onData: (match: FirestoreMatchDoc | null) => void,
@@ -1154,7 +1160,7 @@ export function subscribeCloudMatch(
       ),
     onError,
     syncCallbacks,
-    5
+    6
   );
 }
 
@@ -1981,185 +1987,10 @@ export async function submitCloudMove(
 
   const tc = ONLINE_TIME_CONTROLS[match.timeControlId] ?? ONLINE_TIME_CONTROLS['5+0'];
   const normalizedElapsedMs = Math.max(0, Math.round(elapsedMs));
-  let serverValidated: {
-    fen: string;
-    turn: 'w' | 'b';
-    from: Square;
-    to: Square;
-    san: string;
-    whiteTimeMs?: number;
-    blackTimeMs?: number;
-    status?: 'playing' | 'finished';
-    winner?: '' | 'w' | 'b' | 'draw';
-    endReason?: string;
-  } | null = null;
-
-  // Server-authoritative chess legality, turn-ownership, and clock verification (fast failover to atomic Firestore tx)
-  const validateUrl = buildApiUrl(API_ROUTES.chessValidateMove);
-  if (validateUrl) {
-    const maxAttempts = 2;
-    let forceRefreshFbToken = false;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        const fbToken = await getFirebaseIdToken(forceRefreshFbToken);
-        if (!fbToken) {
-          if (attempt < maxAttempts) {
-            forceRefreshFbToken = true;
-            await delayMs(200 * attempt);
-            continue;
-          }
-          throw createCodedCloudError(
-            'FIREBASE_TOKEN_MISSING',
-            'تعذر الحصول على رمز جلسة Firebase لإرسال النقلة.',
-            401
-          );
-        }
-
-        const headers = await getAuthorizedClientHeaders();
-        headers['X-Firebase-Id-Token'] = fbToken;
-
-        const valRes = await fetchWithTimeout(
-          validateUrl,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...headers,
-            },
-            body: JSON.stringify({
-              fen: match.fen,
-              from,
-              to,
-              promotion: promotion || 'q',
-              timeControlId: match.timeControlId,
-              elapsedMs: normalizedElapsedMs,
-              whiteTimeMs: match.whiteTimeMs,
-              blackTimeMs: match.blackTimeMs,
-              whiteUid: match.whiteUid,
-              blackUid: match.blackUid,
-            }),
-          },
-          3500
-        );
-
-        const parsed = await safeParseJsonBody<{
-          valid?: boolean;
-          fen?: string;
-          turn?: 'w' | 'b';
-          from?: string;
-          to?: string;
-          san?: string;
-          whiteTimeMs?: number;
-          blackTimeMs?: number;
-          status?: 'playing' | 'finished';
-          winner?: '' | 'w' | 'b' | 'draw';
-          endReason?: string;
-          error?: string;
-          code?: string;
-          retryable?: boolean;
-        }>(valRes);
-
-        if (valRes.ok && parsed.ok && parsed.data?.valid && parsed.data.fen && parsed.data.san) {
-          serverValidated = {
-            fen: parsed.data.fen,
-            turn: parsed.data.turn ?? chess.turn(),
-            from:
-              parsed.data.from && /^[a-h][1-8]$/.test(parsed.data.from)
-                ? (parsed.data.from as Square)
-                : moveResult.from,
-            to:
-              parsed.data.to && /^[a-h][1-8]$/.test(parsed.data.to)
-                ? (parsed.data.to as Square)
-                : moveResult.to,
-            san: parsed.data.san,
-            whiteTimeMs: parsed.data.whiteTimeMs,
-            blackTimeMs: parsed.data.blackTimeMs,
-            status: parsed.data.status,
-            winner: parsed.data.winner,
-            endReason: parsed.data.endReason,
-          };
-          break;
-        }
-
-        // Handle HTML proxy fallback / 404 (static/serverless hosting) -> proceed directly to atomic Firestore transaction
-        if (parsed.isHtmlFallback || valRes.status === 404) {
-          console.warn('[SubmitMove] Express validation route returned static/fallback response; continuing via Firestore transaction.', {
-            status: valRes.status,
-            validateUrl,
-          });
-          break;
-        }
-
-        // Recover automatically from expired/rotated Bearer or Firebase ID tokens
-        if (valRes.status === 401 && attempt < maxAttempts) {
-          console.warn('[SubmitMove] Auth token rejected (HTTP 401), refreshing tokens before retry.', {
-            attempt,
-            code: parsed.data?.code,
-            error: parsed.error,
-          });
-          invalidateClientTokenCache();
-          forceRefreshFbToken = true;
-          await delayMs(250 * attempt);
-          continue;
-        }
-
-        // Retry on transient server/rate-limit errors
-        if ((valRes.status === 408 || valRes.status === 429 || valRes.status >= 500 || parsed.data?.retryable) && attempt < maxAttempts) {
-          console.warn('[SubmitMove] Transient server error during move validation, retrying:', {
-            attempt,
-            status: valRes.status,
-            code: parsed.data?.code,
-            error: parsed.error,
-          });
-          await delayMs(400 * attempt);
-          continue;
-        }
-
-        // Non-retryable authoritative rejection from Express backend (e.g. NOT_YOUR_TURN / ILLEGAL_MOVE)
-        if (valRes.status === 400 || valRes.status === 401 || valRes.status === 403 || valRes.status === 422) {
-          const rejectCode = parsed.data?.code || `HTTP_${valRes.status}`;
-          console.error('[SubmitMove] Authoritative server rejected move:', {
-            status: valRes.status,
-            code: rejectCode,
-            error: parsed.error,
-          });
-          throw createCodedCloudError(
-            rejectCode,
-            parsed.error || `Server rejected move (HTTP ${valRes.status})`,
-            valRes.status
-          );
-        }
-
-        // Exhausted retries on 5xx -> fall back cleanly to Firestore atomic transaction (rules still enforce validity)
-        console.warn('[SubmitMove] Express move validation unavailable after retries, continuing via Firestore transaction:', {
-          status: valRes.status,
-          error: parsed.error,
-        });
-        break;
-      } catch (err) {
-        const details = extractCloudErrorDetails(err);
-        if (!details.isRetryable && details.code) {
-          throw err;
-        }
-        console.warn('[SubmitMove] Network/timeout during move validation:', {
-          attempt,
-          validateUrl,
-          code: details.code || 'network',
-          message: details.message,
-        });
-        if (attempt < maxAttempts) {
-          await delayMs(350 * attempt);
-          continue;
-        }
-        // After bounded retries, allow atomic Firestore transaction so direct Firebase HTTPS works even if Express is asleep
-        break;
-      }
-    }
-  }
-
   const path = `matches/${match.matchId}`;
 
+  // Direct atomic Firestore transaction over active stream (zero pre-commit HTTP round-trip delay;
+  // server-side firestore.rules strictly enforce turn ownership, FEN integrity, moveCount+1, and clocks).
   return withFirestoreRetry(OperationType.UPDATE, path, async () => {
     const currentDb = getDb();
     const matchRef = doc(currentDb, 'matches', match.matchId);
@@ -2189,64 +2020,46 @@ export async function submitCloudMove(
         throw createCodedCloudError('CHESS_NOT_YOUR_TURN', 'Not your turn to move.');
       }
 
-      // Compute authoritative move transition on freshest transaction FEN
-      const canUseServerValidated = serverValidated && current.fen === match.fen;
-      let nextFen: string;
-      let nextTurn: 'w' | 'b';
-      let nextFrom: Square;
-      let nextTo: Square;
-      let nextSan: string;
+      // Compute authoritative move transition directly against freshest transaction FEN
+      const txChess = new Chess(current.fen);
+      let txMove;
+      try {
+        txMove = txChess.move({ from, to, promotion: promotion || 'q' });
+      } catch {
+        txMove = null;
+      }
+      if (!txMove) {
+        throw createCodedCloudError('ILLEGAL_MOVE', 'Illegal move against latest board state.');
+      }
+      const nextFen = txChess.fen();
+      const nextTurn = txChess.turn();
+      const nextFrom: Square = txMove.from;
+      const nextTo: Square = txMove.to;
+      const nextSan = txMove.san;
       let nextStatus: 'playing' | 'finished' = 'playing';
       let nextWinner: '' | 'w' | 'b' | 'draw' = '';
       let nextReason = '';
 
-      if (canUseServerValidated && serverValidated) {
-        nextFen = serverValidated.fen;
-        nextTurn = serverValidated.turn;
-        nextFrom = serverValidated.from;
-        nextTo = serverValidated.to;
-        nextSan = serverValidated.san;
-        if (serverValidated.status) nextStatus = serverValidated.status;
-        if (serverValidated.winner !== undefined) nextWinner = serverValidated.winner;
-        if (serverValidated.endReason !== undefined) nextReason = serverValidated.endReason;
-      } else {
-        const txChess = new Chess(current.fen);
-        let txMove;
-        try {
-          txMove = txChess.move({ from, to, promotion: promotion || 'q' });
-        } catch {
-          txMove = null;
-        }
-        if (!txMove) {
-          throw createCodedCloudError('ILLEGAL_MOVE', 'Illegal move against latest board state.');
-        }
-        nextFen = txChess.fen();
-        nextTurn = txChess.turn();
-        nextFrom = txMove.from;
-        nextTo = txMove.to;
-        nextSan = txMove.san;
-
-        if (txChess.isCheckmate()) {
-          nextStatus = 'finished';
-          nextWinner = current.turn;
-          nextReason = 'checkmate';
-        } else if (txChess.isStalemate()) {
-          nextStatus = 'finished';
-          nextWinner = 'draw';
-          nextReason = 'stalemate';
-        } else if (txChess.isThreefoldRepetition()) {
-          nextStatus = 'finished';
-          nextWinner = 'draw';
-          nextReason = 'threefold';
-        } else if (txChess.isInsufficientMaterial()) {
-          nextStatus = 'finished';
-          nextWinner = 'draw';
-          nextReason = 'insufficient';
-        } else if (txChess.isDraw()) {
-          nextStatus = 'finished';
-          nextWinner = 'draw';
-          nextReason = 'fivefold_or_fifty';
-        }
+      if (txChess.isCheckmate()) {
+        nextStatus = 'finished';
+        nextWinner = current.turn;
+        nextReason = 'checkmate';
+      } else if (txChess.isStalemate()) {
+        nextStatus = 'finished';
+        nextWinner = 'draw';
+        nextReason = 'stalemate';
+      } else if (txChess.isThreefoldRepetition()) {
+        nextStatus = 'finished';
+        nextWinner = 'draw';
+        nextReason = 'threefold';
+      } else if (txChess.isInsufficientMaterial()) {
+        nextStatus = 'finished';
+        nextWinner = 'draw';
+        nextReason = 'insufficient';
+      } else if (txChess.isDraw()) {
+        nextStatus = 'finished';
+        nextWinner = 'draw';
+        nextReason = 'fivefold_or_fifty';
       }
 
       const activeTurnPrevMs = current.turn === 'w' ? current.whiteTimeMs : current.blackTimeMs;

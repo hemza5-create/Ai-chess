@@ -9,6 +9,7 @@ import {
 import {
   auth,
   FIREBASE_PROJECT_ID,
+  consumeGoogleRedirectResult,
   extractMultiFactorResolver,
   getDb,
   getEnrolledMfaFactors,
@@ -26,7 +27,7 @@ import {
   sendPasswordReset as sendPasswordResetRaw,
   signInAsGuestAnonymously,
   signInWithEmail as signInWithEmailRaw,
-  signInWithGooglePopup,
+  signInWithGoogleAdaptive,
   signOutFirebase,
   subscribeFirestoreActivity,
   updateFirebaseDisplayName,
@@ -490,6 +491,30 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       document.addEventListener('visibilitychange', handleVisible);
     }
 
+    // Capture any pending OAuth redirect sign-in (mobile/PWA fallback when popups are blocked)
+    void consumeGoogleRedirectResult()
+      .then((redirectUser) => {
+        if (redirectUser && !redirectUser.isAnonymous) {
+          explicitAuthInProgressRef.current = true;
+          void verifyAndActivateSession(redirectUser, true).finally(() => {
+            explicitAuthInProgressRef.current = false;
+            setAuthReady(true);
+          });
+        }
+      })
+      .catch((err) => {
+        const resolver = extractMultiFactorResolver(err);
+        if (resolver) {
+          setPendingMfaResolver(resolver);
+          return;
+        }
+        const parsed = parseFirebaseAuthError(err);
+        if (parsed.code !== 'auth/no-current-user' && parsed.code !== 'auth/null-user') {
+          setAuthError(parsed.message);
+          setAuthErrorInfo(parsed);
+        }
+      });
+
     const unsub = onAuthStateChanged(
       auth,
       (nextUser) => {
@@ -678,10 +703,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setPendingMfaResolver(null);
     explicitAuthInProgressRef.current = true;
     try {
-      const signedUser = await signInWithGooglePopup();
-      const claimed = await verifyAndActivateSession(signedUser, true);
+      const outcome = await signInWithGoogleAdaptive();
+      if (outcome.redirected || !outcome.user) {
+        return null;
+      }
+      const claimed = await verifyAndActivateSession(outcome.user, true);
       setAuthReady(true);
-      return claimed ? signedUser : null;
+      return claimed ? outcome.user : null;
     } catch (err) {
       const resolver = extractMultiFactorResolver(err);
       if (resolver) {

@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 
 const rootDir = process.cwd();
 const androidMainDir = path.join(rootDir, 'android', 'app', 'src', 'main');
@@ -281,6 +283,12 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+    }
+
+    @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
@@ -409,6 +417,11 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
             }
         }
         return false
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -938,4 +951,122 @@ if (resolvedSenderId) {
 manifest = upsertManifestMetaData(manifest, 'firebase_analytics_collection_deactivated', 'true');
 fs.writeFileSync(manifestPath, manifest, 'utf8');
 console.log('[configure-android] Synced Firebase <meta-data> tags in AndroidManifest.xml');
+
+// 6. Verify OAuth client alignment & extract keystore SHA-1 / SHA-256 signing fingerprints (without storing secrets)
+const normalizeHexColon = (raw, expectedBytes) => {
+  const clean = String(raw || '').replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+  if (clean.length !== expectedBytes * 2) return null;
+  return clean.match(/.{2}/g)?.join(':') ?? null;
+};
+
+const inspectKeystoreFingerprints = () => {
+  const candidates = [];
+  const envKsPath = (process.env.ANDROID_KEYSTORE_PATH || '').trim();
+  const envKsPass = (process.env.ANDROID_KEYSTORE_PASSWORD || '').trim();
+  const envAlias = (process.env.ANDROID_KEY_ALIAS || '').trim();
+  if (envKsPath) {
+    const resolved = path.isAbsolute(envKsPath) ? envKsPath : path.resolve(rootDir, envKsPath);
+    if (fs.existsSync(resolved)) {
+      candidates.push({
+        source: 'release-env',
+        path: resolved,
+        storepass: envKsPass,
+        alias: envAlias,
+      });
+    }
+  }
+  const defaultDebugKs = path.join(os.homedir(), '.android', 'debug.keystore');
+  if (fs.existsSync(defaultDebugKs)) {
+    candidates.push({
+      source: 'debug-default',
+      path: defaultDebugKs,
+      storepass: 'android',
+      alias: 'androiddebugkey',
+    });
+  }
+
+  for (const ks of candidates) {
+    if (!ks.storepass) continue;
+    try {
+      const args = ['-list', '-v', '-keystore', ks.path, '-storepass', ks.storepass];
+      if (ks.alias) args.push('-alias', ks.alias);
+      const output = execFileSync('keytool', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      const sha1Match = /\bSHA1:\s*([0-9A-Fa-f:]{59})/.exec(output);
+      const sha256Match = /\bSHA256:\s*([0-9A-Fa-f:]{95})/.exec(output);
+      const sha1 = sha1Match ? normalizeHexColon(sha1Match[1], 20) : null;
+      const sha256 = sha256Match ? normalizeHexColon(sha256Match[1], 32) : null;
+      if (sha1 || sha256) {
+        return { source: ks.source, sha1, sha256 };
+      }
+    } catch {
+      // keytool unavailable or keystore unreadable
+    }
+  }
+  return null;
+};
+
+const detectedCert = inspectKeystoreFingerprints();
+const envSha256List = (process.env.ANDROID_SHA256_CERT_FINGERPRINTS || '')
+  .split(/[\s,;]+/)
+  .map((item) => normalizeHexColon(item, 32))
+  .filter(Boolean);
+
+const allSha256 = Array.from(
+  new Set([detectedCert?.sha256, ...envSha256List].filter(Boolean))
+);
+
+let gsAndroidSha1Hashes = [];
+if (fs.existsSync(targetGoogleServicesPath)) {
+  try {
+    const gs = JSON.parse(fs.readFileSync(targetGoogleServicesPath, 'utf8'));
+    const client =
+      gs?.client?.find((c) => c?.client_info?.android_client_info?.package_name === configuredPackageId) ??
+      gs?.client?.[0];
+    gsAndroidSha1Hashes = (client?.oauth_client ?? [])
+      .filter((o) => o?.client_type === 1 && typeof o?.android_info?.certificate_hash === 'string')
+      .map((o) => o.android_info.certificate_hash.trim().toUpperCase())
+      .filter((h) => /^[0-9A-F]{40}$/.test(h));
+  } catch {
+    // already logged above
+  }
+}
+
+const fpReport = {
+  packageName: configuredPackageId,
+  projectId: resolvedProjectId,
+  webOAuthClientId: resolvedWebClientId,
+  keystoreSource: detectedCert?.source ?? 'env-only',
+  sha1: detectedCert?.sha1 ?? null,
+  sha256: detectedCert?.sha256 ?? allSha256[0] ?? null,
+  fingerprints: allSha256,
+  googleServicesAndroidSha1Count: gsAndroidSha1Hashes.length,
+  generatedAt: new Date().toISOString(),
+};
+
+fs.writeFileSync(
+  path.join(rootDir, 'android', 'signing-fingerprints.json'),
+  JSON.stringify(fpReport, null, 2) + '\n',
+  'utf8'
+);
+
+console.log(
+  `[configure-android] OAuth Web Client ID: ${resolvedWebClientId || 'MISSING'} (default_web_client_id synced)`
+);
+if (detectedCert?.sha1) {
+  const bareSha1 = detectedCert.sha1.replace(/:/g, '');
+  const matchedInGs = gsAndroidSha1Hashes.includes(bareSha1);
+  console.log(
+    `[configure-android] Keystore (${detectedCert.source}) SHA-1=${detectedCert.sha1} · SHA-256=${detectedCert.sha256 || 'N/A'} · google-services Android OAuth match=${matchedInGs}`
+  );
+  if (!matchedInGs) {
+    console.warn(
+      `[configure-android] Notice: Register SHA-1 (${detectedCert.sha1}) & SHA-256 (${detectedCert.sha256 || 'N/A'}) in Firebase Project Settings -> Android app (${configuredPackageId}) and re-download google-services.json for native One-Tap/Credential Manager sign-in.`
+    );
+  }
+} else {
+  console.log(
+    `[configure-android] Signing report written to android/signing-fingerprints.json (env SHA-256 count=${allSha256.length}).`
+  );
+}
+
 
