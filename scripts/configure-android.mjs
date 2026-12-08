@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 const rootDir = process.cwd();
@@ -234,6 +235,15 @@ function findMainActivity(dir) {
 }
 
 const mainActivityPath = findMainActivity(javaBaseDir);
+const expectedMainActivityRelDir = path.join('java', ...configuredPackageId.split('.'));
+if (mainActivityPath) {
+  const mainActivityRel = path.relative(androidMainDir, mainActivityPath).replace(/\\/g, '/');
+  if (!mainActivityRel.startsWith(expectedMainActivityRelDir.replace(/\\/g, '/') + '/')) {
+    console.warn(
+      `[configure-android] Notice: MainActivity path (${mainActivityRel}) differs from expected package directory (${expectedMainActivityRelDir}).`
+    );
+  }
+}
 if (mainActivityPath && mainActivityPath.endsWith('.java')) {
   let javaSrc = fs.readFileSync(mainActivityPath, 'utf8');
   if (!javaSrc.includes('BridgeWebChromeClient')) {
@@ -599,26 +609,109 @@ if (fs.existsSync(pkgPath) && targetGradlePath) {
       gradleSrc = gradleSrc.replace(/android\s*\{/, noCompressBlock);
     }
 
-    // Inject universal v1/v2/v3/v4 APK & AAB digital signing configuration (reads keystore.properties or env vars)
+    // Helper to patch debug & release inside buildTypes { ... } safely regardless of declaration order
+    const findMatchingBrace = (src, openBraceIndex) => {
+      let depth = 0;
+      let inSingle = false;
+      let inDouble = false;
+      let inLineComment = false;
+      let inBlockComment = false;
+      for (let i = openBraceIndex; i < src.length; i++) {
+        const ch = src[i];
+        const next = src[i + 1] || '';
+        if (inLineComment) {
+          if (ch === '\n') inLineComment = false;
+          continue;
+        }
+        if (inBlockComment) {
+          if (ch === '*' && next === '/') {
+            inBlockComment = false;
+            i++;
+          }
+          continue;
+        }
+        if (inSingle) {
+          if (ch === '\\') { i++; continue; }
+          if (ch === "'") inSingle = false;
+          continue;
+        }
+        if (inDouble) {
+          if (ch === '\\') { i++; continue; }
+          if (ch === '"') inDouble = false;
+          continue;
+        }
+        if (ch === '/' && next === '/') { inLineComment = true; i++; continue; }
+        if (ch === '/' && next === '*') { inBlockComment = true; i++; continue; }
+        if (ch === "'") { inSingle = true; continue; }
+        if (ch === '"') { inDouble = true; continue; }
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+          depth--;
+          if (depth === 0) return i;
+        }
+      }
+      return -1;
+    };
+
+    const patchBuildTypesSigning = (src, isKts) => {
+      const btMatch = /\bbuildTypes\s*\{/.exec(src);
+      if (!btMatch) return src;
+      const openIdx = btMatch.index + btMatch[0].length - 1;
+      const closeIdx = findMatchingBrace(src, openIdx);
+      if (closeIdx === -1) return src;
+
+      let btBody = src.slice(openIdx + 1, closeIdx);
+      if (isKts) {
+        const ktsDebugAssign = `if (signingConfigs.findByName("debug")?.storeFile != null) { signingConfig = signingConfigs.getByName("debug") }`;
+        const ktsReleaseAssign = `val releaseCfg = signingConfigs.getByName("release")\n            if (releaseCfg.storeFile != null) { signingConfig = releaseCfg }`;
+        if (!btBody.includes('signingConfigs.getByName("debug")')) {
+          if (/(?:getByName\("debug"\)|named\("debug"\)|\bdebug)\s*\{/.test(btBody)) {
+            btBody = btBody.replace(
+              /((?:getByName\("debug"\)|named\("debug"\)|\bdebug)\s*\{)/,
+              `$1\n            ${ktsDebugAssign}`
+            );
+          } else {
+            btBody = `\n        getByName("debug") {\n            ${ktsDebugAssign}\n        }` + btBody;
+          }
+        }
+        if (!btBody.includes('signingConfigs.getByName("release")')) {
+          btBody = btBody.replace(
+            /((?:getByName\("release"\)|named\("release"\)|\brelease)\s*\{)/,
+            `$1\n            ${ktsReleaseAssign}`
+          );
+        }
+      } else {
+        const groovyDebugAssign = `if (signingConfigs.findByName('debug')?.storeFile != null) {\n                signingConfig signingConfigs.debug\n            }`;
+        const groovyReleaseAssign = `if (signingConfigs.release.storeFile != null) {\n                signingConfig signingConfigs.release\n            }`;
+        if (!btBody.includes('signingConfigs.debug')) {
+          if (/\bdebug\s*\{/.test(btBody)) {
+            btBody = btBody.replace(/(\bdebug\s*\{)/, `$1\n            ${groovyDebugAssign}`);
+          } else {
+            btBody = `\n        debug {\n            ${groovyDebugAssign}\n        }` + btBody;
+          }
+        }
+        if (!btBody.includes('signingConfigs.release')) {
+          btBody = btBody.replace(/(\brelease\s*\{)/, `$1\n            ${groovyReleaseAssign}`);
+        }
+      }
+
+      return src.slice(0, openIdx + 1) + btBody + src.slice(closeIdx);
+    };
+
+    // Inject universal v1/v2/v3/v4 APK & AAB digital signing configuration (debug.keystore + release keystore.properties/env)
     if (!gradleSrc.includes('CVSU_SIGNING_CONFIGURED')) {
       if (targetGradlePath.endsWith('.kts')) {
+        gradleSrc = patchBuildTypesSigning(gradleSrc, true);
         const ktsSigningHeader = `import java.util.Properties\nimport java.io.FileInputStream\n\n// CVSU_SIGNING_CONFIGURED\nval cvsuKeystoreProps = Properties()\nval cvsuKeystorePropsFile = rootProject.file("keystore.properties")\nif (cvsuKeystorePropsFile.exists()) {\n    cvsuKeystoreProps.load(FileInputStream(cvsuKeystorePropsFile))\n}\n`;
         gradleSrc = ktsSigningHeader + gradleSrc;
-        const ktsSigningBlock = `android {\n    signingConfigs {\n        create("release") {\n            val ksPath = cvsuKeystoreProps.getProperty("storeFile") ?: System.getenv("ANDROID_KEYSTORE_PATH")\n            if (!ksPath.isNullOrBlank()) {\n                storeFile = file(ksPath)\n                storePassword = cvsuKeystoreProps.getProperty("storePassword") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""\n                keyAlias = cvsuKeystoreProps.getProperty("keyAlias") ?: System.getenv("ANDROID_KEY_ALIAS") ?: ""\n                keyPassword = cvsuKeystoreProps.getProperty("keyPassword") ?: System.getenv("ANDROID_KEY_PASSWORD") ?: ""\n            }\n            enableV1Signing = true\n            enableV2Signing = true\n            enableV3Signing = true\n            enableV4Signing = true\n        }\n    }`;
+        const ktsSigningBlock = `android {\n    signingConfigs {\n        getByName("debug") {\n            val projectDebugKs = rootProject.file("../debug.keystore")\n            if (projectDebugKs.exists()) {\n                storeFile = projectDebugKs\n                storePassword = "android"\n                keyAlias = "androiddebugkey"\n                keyPassword = "android"\n            }\n            enableV1Signing = true\n            enableV2Signing = true\n            enableV3Signing = true\n            enableV4Signing = true\n        }\n        create("release") {\n            val ksPath = cvsuKeystoreProps.getProperty("storeFile") ?: System.getenv("ANDROID_KEYSTORE_PATH")\n            if (!ksPath.isNullOrBlank()) {\n                storeFile = file(ksPath)\n                storePassword = cvsuKeystoreProps.getProperty("storePassword") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""\n                keyAlias = cvsuKeystoreProps.getProperty("keyAlias") ?: System.getenv("ANDROID_KEY_ALIAS") ?: ""\n                keyPassword = cvsuKeystoreProps.getProperty("keyPassword") ?: System.getenv("ANDROID_KEY_PASSWORD") ?: ""\n            }\n            enableV1Signing = true\n            enableV2Signing = true\n            enableV3Signing = true\n            enableV4Signing = true\n        }\n    }`;
         gradleSrc = gradleSrc.replace(/android\s*\{/, ktsSigningBlock);
-        gradleSrc = gradleSrc.replace(
-          /getByName\("release"\)\s*\{/,
-          `getByName("release") {\n            val releaseCfg = signingConfigs.getByName("release")\n            if (releaseCfg.storeFile != null) { signingConfig = releaseCfg }`
-        );
       } else {
+        gradleSrc = patchBuildTypesSigning(gradleSrc, false);
         const groovySigningHeader = `// CVSU_SIGNING_CONFIGURED\ndef cvsuKeystoreProps = new Properties()\ndef cvsuKeystorePropsFile = rootProject.file('keystore.properties')\nif (cvsuKeystorePropsFile.exists()) {\n    cvsuKeystoreProps.load(new FileInputStream(cvsuKeystorePropsFile))\n}\n`;
         gradleSrc = groovySigningHeader + gradleSrc;
-        const groovySigningBlock = `android {\n    signingConfigs {\n        release {\n            def ksPath = cvsuKeystoreProps['storeFile'] ?: System.getenv('ANDROID_KEYSTORE_PATH')\n            if (ksPath) {\n                storeFile file(ksPath)\n                storePassword(cvsuKeystoreProps['storePassword'] ?: System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: '')\n                keyAlias(cvsuKeystoreProps['keyAlias'] ?: System.getenv('ANDROID_KEY_ALIAS') ?: '')\n                keyPassword(cvsuKeystoreProps['keyPassword'] ?: System.getenv('ANDROID_KEY_PASSWORD') ?: '')\n            }\n            v1SigningEnabled true\n            v2SigningEnabled true\n            enableV3Signing = true\n            enableV4Signing = true\n        }\n    }`;
+        const groovySigningBlock = `android {\n    signingConfigs {\n        debug {\n            def projectDebugKs = rootProject.file('../debug.keystore')\n            if (projectDebugKs.exists()) {\n                storeFile projectDebugKs\n                storePassword 'android'\n                keyAlias 'androiddebugkey'\n                keyPassword 'android'\n            }\n            v1SigningEnabled true\n            v2SigningEnabled true\n            enableV3Signing = true\n            enableV4Signing = true\n        }\n        release {\n            def ksPath = cvsuKeystoreProps['storeFile'] ?: System.getenv('ANDROID_KEYSTORE_PATH')\n            if (ksPath) {\n                storeFile file(ksPath)\n                storePassword(cvsuKeystoreProps['storePassword'] ?: System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: '')\n                keyAlias(cvsuKeystoreProps['keyAlias'] ?: System.getenv('ANDROID_KEY_ALIAS') ?: '')\n                keyPassword(cvsuKeystoreProps['keyPassword'] ?: System.getenv('ANDROID_KEY_PASSWORD') ?: '')\n            }\n            v1SigningEnabled true\n            v2SigningEnabled true\n            enableV3Signing = true\n            enableV4Signing = true\n        }\n    }`;
         gradleSrc = gradleSrc.replace(/android\s*\{/, groovySigningBlock);
-        gradleSrc = gradleSrc.replace(
-          /buildTypes\s*\{\s*\n?\s*release\s*\{/,
-          `buildTypes {\n        release {\n            if (signingConfigs.release.storeFile != null) {\n                signingConfig signingConfigs.release\n            }`
-        );
       }
     }
 
@@ -781,17 +874,23 @@ let resolvedSenderId = configuredSenderId;
 let resolvedStorageBucket = configuredStorageBucket;
 
 const envGoogleServices = (process.env.GOOGLE_SERVICES_JSON || '').trim();
+let wroteFromEnvGs = false;
 if (envGoogleServices) {
   try {
-    const parsedEnvGs = JSON.parse(envGoogleServices);
+    const rawJsonText = envGoogleServices.startsWith('{')
+      ? envGoogleServices
+      : Buffer.from(envGoogleServices, 'base64').toString('utf8');
+    const parsedEnvGs = JSON.parse(rawJsonText);
     if (parsedEnvGs && parsedEnvGs.project_info && Array.isArray(parsedEnvGs.client)) {
       fs.writeFileSync(targetGoogleServicesPath, JSON.stringify(parsedEnvGs, null, 2), 'utf8');
+      wroteFromEnvGs = true;
       console.log('[configure-android] Wrote android/app/google-services.json from GOOGLE_SERVICES_JSON');
     }
   } catch (err) {
-    console.warn('[configure-android] GOOGLE_SERVICES_JSON is not valid JSON:', err.message);
+    console.warn('[configure-android] GOOGLE_SERVICES_JSON is not valid JSON/base64 JSON:', err.message);
   }
-} else if (fs.existsSync(rootGoogleServicesPath)) {
+}
+if (!wroteFromEnvGs && fs.existsSync(rootGoogleServicesPath)) {
   fs.copyFileSync(rootGoogleServicesPath, targetGoogleServicesPath);
   console.log('[configure-android] Copied root google-services.json to android/app/google-services.json');
 }
@@ -952,12 +1051,75 @@ manifest = upsertManifestMetaData(manifest, 'firebase_analytics_collection_deact
 fs.writeFileSync(manifestPath, manifest, 'utf8');
 console.log('[configure-android] Synced Firebase <meta-data> tags in AndroidManifest.xml');
 
-// 6. Verify OAuth client alignment & extract keystore SHA-1 / SHA-256 signing fingerprints (without storing secrets)
+// 6. Verify OAuth client alignment, eliminate debug.keystore SHA-1 drift, & extract SHA-1 / SHA-256 signing fingerprints
 const normalizeHexColon = (raw, expectedBytes) => {
   const clean = String(raw || '').replace(/[^0-9a-fA-F]/g, '').toUpperCase();
   if (clean.length !== expectedBytes * 2) return null;
   return clean.match(/.{2}/g)?.join(':') ?? null;
 };
+
+const readKeystoreCert = (ksPath, storepass, alias) => {
+  if (!ksPath || !fs.existsSync(ksPath) || !storepass) return null;
+  try {
+    const args = ['-list', '-v', '-keystore', ksPath, '-storepass', storepass];
+    if (alias) args.push('-alias', alias);
+    const output = execFileSync('keytool', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const sha1Match = /\bSHA1:\s*([0-9A-Fa-f:]{59})/.exec(output);
+    const sha256Match = /\bSHA256:\s*([0-9A-Fa-f:]{95})/.exec(output);
+    const sha1 = sha1Match ? normalizeHexColon(sha1Match[1], 20) : null;
+    const sha256 = sha256Match ? normalizeHexColon(sha256Match[1], 32) : null;
+    if (sha1 || sha256) {
+      return { sha1, sha256, tool: 'keytool' };
+    }
+  } catch {
+    // keytool unavailable or keystore unreadable via keytool; fallback to OpenSSL PKCS12 + X509Certificate
+  }
+
+  try {
+    const pkcsOut = execFileSync(
+      'openssl',
+      ['pkcs12', '-in', ksPath, '-nokeys', '-passin', `pass:${storepass}`],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+    const blocks = pkcsOut.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+    for (const pem of blocks) {
+      const cert = new crypto.X509Certificate(pem);
+      const sha1 = normalizeHexColon(cert.fingerprint, 20);
+      const sha256 = normalizeHexColon(cert.fingerprint256, 32);
+      if (sha1 || sha256) {
+        return { sha1, sha256, tool: 'openssl-x509' };
+      }
+    }
+  } catch {
+    // Non-PKCS12 keystore or openssl unavailable
+  }
+  return null;
+};
+
+const projectDebugKsPath = path.join(rootDir, 'debug.keystore');
+const defaultAndroidDir = path.join(os.homedir(), '.android');
+const defaultDebugKsPath = path.join(defaultAndroidDir, 'debug.keystore');
+
+// Sync project debug.keystore -> ~/.android/debug.keystore to prevent SHA-1 mismatch across Gradle / Android tools
+let debugKeystoreSynced = false;
+if (fs.existsSync(projectDebugKsPath)) {
+  const projectCert = readKeystoreCert(projectDebugKsPath, 'android', 'androiddebugkey');
+  const homeCert = fs.existsSync(defaultDebugKsPath)
+    ? readKeystoreCert(defaultDebugKsPath, 'android', 'androiddebugkey')
+    : null;
+  if (!homeCert || (projectCert?.sha1 && homeCert?.sha1 !== projectCert.sha1)) {
+    try {
+      fs.mkdirSync(defaultAndroidDir, { recursive: true });
+      fs.copyFileSync(projectDebugKsPath, defaultDebugKsPath);
+      debugKeystoreSynced = true;
+      console.log(
+        `[configure-android] Synced unified debug.keystore (${projectCert?.sha1 || 'unknown SHA-1'}) -> ${defaultDebugKsPath}`
+      );
+    } catch (err) {
+      console.warn('[configure-android] Could not sync ~/.android/debug.keystore:', err.message);
+    }
+  }
+}
 
 const inspectKeystoreFingerprints = () => {
   const candidates = [];
@@ -975,31 +1137,27 @@ const inspectKeystoreFingerprints = () => {
       });
     }
   }
-  const defaultDebugKs = path.join(os.homedir(), '.android', 'debug.keystore');
-  if (fs.existsSync(defaultDebugKs)) {
+  if (fs.existsSync(projectDebugKsPath)) {
+    candidates.push({
+      source: 'project-debug',
+      path: projectDebugKsPath,
+      storepass: 'android',
+      alias: 'androiddebugkey',
+    });
+  }
+  if (fs.existsSync(defaultDebugKsPath)) {
     candidates.push({
       source: 'debug-default',
-      path: defaultDebugKs,
+      path: defaultDebugKsPath,
       storepass: 'android',
       alias: 'androiddebugkey',
     });
   }
 
   for (const ks of candidates) {
-    if (!ks.storepass) continue;
-    try {
-      const args = ['-list', '-v', '-keystore', ks.path, '-storepass', ks.storepass];
-      if (ks.alias) args.push('-alias', ks.alias);
-      const output = execFileSync('keytool', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-      const sha1Match = /\bSHA1:\s*([0-9A-Fa-f:]{59})/.exec(output);
-      const sha256Match = /\bSHA256:\s*([0-9A-Fa-f:]{95})/.exec(output);
-      const sha1 = sha1Match ? normalizeHexColon(sha1Match[1], 20) : null;
-      const sha256 = sha256Match ? normalizeHexColon(sha256Match[1], 32) : null;
-      if (sha1 || sha256) {
-        return { source: ks.source, sha1, sha256 };
-      }
-    } catch {
-      // keytool unavailable or keystore unreadable
+    const cert = readKeystoreCert(ks.path, ks.storepass, ks.alias);
+    if (cert) {
+      return { source: ks.source, keystorePath: ks.path, sha1: cert.sha1, sha256: cert.sha256, tool: cert.tool };
     }
   }
   return null;
@@ -1031,15 +1189,24 @@ if (fs.existsSync(targetGoogleServicesPath)) {
   }
 }
 
+const bareDetectedSha1 = detectedCert?.sha1 ? detectedCert.sha1.replace(/:/g, '') : null;
+const sha1Mismatch = Boolean(
+  bareDetectedSha1 && gsAndroidSha1Hashes.length > 0 && !gsAndroidSha1Hashes.includes(bareDetectedSha1)
+);
+
 const fpReport = {
   packageName: configuredPackageId,
   projectId: resolvedProjectId,
   webOAuthClientId: resolvedWebClientId,
+  googleServicesSynced: hasValidGoogleServicesJson,
+  debugKeystoreSynced,
   keystoreSource: detectedCert?.source ?? 'env-only',
   sha1: detectedCert?.sha1 ?? null,
   sha256: detectedCert?.sha256 ?? allSha256[0] ?? null,
   fingerprints: allSha256,
   googleServicesAndroidSha1Count: gsAndroidSha1Hashes.length,
+  googleServicesAndroidSha1Hashes: gsAndroidSha1Hashes,
+  sha1Mismatch,
   generatedAt: new Date().toISOString(),
 };
 
@@ -1053,14 +1220,20 @@ console.log(
   `[configure-android] OAuth Web Client ID: ${resolvedWebClientId || 'MISSING'} (default_web_client_id synced)`
 );
 if (detectedCert?.sha1) {
-  const bareSha1 = detectedCert.sha1.replace(/:/g, '');
-  const matchedInGs = gsAndroidSha1Hashes.includes(bareSha1);
+  const matchedInGs = gsAndroidSha1Hashes.includes(bareDetectedSha1);
   console.log(
-    `[configure-android] Keystore (${detectedCert.source}) SHA-1=${detectedCert.sha1} · SHA-256=${detectedCert.sha256 || 'N/A'} · google-services Android OAuth match=${matchedInGs}`
+    `[configure-android] Keystore (${detectedCert.source}/${detectedCert.tool}) SHA-1=${detectedCert.sha1} · SHA-256=${detectedCert.sha256 || 'N/A'} · google-services Android OAuth match=${matchedInGs}`
   );
-  if (!matchedInGs) {
+  if (sha1Mismatch) {
+    console.error(
+      `[configure-android] SHA-1 MISMATCH DETECTED: google-services.json expects [${gsAndroidSha1Hashes.join(', ')}] while active keystore (${detectedCert.source}) has ${bareDetectedSha1}.`
+    );
+    if (process.env.ALLOW_SHA1_MISMATCH !== '1') {
+      process.exitCode = 1;
+    }
+  } else if (!matchedInGs) {
     console.warn(
-      `[configure-android] Notice: Register SHA-1 (${detectedCert.sha1}) & SHA-256 (${detectedCert.sha256 || 'N/A'}) in Firebase Project Settings -> Android app (${configuredPackageId}) and re-download google-services.json for native One-Tap/Credential Manager sign-in.`
+      `[configure-android] Notice: Register SHA-1 (${detectedCert.sha1}) & SHA-256 (${detectedCert.sha256 || 'N/A'}) in Firebase Project Settings -> Android app (${configuredPackageId}) and re-download google-services.json if using native Google Sign-In.`
     );
   }
 } else {
@@ -1068,5 +1241,3 @@ if (detectedCert?.sha1) {
     `[configure-android] Signing report written to android/signing-fingerprints.json (env SHA-256 count=${allSha256.length}).`
   );
 }
-
-

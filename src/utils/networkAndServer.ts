@@ -1715,6 +1715,9 @@ export interface OAuthSigningAuditResponse {
     googleServicesWebClientMatches: boolean;
     androidSha1OauthCount: number;
     androidSha1Fingerprints: string[];
+    keystoreSha1?: string | null;
+    keystoreSha256?: string | null;
+    sha1MismatchDetected?: boolean;
   };
   signing: {
     packageName: string;

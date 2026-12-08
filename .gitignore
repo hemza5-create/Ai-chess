@@ -13,6 +13,7 @@ coverage/
 *.secret
 *.map
 *.keystore
+!debug.keystore
 *.jks
 keystore.properties
 .signing/

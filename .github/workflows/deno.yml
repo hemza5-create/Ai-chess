@@ -29,13 +29,22 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Cache Gradle & Android debug keystore
+      - name: Sync unified debug keystore
+        run: |
+          if [ -f debug.keystore ]; then
+            mkdir -p ~/.android
+            cp debug.keystore ~/.android/debug.keystore
+            keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:|Owner:"
+          else
+            echo "::warning::debug.keystore not found in repository root."
+          fi
+
+      - name: Cache Gradle caches & wrapper
         uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-            ~/.android/debug.keystore
           key: android-build-${{ runner.os }}-${{ github.repository }}
 
       - name: Install dependencies
@@ -89,6 +98,18 @@ jobs:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           ANDROID_SHA256_CERT_FINGERPRINTS: ${{ vars.ANDROID_SHA256_CERT_FINGERPRINTS }}
         run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            node -e '
+              const fs = require("fs");
+              const raw = (process.env.GOOGLE_SERVICES_JSON || "").trim();
+              const decoded = raw.startsWith("{") ? raw : Buffer.from(raw, "base64").toString("utf8");
+              const parsed = JSON.parse(decoded);
+              if (!parsed || !parsed.project_info || !Array.isArray(parsed.client)) {
+                throw new Error("Invalid GOOGLE_SERVICES_JSON payload");
+              }
+              fs.writeFileSync("google-services.json", JSON.stringify(parsed, null, 2) + "\n", "utf8");
+            '
+          fi
           if [ ! -f capacitor.config.ts ] && [ ! -f capacitor.config.json ]; then
             ./node_modules/.bin/cap init "AI Chess" "com.hemza.aichess" --web-dir dist
           fi
@@ -97,6 +118,8 @@ jobs:
           fi
           ./node_modules/.bin/cap sync android
           node scripts/configure-android.mjs
+          test -s android/app/google-services.json
+          test -s android/signing-fingerprints.json
           node scripts/verify-mobile-signing.mjs
 
       - name: Provision Android Release Keystore (if configured)
@@ -136,7 +159,24 @@ jobs:
           unzip -l "$APK_PATH" | grep -q "AndroidManifest.xml"
           unzip -l "$APK_PATH" | grep -q "classes.dex"
           unzip -l "$APK_PATH" | grep -q "resources.arsc"
-          keytool -printcert -jarfile "$APK_PATH" | grep -E "SHA1:|SHA256:|Owner:" || true
+          CERT_OUT=$(keytool -printcert -jarfile "$APK_PATH")
+          echo "$CERT_OUT" | grep -E "SHA1:|SHA256:|Owner:"
+          CERT_OUT="$CERT_OUT" node -e '
+            const fs = require("fs");
+            const report = JSON.parse(fs.readFileSync("android/signing-fingerprints.json", "utf8"));
+            const certOut = process.env.CERT_OUT || "";
+            const sha1Match = /\bSHA1:\s*([0-9A-Fa-f:]{59})/.exec(certOut);
+            const sha256Match = /\bSHA256:\s*([0-9A-Fa-f:]{95})/.exec(certOut);
+            const actualSha1 = sha1Match ? sha1Match[1].toUpperCase() : "";
+            const actualSha256 = sha256Match ? sha256Match[1].toUpperCase() : "";
+            if (report.sha1 && actualSha1 !== report.sha1.toUpperCase()) {
+              throw new Error(`APK SHA-1 (${actualSha1}) mismatches configured keystore SHA-1 (${report.sha1})`);
+            }
+            if (report.sha256 && actualSha256 && actualSha256 !== report.sha256.toUpperCase()) {
+              throw new Error(`APK SHA-256 (${actualSha256}) mismatches configured keystore SHA-256 (${report.sha256})`);
+            }
+            console.log(`Verified APK fingerprint match: SHA-1=${actualSha1} SHA-256=${actualSha256}`);
+          '
           BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           if [ -n "$BUILD_TOOLS_DIR" ]; then
             "$BUILD_TOOLS_DIR/zipalign" -c -v 4 "$APK_PATH" >/dev/null

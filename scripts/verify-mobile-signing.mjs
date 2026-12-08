@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 const rootDir = process.cwd();
 const errors = [];
@@ -16,15 +19,97 @@ const check = (cond, okMsg, errMsg, isWarn = false) => {
   }
 };
 
-const normalizeSha256 = (raw) => {
+const normalizeHexColon = (raw, expectedBytes) => {
   if (typeof raw !== 'string') return null;
   const hex = raw.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
-  if (hex.length !== 64) return null;
+  if (hex.length !== expectedBytes * 2) return null;
   return hex.match(/.{2}/g)?.join(':') ?? null;
+};
+
+const normalizeSha256 = (raw) => normalizeHexColon(raw, 32);
+
+const readKeystoreCert = (ksPath, storepass = 'android', alias = '') => {
+  if (!ksPath || !fs.existsSync(ksPath) || !storepass) return null;
+  try {
+    const args = ['-list', '-v', '-keystore', ksPath, '-storepass', storepass];
+    if (alias) args.push('-alias', alias);
+    const output = execFileSync('keytool', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const sha1Match = /\bSHA1:\s*([0-9A-Fa-f:]{59})/.exec(output);
+    const sha256Match = /\bSHA256:\s*([0-9A-Fa-f:]{95})/.exec(output);
+    const sha1 = sha1Match ? normalizeHexColon(sha1Match[1], 20) : null;
+    const sha256 = sha256Match ? normalizeHexColon(sha256Match[1], 32) : null;
+    if (sha1 || sha256) return { sha1, sha256, tool: 'keytool' };
+  } catch {
+    // Fallback to OpenSSL + Node crypto.X509Certificate
+  }
+  try {
+    const pkcsOut = execFileSync(
+      'openssl',
+      ['pkcs12', '-in', ksPath, '-nokeys', '-passin', `pass:${storepass}`],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+    const blocks = pkcsOut.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+    for (const pem of blocks) {
+      const cert = new crypto.X509Certificate(pem);
+      const sha1 = normalizeHexColon(cert.fingerprint, 20);
+      const sha256 = normalizeHexColon(cert.fingerprint256, 32);
+      if (sha1 || sha256) return { sha1, sha256, tool: 'openssl-x509' };
+    }
+  } catch {
+    // ignore unreadable keystore
+  }
+  return null;
 };
 
 let capAppId = '';
 let fbConfig = null;
+let matchedGsAndroidSha1Hashes = [];
+let activeKeystoreCert = null;
+
+// 0. Inspect project debug.keystore & .gitignore tracking
+const projectDebugKs = path.join(rootDir, 'debug.keystore');
+const homeDebugKs = path.join(os.homedir(), '.android', 'debug.keystore');
+const gitignorePath = path.join(rootDir, '.gitignore');
+if (fs.existsSync(projectDebugKs)) {
+  if (fs.existsSync(gitignorePath)) {
+    const gi = fs.readFileSync(gitignorePath, 'utf8');
+    check(
+      gi.split(/\r?\n/).some((line) => line.trim() === '!debug.keystore'),
+      '.gitignore explicitly tracks unified debug.keystore (!debug.keystore)',
+      '.gitignore blocks debug.keystore via *.keystore — add !debug.keystore to prevent CI SHA-1 mismatch'
+    );
+  }
+  const projectCert = readKeystoreCert(projectDebugKs, 'android', 'androiddebugkey');
+  check(
+    Boolean(projectCert?.sha1 && projectCert?.sha256),
+    `Project debug.keystore verified (SHA-1=${projectCert?.sha1}, SHA-256=${projectCert?.sha256})`,
+    'Failed to inspect X.509 fingerprints from project debug.keystore'
+  );
+  if (fs.existsSync(homeDebugKs)) {
+    const homeCert = readKeystoreCert(homeDebugKs, 'android', 'androiddebugkey');
+    if (homeCert?.sha1 && projectCert?.sha1) {
+      check(
+        homeCert.sha1 === projectCert.sha1,
+        `~/.android/debug.keystore SHA-1 matches project debug.keystore (${projectCert.sha1})`,
+        `~/.android/debug.keystore SHA-1 (${homeCert.sha1}) differs from project debug.keystore (${projectCert.sha1}) — run configure-android.mjs to sync`
+      );
+    }
+  }
+  activeKeystoreCert = projectCert ? { source: 'project-debug', ...projectCert } : null;
+}
+
+const envKsPath = (process.env.ANDROID_KEYSTORE_PATH || '').trim();
+if (envKsPath) {
+  const resolvedEnvKs = path.isAbsolute(envKsPath) ? envKsPath : path.resolve(rootDir, envKsPath);
+  const envCert = readKeystoreCert(
+    resolvedEnvKs,
+    (process.env.ANDROID_KEYSTORE_PASSWORD || '').trim(),
+    (process.env.ANDROID_KEY_ALIAS || '').trim()
+  );
+  if (envCert) {
+    activeKeystoreCert = { source: 'release-env', ...envCert };
+  }
+}
 
 // 1. Verify capacitor.config.json (App ID, HTTPS scheme, OAuth navigation allowlist)
 const capPath = path.join(rootDir, 'capacitor.config.json');
@@ -131,6 +216,9 @@ if (fs.existsSync(gsPath)) {
         typeof o?.android_info?.certificate_hash === 'string' &&
         /^[0-9a-fA-F]{40}$/.test(o.android_info.certificate_hash.trim())
     );
+    matchedGsAndroidSha1Hashes = validSha1Clients.map((o) =>
+      o.android_info.certificate_hash.trim().toUpperCase()
+    );
     check(
       androidClients.length === validSha1Clients.length,
       validSha1Clients.length > 0
@@ -138,12 +226,21 @@ if (fs.existsSync(gsPath)) {
         : 'google-services.json SHA-1 entries structurally valid',
       'google-services.json contains an invalid Android client_type=1 SHA-1 certificate_hash'
     );
-    check(
-      validSha1Clients.length > 0,
-      'Native Android SHA-1 OAuth client (client_type=1) present in google-services.json',
-      'google-services.json has Web OAuth client (type 3) synced; add APK SHA-1 in Firebase Console only if using native Credential Manager without Web OAuth redirect',
-      true
-    );
+    if (matchedGsAndroidSha1Hashes.length > 0 && activeKeystoreCert?.sha1) {
+      const bareActiveSha1 = activeKeystoreCert.sha1.replace(/:/g, '');
+      check(
+        matchedGsAndroidSha1Hashes.includes(bareActiveSha1),
+        `Active keystore (${activeKeystoreCert.source}) SHA-1 matches google-services.json (${activeKeystoreCert.sha1})`,
+        `SHA-1 MISMATCH: Active keystore (${activeKeystoreCert.source}) has ${bareActiveSha1}, but google-services.json lists [${matchedGsAndroidSha1Hashes.join(', ')}]`
+      );
+    } else {
+      check(
+        validSha1Clients.length > 0,
+        'Native Android SHA-1 OAuth client (client_type=1) present in google-services.json',
+        `google-services.json has Web OAuth client (type 3) synced; if enabling native Google Sign-In, register SHA-1 ${activeKeystoreCert?.sha1 || '(project debug.keystore)'} in Firebase Console and re-download google-services.json`,
+        true
+      );
+    }
   } catch (err) {
     errors.push(`Failed parsing google-services.json: ${err.message}`);
   }
@@ -151,14 +248,17 @@ if (fs.existsSync(gsPath)) {
   warnings.push('google-services.json not found in project root');
 }
 
-// 4. Verify configure-android.mjs enforces v1-v4 signing, TLS, Firebase BoM, and OAuth deep links
+// 4. Verify configure-android.mjs & CI workflow enforce unified debug.keystore, v1-v4 signing, TLS, Firebase BoM, and OAuth deep links
 const androidScript = path.join(rootDir, 'scripts', 'configure-android.mjs');
 if (fs.existsSync(androidScript)) {
   const src = fs.readFileSync(androidScript, 'utf8');
   check(
-    src.includes('signingConfigs') && src.includes('enableV2Signing') && src.includes('enableV3Signing'),
-    'Android Gradle script configures v1-v4 APK/AAB digital signing',
-    'scripts/configure-android.mjs is missing v1-v4 signingConfigs configuration'
+    src.includes('signingConfigs') &&
+      src.includes('enableV2Signing') &&
+      src.includes('enableV3Signing') &&
+      src.includes('../debug.keystore'),
+    'Android Gradle script configures v1-v4 APK/AAB signing with unified project debug.keystore',
+    'scripts/configure-android.mjs missing v1-v4 signingConfigs or ../debug.keystore wiring'
   );
   check(
     src.includes('network_security_config') && src.includes('cleartextTrafficPermitted="false"'),
@@ -179,6 +279,21 @@ if (fs.existsSync(androidScript)) {
   );
 } else {
   errors.push('scripts/configure-android.mjs is missing');
+}
+
+const ciWorkflowPath = path.join(rootDir, '.github', 'workflows', 'deno.yml');
+if (fs.existsSync(ciWorkflowPath)) {
+  const wfSrc = fs.readFileSync(ciWorkflowPath, 'utf8');
+  check(
+    !wfSrc.includes('~/.android/debug.keystore\n') || wfSrc.includes('cp debug.keystore'),
+    'CI Android workflow prevents stale ~/.android/debug.keystore cache drift',
+    'CI workflow should sync ./debug.keystore instead of caching ~/.android/debug.keystore'
+  );
+  check(
+    wfSrc.includes('android/app/google-services.json') && wfSrc.includes('signing-fingerprints.json'),
+    'CI Android workflow validates google-services.json path & APK SHA-1/SHA-256 fingerprint match',
+    '.github/workflows/deno.yml should verify android/app/google-services.json and signing-fingerprints.json'
+  );
 }
 
 // 5. Verify server.ts & vite.config.ts OAuth CSP/COOP & Asset Links configuration

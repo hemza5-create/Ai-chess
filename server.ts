@@ -9,6 +9,7 @@ import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { Chess } from 'chess.js';
@@ -593,12 +594,41 @@ async function startServer() {
     }
   })();
 
-  const normalizeSha256Fingerprint = (raw: unknown): string | null => {
+  const normalizeHexColonFingerprint = (raw: unknown, expectedBytes: number): string | null => {
     if (typeof raw !== 'string') return null;
     const hexOnly = raw.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
-    if (hexOnly.length !== 64) return null;
+    if (hexOnly.length !== expectedBytes * 2) return null;
     return hexOnly.match(/.{2}/g)?.join(':') ?? null;
   };
+
+  const normalizeSha256Fingerprint = (raw: unknown): string | null =>
+    normalizeHexColonFingerprint(raw, 32);
+
+  const projectDebugCertFingerprints = (() => {
+    const debugKsPath = path.resolve(process.cwd(), 'debug.keystore');
+    if (!fs.existsSync(debugKsPath)) {
+      return { sha1: null as string | null, sha256: null as string | null };
+    }
+    try {
+      const pkcsOut = execFileSync(
+        'openssl',
+        ['pkcs12', '-in', debugKsPath, '-nokeys', '-passin', 'pass:android'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+      const blocks = pkcsOut.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+      for (const pem of blocks) {
+        const cert = new crypto.X509Certificate(pem);
+        const sha1 = normalizeHexColonFingerprint(cert.fingerprint, 20);
+        const sha256 = normalizeHexColonFingerprint(cert.fingerprint256, 32);
+        if (sha1 || sha256) {
+          return { sha1, sha256 };
+        }
+      }
+    } catch {
+      // Ignore if openssl or debug.keystore certificate cannot be parsed
+    }
+    return { sha1: null as string | null, sha256: null as string | null };
+  })();
 
   const collectConfiguredAndroidSha256Fingerprints = (): string[] => {
     const out = new Set<string>();
@@ -631,6 +661,9 @@ async function startServer() {
       }
     } catch {
       // Ignore unreadable optional build-time fingerprint file
+    }
+    if (projectDebugCertFingerprints.sha256) {
+      out.add(projectDebugCertFingerprints.sha256);
     }
     return Array.from(out);
   };
@@ -1497,6 +1530,15 @@ async function startServer() {
       const capacitorOAuthNavigationReady =
         allowNav.includes(authDomain) && allowNav.includes('accounts.google.com');
 
+      const bareDebugSha1 = projectDebugCertFingerprints.sha1
+        ? projectDebugCertFingerprints.sha1.replace(/:/g, '')
+        : null;
+      const sha1MismatchDetected = Boolean(
+        bareDebugSha1 &&
+          androidSha1Fingerprints.length > 0 &&
+          !androidSha1Fingerprints.includes(bareDebugSha1)
+      );
+
       res.json({
         ok: true,
         serverTime: Date.now(),
@@ -1518,6 +1560,9 @@ async function startServer() {
           googleServicesWebClientMatches: gsWebClientMatches,
           androidSha1OauthCount: androidSha1Fingerprints.length,
           androidSha1Fingerprints,
+          keystoreSha1: projectDebugCertFingerprints.sha1,
+          keystoreSha256: projectDebugCertFingerprints.sha256,
+          sha1MismatchDetected,
         },
         signing: {
           packageName: mobileAppBundleId,

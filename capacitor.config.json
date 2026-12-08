@@ -8,14 +8,20 @@
     "allowNavigation": [
       "sage-catbird-jg33w.firebaseapp.com",
       "sage-catbird-jg33w.web.app",
+      "sage-catbird-jg33w.firebasestorage.app",
       "accounts.google.com",
       "*.googleapis.com",
-      "*.gstatic.com"
+      "*.gstatic.com",
+      "*.google.com",
+      "*.firebaseapp.com",
+      "*.firebasestorage.app"
     ]
   },
   "android": {
     "allowMixedContent": false,
     "captureInput": true,
-    "webContentsDebuggingEnabled": false
+    "webContentsDebuggingEnabled": false,
+    "backgroundColor": "#0B0E14",
+    "initialFocus": true
   }
 }
