@@ -29,15 +29,12 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Sync unified debug keystore
+      - name: Ensure & sync unified debug keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -f debug.keystore ]; then
-            mkdir -p ~/.android
-            cp debug.keystore ~/.android/debug.keystore
-            keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:|Owner:"
-          else
-            echo "::warning::debug.keystore not found in repository root."
-          fi
+          node scripts/ensure-debug-keystore.mjs
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:|Owner:"
 
       - name: Cache Gradle caches & wrapper
         uses: actions/cache@v6

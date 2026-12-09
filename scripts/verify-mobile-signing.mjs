@@ -7,12 +7,15 @@ import { execFileSync } from 'node:child_process';
 const rootDir = process.cwd();
 const errors = [];
 const warnings = [];
+const infos = [];
 const passed = [];
 
-const check = (cond, okMsg, errMsg, isWarn = false) => {
+const check = (cond, okMsg, errMsg, severity = 'error') => {
   if (cond) {
     passed.push(okMsg);
-  } else if (isWarn) {
+  } else if (severity === 'info') {
+    infos.push(errMsg);
+  } else if (severity === 'warn' || severity === true) {
     warnings.push(errMsg);
   } else {
     errors.push(errMsg);
@@ -70,6 +73,11 @@ let activeKeystoreCert = null;
 const projectDebugKs = path.join(rootDir, 'debug.keystore');
 const homeDebugKs = path.join(os.homedir(), '.android', 'debug.keystore');
 const gitignorePath = path.join(rootDir, '.gitignore');
+check(
+  fs.existsSync(projectDebugKs),
+  'Project root debug.keystore exists',
+  'Project root debug.keystore is missing — run `npm run mobile:ensure:keystore` to create it'
+);
 if (fs.existsSync(projectDebugKs)) {
   if (fs.existsSync(gitignorePath)) {
     const gi = fs.readFileSync(gitignorePath, 'utf8');
@@ -91,7 +99,7 @@ if (fs.existsSync(projectDebugKs)) {
       check(
         homeCert.sha1 === projectCert.sha1,
         `~/.android/debug.keystore SHA-1 matches project debug.keystore (${projectCert.sha1})`,
-        `~/.android/debug.keystore SHA-1 (${homeCert.sha1}) differs from project debug.keystore (${projectCert.sha1}) — run configure-android.mjs to sync`
+        `~/.android/debug.keystore SHA-1 (${homeCert.sha1}) differs from project debug.keystore (${projectCert.sha1}) — run \`npm run mobile:ensure:keystore\` to sync`
       );
     }
   }
@@ -237,8 +245,8 @@ if (fs.existsSync(gsPath)) {
       check(
         validSha1Clients.length > 0,
         'Native Android SHA-1 OAuth client (client_type=1) present in google-services.json',
-        `google-services.json has Web OAuth client (type 3) synced; if enabling native Google Sign-In, register SHA-1 ${activeKeystoreCert?.sha1 || '(project debug.keystore)'} in Firebase Console and re-download google-services.json`,
-        true
+        `Web OAuth client (type 3) synced; if enabling native Google Sign-In, register SHA-1 ${activeKeystoreCert?.sha1 || '(project debug.keystore)'} in Firebase Console and re-download google-services.json`,
+        'info'
       );
     }
   } catch (err) {
@@ -254,11 +262,13 @@ if (fs.existsSync(androidScript)) {
   const src = fs.readFileSync(androidScript, 'utf8');
   check(
     src.includes('signingConfigs') &&
+      src.includes('enableV1Signing') &&
       src.includes('enableV2Signing') &&
       src.includes('enableV3Signing') &&
+      !src.includes('v1SigningEnabled') &&
       src.includes('../debug.keystore'),
-    'Android Gradle script configures v1-v4 APK/AAB signing with unified project debug.keystore',
-    'scripts/configure-android.mjs missing v1-v4 signingConfigs or ../debug.keystore wiring'
+    'Android Gradle script configures AGP-modern v1-v4 APK/AAB signing with unified project debug.keystore',
+    'scripts/configure-android.mjs missing modern enableV1Signing-V4 flags or ../debug.keystore wiring'
   );
   check(
     src.includes('network_security_config') && src.includes('cleartextTrafficPermitted="false"'),
@@ -285,9 +295,11 @@ const ciWorkflowPath = path.join(rootDir, '.github', 'workflows', 'deno.yml');
 if (fs.existsSync(ciWorkflowPath)) {
   const wfSrc = fs.readFileSync(ciWorkflowPath, 'utf8');
   check(
-    !wfSrc.includes('~/.android/debug.keystore\n') || wfSrc.includes('cp debug.keystore'),
-    'CI Android workflow prevents stale ~/.android/debug.keystore cache drift',
-    'CI workflow should sync ./debug.keystore instead of caching ~/.android/debug.keystore'
+    !wfSrc.includes('~/.android/debug.keystore\n') &&
+      !wfSrc.includes('::warning::debug.keystore not found') &&
+      wfSrc.includes('ensure-debug-keystore.mjs'),
+    'CI Android workflow ensures & syncs unified debug.keystore without warnings or stale cache drift',
+    'CI workflow should run ensure-debug-keystore.mjs without debug.keystore warnings or ~/.android cache drift'
   );
   check(
     wfSrc.includes('android/app/google-services.json') && wfSrc.includes('signing-fingerprints.json'),
@@ -353,10 +365,11 @@ if (fs.existsSync(androidManifest)) {
     'android/app/google-services.json missing; run `node scripts/configure-android.mjs`'
   );
 } else {
-  warnings.push('android/ directory not generated locally (will run during Capacitor CI build)');
+  infos.push('android/ directory will be generated on Capacitor CI build');
 }
 
 for (const msg of passed) console.log(`PASS: ${msg}`);
+for (const msg of infos) console.log(`INFO: ${msg}`);
 for (const msg of warnings) console.warn(`WARN: ${msg}`);
 for (const msg of errors) console.error(`FAIL: ${msg}`);
 

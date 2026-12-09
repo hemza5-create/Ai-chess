@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { ensureProjectDebugKeystore } from './ensure-debug-keystore.mjs';
 
 const rootDir = process.cwd();
 const androidMainDir = path.join(rootDir, 'android', 'app', 'src', 'main');
@@ -710,7 +711,7 @@ if (fs.existsSync(pkgPath) && targetGradlePath) {
         gradleSrc = patchBuildTypesSigning(gradleSrc, false);
         const groovySigningHeader = `// CVSU_SIGNING_CONFIGURED\ndef cvsuKeystoreProps = new Properties()\ndef cvsuKeystorePropsFile = rootProject.file('keystore.properties')\nif (cvsuKeystorePropsFile.exists()) {\n    cvsuKeystoreProps.load(new FileInputStream(cvsuKeystorePropsFile))\n}\n`;
         gradleSrc = groovySigningHeader + gradleSrc;
-        const groovySigningBlock = `android {\n    signingConfigs {\n        debug {\n            def projectDebugKs = rootProject.file('../debug.keystore')\n            if (projectDebugKs.exists()) {\n                storeFile projectDebugKs\n                storePassword 'android'\n                keyAlias 'androiddebugkey'\n                keyPassword 'android'\n            }\n            v1SigningEnabled true\n            v2SigningEnabled true\n            enableV3Signing = true\n            enableV4Signing = true\n        }\n        release {\n            def ksPath = cvsuKeystoreProps['storeFile'] ?: System.getenv('ANDROID_KEYSTORE_PATH')\n            if (ksPath) {\n                storeFile file(ksPath)\n                storePassword(cvsuKeystoreProps['storePassword'] ?: System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: '')\n                keyAlias(cvsuKeystoreProps['keyAlias'] ?: System.getenv('ANDROID_KEY_ALIAS') ?: '')\n                keyPassword(cvsuKeystoreProps['keyPassword'] ?: System.getenv('ANDROID_KEY_PASSWORD') ?: '')\n            }\n            v1SigningEnabled true\n            v2SigningEnabled true\n            enableV3Signing = true\n            enableV4Signing = true\n        }\n    }`;
+        const groovySigningBlock = `android {\n    signingConfigs {\n        debug {\n            def projectDebugKs = rootProject.file('../debug.keystore')\n            if (projectDebugKs.exists()) {\n                storeFile projectDebugKs\n                storePassword 'android'\n                keyAlias 'androiddebugkey'\n                keyPassword 'android'\n            }\n            enableV1Signing = true\n            enableV2Signing = true\n            enableV3Signing = true\n            enableV4Signing = true\n        }\n        release {\n            def ksPath = cvsuKeystoreProps['storeFile'] ?: System.getenv('ANDROID_KEYSTORE_PATH')\n            if (ksPath) {\n                storeFile file(ksPath)\n                storePassword(cvsuKeystoreProps['storePassword'] ?: System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: '')\n                keyAlias(cvsuKeystoreProps['keyAlias'] ?: System.getenv('ANDROID_KEY_ALIAS') ?: '')\n                keyPassword(cvsuKeystoreProps['keyPassword'] ?: System.getenv('ANDROID_KEY_PASSWORD') ?: '')\n            }\n            enableV1Signing = true\n            enableV2Signing = true\n            enableV3Signing = true\n            enableV4Signing = true\n        }\n    }`;
         gradleSrc = gradleSrc.replace(/android\s*\{/, groovySigningBlock);
       }
     }
@@ -1100,25 +1101,18 @@ const projectDebugKsPath = path.join(rootDir, 'debug.keystore');
 const defaultAndroidDir = path.join(os.homedir(), '.android');
 const defaultDebugKsPath = path.join(defaultAndroidDir, 'debug.keystore');
 
-// Sync project debug.keystore -> ~/.android/debug.keystore to prevent SHA-1 mismatch across Gradle / Android tools
+// Ensure project debug.keystore exists & sync -> ~/.android/debug.keystore to prevent SHA-1 drift
 let debugKeystoreSynced = false;
-if (fs.existsSync(projectDebugKsPath)) {
-  const projectCert = readKeystoreCert(projectDebugKsPath, 'android', 'androiddebugkey');
-  const homeCert = fs.existsSync(defaultDebugKsPath)
-    ? readKeystoreCert(defaultDebugKsPath, 'android', 'androiddebugkey')
-    : null;
-  if (!homeCert || (projectCert?.sha1 && homeCert?.sha1 !== projectCert.sha1)) {
-    try {
-      fs.mkdirSync(defaultAndroidDir, { recursive: true });
-      fs.copyFileSync(projectDebugKsPath, defaultDebugKsPath);
-      debugKeystoreSynced = true;
-      console.log(
-        `[configure-android] Synced unified debug.keystore (${projectCert?.sha1 || 'unknown SHA-1'}) -> ${defaultDebugKsPath}`
-      );
-    } catch (err) {
-      console.warn('[configure-android] Could not sync ~/.android/debug.keystore:', err.message);
-    }
+try {
+  const ensured = ensureProjectDebugKeystore();
+  debugKeystoreSynced = ensured.homeSynced || ensured.action !== 'verified-existing';
+  if (ensured.homeSynced || ensured.action !== 'verified-existing') {
+    console.log(
+      `[configure-android] Unified debug.keystore ready (${ensured.action}, SHA-1=${ensured.sha1}) -> ${ensured.homePath}`
+    );
   }
+} catch (err) {
+  console.warn('[configure-android] Could not ensure/sync unified debug.keystore:', err.message);
 }
 
 const inspectKeystoreFingerprints = () => {
