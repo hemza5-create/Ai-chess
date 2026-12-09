@@ -20,8 +20,8 @@ export const LanguageSwitcher: React.FC = () => {
     const btn = buttonRef.current;
     if (!btn) return;
     const rect = btn.getBoundingClientRect();
-    const menuWidth = menuRef.current?.offsetWidth ?? 192;
-    const menuHeight = menuRef.current?.offsetHeight ?? 230;
+    const menuWidth = menuRef.current?.offsetWidth ?? 210;
+    const menuHeight = menuRef.current?.offsetHeight ?? 420;
     const margin = 8;
 
     const preferredLeft =
@@ -123,7 +123,7 @@ export const LanguageSwitcher: React.FC = () => {
               left: menuPos ? `${menuPos.left}px` : '-9999px',
               visibility: menuPos ? 'visible' : 'hidden',
             }}
-            className="z-[9999] min-w-[192px] rounded-xl border border-slate-500/75 bg-[#0F1522]/95 backdrop-blur-md p-1.5 shadow-2xl"
+            className="z-[9999] min-w-[208px] max-h-[min(75dvh,460px)] overflow-y-auto rounded-xl border border-slate-500/75 bg-[#0F1522]/95 backdrop-blur-md p-1.5 shadow-2xl"
           >
             {SUPPORTED_LANGUAGES.map((item) => {
               const isActive = item.code === language;

@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Chess } from 'chess.js';
 import type { Square } from 'chess.js';
 import { motion, useReducedMotion } from 'motion/react';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { ChessPieceSvg, type PieceCode } from './ChessPieces.tsx';
+import { FittedBoardBox } from './FittedBoardBox.tsx';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import { resolveBoardWinPercentages } from '../engine/localStockfishEngine.ts';
 import {
@@ -12,6 +14,7 @@ import {
 } from '../utils/boardFullscreenState.ts';
 import { useFastBoardPointer } from '../utils/useFastBoardPointer.ts';
 import type { BoardOrientation } from '../types/chess.ts';
+import type { SupportedLanguage } from '../i18n/translations.ts';
 
 interface TacticalBoardProps {
   fen: string;
@@ -144,33 +147,22 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   useFullscreenBodyScrollLock(activeInternalFullscreen);
 
   const fullscreenCopy = useMemo(() => {
-    switch (language) {
-      case 'ar':
-        return {
-          expand: 'تكبير الرقعة',
-          collapse: 'تصغير الرقعة',
-        };
-      case 'fr':
-        return {
-          expand: 'Agrandir',
-          collapse: 'Réduire',
-        };
-      case 'ru':
-        return {
-          expand: 'На весь экран',
-          collapse: 'Свернуть',
-        };
-      case 'zh':
-        return {
-          expand: '全屏棋盘',
-          collapse: '退出全屏',
-        };
-      default:
-        return {
-          expand: 'Expand Board',
-          collapse: 'Exit Fullscreen',
-        };
-    }
+    const map: Record<SupportedLanguage, { expand: string; collapse: string }> = {
+      ar: { expand: 'تكبير الرقعة', collapse: 'تصغير الرقعة' },
+      en: { expand: 'Expand Board', collapse: 'Exit Fullscreen' },
+      fr: { expand: 'Agrandir', collapse: 'Réduire' },
+      ru: { expand: 'На весь экран', collapse: 'Свернуть' },
+      zh: { expand: '全屏棋盘', collapse: '退出全屏' },
+      pt: { expand: 'Expandir Tabuleiro', collapse: 'Sair da Tela Cheia' },
+      hi: { expand: 'बिसात बड़ा करें', collapse: 'पूर्ण स्क्रीन बंद करें' },
+      id: { expand: 'Perbesar Papan', collapse: 'Keluar Layar Penuh' },
+      es: { expand: 'Ampliar Tablero', collapse: 'Salir de Pantalla Completa' },
+      tr: { expand: 'Tahtayı Büyüt', collapse: 'Tam Ekrandan Çık' },
+      de: { expand: 'Brett vergrößern', collapse: 'Vollbild beenden' },
+      it: { expand: 'Espandi Scacchiera', collapse: 'Esci da Schermo Intero' },
+      fa: { expand: 'بزرگ‌نمایی صفحه', collapse: 'خروج از تمام‌صفحه' },
+    };
+    return map[language] ?? map.en;
   }, [language]);
 
   const toggleFullscreen = useCallback(() => {
@@ -358,106 +350,92 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
     const shouldShowBars = showPlayerWinBars && (expanded || !hideInlinePlayerBars);
     const topSide: 'w' | 'b' = orientation === 'white' ? 'b' : 'w';
     const bottomSide: 'w' | 'b' = orientation === 'white' ? 'w' : 'b';
-
-    const boardFrameWidthClass = expanded
-      ? shouldShowBars
-        ? showEvalBar
-          ? 'w-[min(calc(100cqw_-_2.15rem),calc(100cqh_-_4.15rem))] sm:w-[min(calc(100cqw_-_2.85rem),calc(100cqh_-_4.65rem))] shrink-0'
-          : 'w-[min(calc(100cqw_-_0.25rem),calc(100cqh_-_4.15rem))] sm:w-[min(calc(100cqw_-_0.5rem),calc(100cqh_-_4.65rem))] shrink-0'
-        : showEvalBar
-        ? 'w-[min(calc(100cqw_-_2.15rem),calc(100cqh_-_0.25rem))] sm:w-[min(calc(100cqw_-_2.85rem),calc(100cqh_-_0.5rem))] shrink-0'
-        : 'w-[min(calc(100cqw_-_0.25rem),calc(100cqh_-_0.25rem))] shrink-0'
-      : boardSize === 'large'
-      ? 'flex-1 w-full max-w-[min(90vw,78vh)] lg:max-w-[min(100%,82vh)]'
-      : 'flex-1 max-w-[348px] sm:max-w-[504px]';
-
-    const rowContainerWidthClass = expanded
-      ? showEvalBar
-        ? 'w-[min(calc(100cqw_-_0.25rem),calc(100cqh_-_2.25rem))] sm:w-[min(calc(100cqw_-_0.5rem),calc(100cqh_-_2rem))]'
-        : 'w-[min(calc(100cqw_-_0.25rem),calc(100cqh_-_4.15rem))] sm:w-[min(calc(100cqw_-_0.5rem),calc(100cqh_-_4.65rem))]'
-      : boardSize === 'large'
-      ? 'w-full'
-      : 'w-full max-w-[392px] sm:max-w-[548px] mx-auto';
+    const stageBaseWidth = showEvalBar
+      ? isOversized
+        ? 620
+        : 540
+      : isOversized
+      ? 580
+      : 500;
 
     return (
-      <div
-        className={`${
-          expanded
-            ? 'w-full h-full flex flex-col items-center justify-center gap-1'
-            : 'w-full flex flex-col items-center gap-1.5'
-        }`}
-      >
-        {renderDedicatedToggleBar(expanded)}
-
-        {shouldShowBars && (
-          <div className={rowContainerWidthClass}>
-            {renderPlayerStrip(topSide, expanded)}
-          </div>
-        )}
+      <>
         <div
-          className={`${
-            expanded ? 'max-w-full max-h-full' : 'w-full'
-          } flex items-stretch justify-center gap-1.5 sm:gap-2.5`}
-          dir="ltr"
+          className={
+            expanded
+              ? 'w-full h-full min-h-0 flex flex-col items-center justify-center overflow-hidden'
+              : 'w-full flex flex-col items-center gap-1.5'
+          }
         >
-          {showEvalBar && (
-            <div
-              className={`${
-                isOversized ? 'w-5 sm:w-8' : 'w-5 sm:w-7'
-              } rounded-md bg-slate-950/35 border border-slate-400/45 relative overflow-hidden flex flex-col justify-between shrink-0`}
-              aria-label={t.evalBarAria(evaluationLabel)}
-            >
-              <div
-                className="absolute inset-x-0 bottom-0 bg-slate-100/85 transition-transform duration-300 ease-out origin-bottom"
-                style={{
-                  height: '100%',
-                  transform: `scaleY(${Math.max(4, Math.min(96, winPercentages.whitePct)) / 100})`,
-                }}
-              />
-              <span className="relative z-10 text-[9px] sm:text-[11px] font-mono font-bold text-center pt-1 text-slate-100 mix-blend-difference tabular-nums">
-                {evaluationLabel.startsWith('-') ? evaluationLabel : ''}
-              </span>
-              <span className="relative z-10 text-[9px] sm:text-[11px] font-mono font-bold text-center pb-1 text-slate-100 mix-blend-difference tabular-nums">
-                {!evaluationLabel.startsWith('-') ? evaluationLabel : ''}
-              </span>
-            </div>
-          )}
+          {renderDedicatedToggleBar(expanded)}
 
-          <div className={`select-none ${boardFrameWidthClass}`}>
-            <div
-              className={`relative grid ${
-                isOversized
-                  ? 'grid-cols-[16px_1fr_16px] sm:grid-cols-[22px_1fr_22px] grid-rows-[16px_1fr_16px] sm:grid-rows-[22px_1fr_22px]'
-                  : 'grid-cols-[16px_1fr_16px] sm:grid-cols-[20px_1fr_20px] grid-rows-[16px_1fr_16px] sm:grid-rows-[20px_1fr_20px]'
-              } bg-[#0B101B]/90 border border-slate-700/80 rounded-xl p-0.5 sm:p-1 shadow-xl`}
-            >
-              <div aria-hidden="true" />
-              <div className="grid grid-cols-8 items-center">
-                {orderedFiles.map((file) => (
-                  <span
-                    key={`top-${file}`}
-                    className={`text-center ${
-                      isOversized ? 'text-[10px] sm:text-xs' : 'text-[10px] sm:text-xs'
-                    } font-mono font-semibold text-slate-300 leading-none`}
+          <FittedBoardBox
+            fitMode={expanded ? 'contain' : 'bounded'}
+            baseWidth={stageBaseWidth}
+            maxScale={expanded ? 5 : boardSize === 'large' ? 2.2 : 1.5}
+            minScale={0.25}
+            maxViewportHeightRatio={boardSize === 'large' ? 0.84 : 0.78}
+            padding={0}
+          >
+            <div className="w-full flex flex-col items-center gap-1 select-none">
+              {shouldShowBars && (
+                <div className="w-full">{renderPlayerStrip(topSide, expanded)}</div>
+              )}
+              <div className="w-full flex items-stretch justify-center gap-2" dir="ltr">
+                {showEvalBar && (
+                  <div
+                    className={`${
+                      isOversized ? 'w-7' : 'w-6'
+                    } rounded-md bg-slate-950/35 border border-slate-400/45 relative overflow-hidden flex flex-col justify-between shrink-0`}
+                    aria-label={t.evalBarAria(evaluationLabel)}
                   >
-                    {file}
-                  </span>
-                ))}
-              </div>
-              <div aria-hidden="true" />
+                    <div
+                      className="absolute inset-x-0 bottom-0 bg-slate-100/85 transition-transform duration-300 ease-out origin-bottom"
+                      style={{
+                        height: '100%',
+                        transform: `scaleY(${Math.max(4, Math.min(96, winPercentages.whitePct)) / 100})`,
+                      }}
+                    />
+                    <span className="relative z-10 text-[11px] font-mono font-bold text-center pt-1 text-slate-100 mix-blend-difference tabular-nums">
+                      {evaluationLabel.startsWith('-') ? evaluationLabel : ''}
+                    </span>
+                    <span className="relative z-10 text-[11px] font-mono font-bold text-center pb-1 text-slate-100 mix-blend-difference tabular-nums">
+                      {!evaluationLabel.startsWith('-') ? evaluationLabel : ''}
+                    </span>
+                  </div>
+                )}
 
-              <div className="grid grid-rows-8 items-center">
-                {orderedRanks.map((rank) => (
-                  <span
-                    key={`left-${rank}`}
-                    className={`text-center ${
-                      isOversized ? 'text-[10px] sm:text-xs' : 'text-[10px] sm:text-xs'
-                    } font-mono font-semibold text-slate-300 leading-none`}
+                <div className="flex-1 min-w-0 select-none">
+                  <div
+                    className={`relative grid ${
+                      isOversized
+                        ? 'grid-cols-[22px_1fr_22px] grid-rows-[22px_1fr_22px]'
+                        : 'grid-cols-[20px_1fr_20px] grid-rows-[20px_1fr_20px]'
+                    } bg-[#0B101B]/90 border border-slate-700/80 rounded-xl p-1 shadow-xl`}
                   >
-                    {rank}
-                  </span>
-                ))}
-              </div>
+                    <div aria-hidden="true" />
+                    <div className="grid grid-cols-8 items-center">
+                      {orderedFiles.map((file) => (
+                        <span
+                          key={`top-${file}`}
+                          className="text-center text-xs font-mono font-semibold text-slate-300 leading-none"
+                        >
+                          {file}
+                        </span>
+                      ))}
+                    </div>
+                    <div aria-hidden="true" />
+
+                    <div className="grid grid-rows-8 items-center">
+                      {orderedRanks.map((rank) => (
+                        <span
+                          key={`left-${rank}`}
+                          className="text-center text-xs font-mono font-semibold text-slate-300 leading-none"
+                        >
+                          {rank}
+                        </span>
+                      ))}
+                    </div>
 
               <div
                 ref={boardGridRef}
@@ -579,43 +557,40 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-rows-8 items-center">
-                {orderedRanks.map((rank) => (
-                  <span
-                    key={`right-${rank}`}
-                    className={`text-center ${
-                      isOversized ? 'text-[10px] sm:text-xs' : 'text-[10px] sm:text-xs'
-                    } font-mono font-semibold text-slate-300 leading-none`}
-                  >
-                    {rank}
-                  </span>
-                ))}
-              </div>
+                    <div className="grid grid-rows-8 items-center">
+                      {orderedRanks.map((rank) => (
+                        <span
+                          key={`right-${rank}`}
+                          className="text-center text-xs font-mono font-semibold text-slate-300 leading-none"
+                        >
+                          {rank}
+                        </span>
+                      ))}
+                    </div>
 
-              <div aria-hidden="true" />
-              <div className="grid grid-cols-8 items-center">
-                {orderedFiles.map((file) => (
-                  <span
-                    key={`bottom-${file}`}
-                    className={`text-center ${
-                      isOversized ? 'text-[10px] sm:text-xs' : 'text-[10px] sm:text-xs'
-                    } font-mono font-semibold text-slate-300 leading-none`}
-                  >
-                    {file}
-                  </span>
-                ))}
+                    <div aria-hidden="true" />
+                    <div className="grid grid-cols-8 items-center">
+                      {orderedFiles.map((file) => (
+                        <span
+                          key={`bottom-${file}`}
+                          className="text-center text-xs font-mono font-semibold text-slate-300 leading-none"
+                        >
+                          {file}
+                        </span>
+                      ))}
+                    </div>
+                    <div aria-hidden="true" />
+                  </div>
+                </div>
               </div>
-              <div aria-hidden="true" />
+              {shouldShowBars && (
+                <div className="w-full">{renderPlayerStrip(bottomSide, expanded)}</div>
+              )}
             </div>
-          </div>
+          </FittedBoardBox>
         </div>
-        {shouldShowBars && (
-          <div className={rowContainerWidthClass}>
-            {renderPlayerStrip(bottomSide, expanded)}
-          </div>
-        )}
 
-        {/* Floating dragged piece overlay for zero-lag touch & pointer dragging */}
+        {/* Floating dragged piece overlay rendered outside FittedBoardBox CSS transform for exact fixed viewport coordinates */}
         {activeDrag && (
           <div
             aria-hidden="true"
@@ -631,17 +606,17 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
             <ChessPieceSvg piece={activeDrag.piece} className="w-full h-full drop-shadow-xl" />
           </div>
         )}
-      </div>
+      </>
     );
   };
 
   if (activeInternalFullscreen) {
-    return (
+    const fullscreenModal = (
       <div
         role="dialog"
         aria-modal="true"
         aria-label={fullscreenTitle ?? fullscreenCopy.expand}
-        className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#060911] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] flex flex-col overflow-hidden"
+        className="fixed inset-0 z-[100] w-full h-full bg-[#0B0E14] flex flex-col overflow-hidden"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -678,11 +653,17 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 min-h-0 w-full p-1 sm:p-2 flex items-center justify-center overflow-hidden [container-type:size]">
+        <div className="flex-1 min-h-0 w-full p-0 flex items-center justify-center overflow-hidden">
           {renderBoardRow(true)}
         </div>
       </div>
     );
+
+    if (typeof document !== 'undefined') {
+      return createPortal(fullscreenModal, document.body);
+    }
+
+    return fullscreenModal;
   }
 
   return renderBoardRow(effectiveFullscreen);

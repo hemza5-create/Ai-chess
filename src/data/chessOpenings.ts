@@ -1,5 +1,5 @@
 import { Chess } from 'chess.js';
-import type { SupportedLanguage } from '../i18n/translations.ts';
+import type { BaseLocalizedMap } from '../i18n/translations.ts';
 
 export type OpeningCategory = 'open' | 'semiOpen' | 'closed' | 'indian' | 'flank';
 
@@ -17,7 +17,7 @@ export interface ChessOpeningDefinition {
   category: OpeningCategory;
   preferredSide: 'w' | 'b';
   moves: string[];
-  localized: Record<SupportedLanguage, OpeningLocalizedContent>;
+  localized: BaseLocalizedMap<OpeningLocalizedContent>;
 }
 
 export interface OpeningTimelineStep {

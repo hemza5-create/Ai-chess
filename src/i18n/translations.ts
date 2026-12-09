@@ -1,4 +1,34 @@
-export type SupportedLanguage = 'ar' | 'en' | 'ru' | 'zh' | 'fr';
+import { PT_TRANSLATIONS } from './locales/pt.ts';
+import { HI_TRANSLATIONS } from './locales/hi.ts';
+import { ID_TRANSLATIONS } from './locales/id.ts';
+import { ES_TRANSLATIONS } from './locales/es.ts';
+import { TR_TRANSLATIONS } from './locales/tr.ts';
+import { DE_TRANSLATIONS } from './locales/de.ts';
+import { IT_TRANSLATIONS } from './locales/it.ts';
+import { FA_TRANSLATIONS } from './locales/fa.ts';
+
+export type SupportedLanguage =
+  | 'ar'
+  | 'en'
+  | 'ru'
+  | 'zh'
+  | 'fr'
+  | 'pt'
+  | 'hi'
+  | 'id'
+  | 'es'
+  | 'tr'
+  | 'de'
+  | 'it'
+  | 'fa';
+
+export type BaseLanguage = 'ar' | 'en' | 'ru' | 'zh' | 'fr';
+
+export type BaseLocalizedMap<T> = Record<BaseLanguage, T> & Partial<Record<SupportedLanguage, T>>;
+
+export function resolveLocalized<T>(map: BaseLocalizedMap<T>, lang: SupportedLanguage): T {
+  return map[lang] ?? map.en ?? map.ar;
+}
 
 export interface LanguageMeta {
   code: SupportedLanguage;
@@ -49,6 +79,70 @@ export const SUPPORTED_LANGUAGES: LanguageMeta[] = [
     dir: 'ltr',
     locale: 'fr-FR',
     aiLanguageName: 'French',
+  },
+  {
+    code: 'pt',
+    nativeName: 'Português',
+    shortCode: 'PT',
+    dir: 'ltr',
+    locale: 'pt-PT',
+    aiLanguageName: 'Portuguese',
+  },
+  {
+    code: 'hi',
+    nativeName: 'हिन्दी',
+    shortCode: 'HI',
+    dir: 'ltr',
+    locale: 'hi-IN',
+    aiLanguageName: 'Hindi',
+  },
+  {
+    code: 'id',
+    nativeName: 'Bahasa Indonesia',
+    shortCode: 'ID',
+    dir: 'ltr',
+    locale: 'id-ID',
+    aiLanguageName: 'Indonesian',
+  },
+  {
+    code: 'es',
+    nativeName: 'Español',
+    shortCode: 'ES',
+    dir: 'ltr',
+    locale: 'es-ES',
+    aiLanguageName: 'Spanish',
+  },
+  {
+    code: 'tr',
+    nativeName: 'Türkçe',
+    shortCode: 'TR',
+    dir: 'ltr',
+    locale: 'tr-TR',
+    aiLanguageName: 'Turkish',
+  },
+  {
+    code: 'de',
+    nativeName: 'Deutsch',
+    shortCode: 'DE',
+    dir: 'ltr',
+    locale: 'de-DE',
+    aiLanguageName: 'German',
+  },
+  {
+    code: 'it',
+    nativeName: 'Italiano',
+    shortCode: 'IT',
+    dir: 'ltr',
+    locale: 'it-IT',
+    aiLanguageName: 'Italian',
+  },
+  {
+    code: 'fa',
+    nativeName: 'فارسی',
+    shortCode: 'FA',
+    dir: 'rtl',
+    locale: 'fa-IR',
+    aiLanguageName: 'Persian',
   },
 ];
 
@@ -3175,6 +3269,14 @@ def analyze_and_explain(uci_move):
     keyVaultStatusRetired: 'Retirée et effacée',
     keyVaultAuditTitle: 'Journal des époques et chaîne de rotation',
   },
+  pt: PT_TRANSLATIONS,
+  hi: HI_TRANSLATIONS,
+  id: ID_TRANSLATIONS,
+  es: ES_TRANSLATIONS,
+  tr: TR_TRANSLATIONS,
+  de: DE_TRANSLATIONS,
+  it: IT_TRANSLATIONS,
+  fa: FA_TRANSLATIONS,
 };
 
 export type GameOverKey =
@@ -3225,6 +3327,70 @@ const GAME_OVER_LABELS: Record<SupportedLanguage, Record<GameOverKey, string>> =
     threefold: 'Nulle par triple répétition',
     insufficient: 'Nulle par matériel insuffisant',
     draw: 'Partie nulle',
+  },
+  pt: {
+    checkmate_black: 'Xeque-mate — Pretas vencem',
+    checkmate_white: 'Xeque-mate — Brancas vencem',
+    stalemate: 'Empate por Afogamento',
+    threefold: 'Empate por Tripla Repetição',
+    insufficient: 'Empate por Material Insuficiente',
+    draw: 'Empate',
+  },
+  hi: {
+    checkmate_black: 'शहमात — काला पक्ष जीता',
+    checkmate_white: 'शहमात — सफ़ेद पक्ष जीता',
+    stalemate: 'स्टेलमेट से ड्रॉ',
+    threefold: 'तीन बार दोहराव से ड्रॉ',
+    insufficient: 'अपर्याप्त मोहरों से ड्रॉ',
+    draw: 'ड्रॉ',
+  },
+  id: {
+    checkmate_black: 'Skakmat — Hitam menang',
+    checkmate_white: 'Skakmat — Putih menang',
+    stalemate: 'Seri karena Pat (Stalemate)',
+    threefold: 'Seri karena Pengulangan Tiga Kali',
+    insufficient: 'Seri karena Materi Tidak Cukup',
+    draw: 'Seri',
+  },
+  es: {
+    checkmate_black: 'Jaque mate — Ganan las negras',
+    checkmate_white: 'Jaque mate — Ganan las blancas',
+    stalemate: 'Tablas por Ahogado',
+    threefold: 'Tablas por Triple Repetición',
+    insufficient: 'Tablas por Material Insuficiente',
+    draw: 'Tablas',
+  },
+  tr: {
+    checkmate_black: 'Şah Mat — Siyah kazandı',
+    checkmate_white: 'Şah Mat — Beyaz kazandı',
+    stalemate: 'Pat nedeniyle Berabere',
+    threefold: 'Üçlü Tekrar ile Berabere',
+    insufficient: 'Yetersiz Materyal ile Berabere',
+    draw: 'Berabere',
+  },
+  de: {
+    checkmate_black: 'Schachmatt — Schwarz gewinnt',
+    checkmate_white: 'Schachmatt — Weiß gewinnt',
+    stalemate: 'Remis durch Patt',
+    threefold: 'Remis durch dreifache Stellungswiederholung',
+    insufficient: 'Remis durch unzureichendes Material',
+    draw: 'Remis',
+  },
+  it: {
+    checkmate_black: 'Scacco matto — Vince il Nero',
+    checkmate_white: 'Scacco matto — Vince il Bianco',
+    stalemate: 'Patta per Stallo',
+    threefold: 'Patta per Triplice Ripetizione',
+    insufficient: 'Patta per Materiale Insufficiente',
+    draw: 'Patta',
+  },
+  fa: {
+    checkmate_black: 'کیش و مات — سیاه برنده شد',
+    checkmate_white: 'کیش و مات — سفید برنده شد',
+    stalemate: 'تساوی با پات (Stalemate)',
+    threefold: 'تساوی با تکرار سه‌باره وضعیت',
+    insufficient: 'تساوی به دلیل کمبود مهره',
+    draw: 'مساوی',
   },
 };
 

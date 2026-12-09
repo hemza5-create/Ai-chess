@@ -1,4 +1,4 @@
-import type { SupportedLanguage } from '../i18n/translations.ts';
+import type { BaseLocalizedMap } from '../i18n/translations.ts';
 
 export type CoachTacticId = 'fork' | 'pin' | 'discovered' | 'mateIn1' | 'backRank';
 
@@ -17,7 +17,7 @@ export interface CoachDrill {
   solutionUci: string;
   solutionSan: string;
   targetSideLabel: 'w' | 'b';
-  localized: Record<SupportedLanguage, CoachLocalizedCopy>;
+  localized: BaseLocalizedMap<CoachLocalizedCopy>;
 }
 
 export const COACH_DRILLS: CoachDrill[] = [

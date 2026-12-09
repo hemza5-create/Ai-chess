@@ -34,6 +34,14 @@ const CLOSE_LABEL: Record<SupportedLanguage, string> = {
   fr: 'Fermer le chat',
   ru: 'Закрыть чат',
   zh: '关闭聊天',
+  pt: 'Fechar chat',
+  hi: 'चैट बंद करें',
+  id: 'Tutup obrolan',
+  es: 'Cerrar chat',
+  tr: 'Sohbeti kapat',
+  de: 'Chat schließen',
+  it: 'Chiudi chat',
+  fa: 'بستن گفتگو',
 };
 
 const OPEN_LABEL: Record<SupportedLanguage, string> = {
@@ -42,6 +50,14 @@ const OPEN_LABEL: Record<SupportedLanguage, string> = {
   fr: 'Ouvrir le chat du match',
   ru: 'Открыть чат матча',
   zh: '打开对局聊天',
+  pt: 'Abrir chat da partida',
+  hi: 'मैच चैट खोलें',
+  id: 'Buka obrolan pertandingan',
+  es: 'Abrir chat de la partida',
+  tr: 'Maç sohbetini aç',
+  de: 'Match-Chat öffnen',
+  it: 'Apri chat della partita',
+  fa: 'باز کردن گفتگوی بازی',
 };
 
 export const FloatingMatchChatBubble: React.FC<FloatingMatchChatBubbleProps> = ({

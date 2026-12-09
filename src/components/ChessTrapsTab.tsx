@@ -35,7 +35,7 @@ import {
 } from '../data/chessTrapsBank.ts';
 import { localStockfishEngine } from '../engine/localStockfishEngine.ts';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
-import type { SupportedLanguage } from '../i18n/translations.ts';
+import { resolveLocalized, type SupportedLanguage } from '../i18n/translations.ts';
 import type { BoardOrientation, StockfishAnalysisResult } from '../types/chess.ts';
 import { playMoveTapSound, unlockAudioContext } from '../utils/soundEffects.ts';
 import { TacticalBoard } from './TacticalBoard.tsx';
@@ -528,6 +528,654 @@ const COPY_BY_LANG: Record<SupportedLanguage, TrapsCopy> = {
     trapsCatalogTitle: '陷阱目录',
     hintActive: (from, to) => `提示: ${from} → ${to}`,
   },
+  pt: {
+    heading: 'Estúdio de Armadilhas Táticas',
+    subtitle: 'Mais de 50 armadilhas organizadas por abertura com PGN/SAN passo a passo, análise de erros graves e modo de desafio interativo.',
+    masteredProgress: (done, total) => `Dominadas: ${done} / ${total}`,
+    masteredBadge: 'Dominada',
+    searchPlaceholder: 'Buscar armadilha por título ou abertura...',
+    clearSearch: 'Limpar busca',
+    resetFilters: 'Redefinir Filtros',
+    noMatchingTraps: 'Nenhuma armadilha corresponde aos filtros ativos.',
+    filterOpeningAll: 'Todas as Aberturas',
+    openingGroups: {
+      italian: 'Abertura Italiana',
+      sicilian: 'Defesa Siciliana',
+      queensGambit: 'Gambito da Dama',
+      ruyLopez: 'Abertura Espanhola',
+      french: 'Defesa Francesa',
+      caroKann: 'Caro-Kann',
+      indian: 'Defesas Indianas',
+      openGambits: 'Gambitos Abertos',
+    },
+    filterSideAll: 'Ambos os Lados',
+    filterSideWhite: 'Armadilhas das Brancas',
+    filterSideBlack: 'Armadilhas das Pretas',
+    filterCatAll: 'Todas as Categorias',
+    filterCategories: {
+      mating: 'Armadilhas de Mate',
+      material: 'Ganho de Material / Dama',
+      gambit: 'Armadilhas de Gambito',
+    },
+    filterDiffAll: 'Todos os Níveis',
+    difficultyLabels: {
+      beginner: 'Iniciante',
+      intermediate: 'Intermediário',
+      advanced: 'Avançado',
+    },
+    modeWalkthrough: 'Explicação Guiada',
+    modePractice: 'Quiz da Armadilha',
+    sideWhiteBadge: 'Armadilha para Brancas',
+    sideBlackBadge: 'Armadilha para Pretas',
+    prevTrap: 'Anterior',
+    nextTrap: 'Próxima',
+    flipBoard: 'Girar Tabuleiro',
+    autoPlay: 'Reprodução Auto',
+    pausePlay: 'Pausar',
+    jumpToTrap: 'Ponto da Armadilha',
+    resetStart: 'Início',
+    stepBack: 'Voltar',
+    stepForward: 'Avançar',
+    hintBtn: 'Dica',
+    retryPractice: 'Tentar de Novo',
+    analyzePosBtn: 'Avaliação Stockfish 19',
+    analyzingLabel: 'Analisando...',
+    previewDefenseBtn: 'Ver Defesa Segura',
+    exitDefensePreviewBtn: 'Voltar à Linha da Armadilha',
+    defensePreviewBanner: (san) => `Visualizando defesa segura no lugar do erro: ${san}`,
+    tacticalIdeaTitle: 'Ideia Tática',
+    pgnLabel: 'Linha PGN / SAN Completa',
+    copyPgnBtn: 'Copiar PGN',
+    copiedPgnBtn: 'Copiado',
+    timelineTitle: 'Reprodução Passo a Passo',
+    startPosLabel: 'Início',
+    roleBait: 'Isca',
+    roleBlunder: 'Erro Grave',
+    rolePunish: 'Lance Decisivo',
+    baitTitle: '1. A Isca e o Erro do Oponente',
+    blunderMoveTitle: 'Erro do Oponente',
+    jumpToBlunderBtn: 'Ver Erro',
+    punishTitle: '2. Como Explorar (Lance Decisivo)',
+    tryNowBtn: 'Testar Agora',
+    defenseTitle: '3. Como Evitar / Defender',
+    practicePrompt: (sideName, blunderMove) =>
+      blunderMove
+        ? `Após o erro (${blunderMove}), vez das ${sideName} — encontre o lance decisivo da armadilha!`
+        : `Vez das ${sideName} — encontre o lance decisivo da armadilha!`,
+    practiceOpponentReply: 'Oponente respondendo...',
+    practiceContinue: 'Belo lance! Continue a punição tática.',
+    practiceSolved: 'Dominada! Você encontrou a sequência decisiva da armadilha.',
+    practiceWrong: 'Não é o lance da armadilha — tente novamente ou toque em Dica.',
+    trapsCatalogTitle: 'Catálogo de Armadilhas',
+    hintActive: (from, to) => `Dica: mova de ${from} para ${to}`,
+  },
+  hi: {
+    heading: 'सामरिक शतरंज जाल स्टूडियो',
+    subtitle: '50 से अधिक ओपनिंग जाल: चरण-दर-चरण PGN/SAN प्लेबैक, बड़ी भूल की व्याख्या और इंटरैक्टिव अभ्यास।',
+    masteredProgress: (done, total) => `महारत: ${done} / ${total}`,
+    masteredBadge: 'महारत हासिल',
+    searchPlaceholder: 'नाम या ओपनिंग से जाल खोजें...',
+    clearSearch: 'खोज साफ़ करें',
+    resetFilters: 'फ़िल्टर रीसेट करें',
+    noMatchingTraps: 'सक्रिय फ़िल्टर से कोई जाल मेल नहीं खाता।',
+    filterOpeningAll: 'सभी ओपनिंग',
+    openingGroups: {
+      italian: 'इटैलियन गेम',
+      sicilian: 'सिसिलियन डिफेंस',
+      queensGambit: 'क्वीन्स गैम्बिट',
+      ruyLopez: 'रुई लोपेज़',
+      french: 'फ्रेंच डिफेंस',
+      caroKann: 'कारो-कान',
+      indian: 'इंडियन डिफेंस',
+      openGambits: 'ओपन गैम्बिट्स',
+    },
+    filterSideAll: 'दोनों पक्ष',
+    filterSideWhite: 'सफ़ेद के जाल',
+    filterSideBlack: 'काले के जाल',
+    filterCatAll: 'सभी श्रेणियाँ',
+    filterCategories: {
+      mating: 'चेकमेट जाल',
+      material: 'मोहरा / रानी लाभ जाल',
+      gambit: 'गैम्बिट जाल',
+    },
+    filterDiffAll: 'सभी स्तर',
+    difficultyLabels: {
+      beginner: 'शुरुआती',
+      intermediate: 'मध्यम',
+      advanced: 'उन्नत',
+    },
+    modeWalkthrough: 'क्रमबद्ध व्याख्या',
+    modePractice: 'जाल क्विज़ (चाल खोजें)',
+    sideWhiteBadge: 'सफ़ेद के लिए जाल',
+    sideBlackBadge: 'काले के लिए जाल',
+    prevTrap: 'पिछला',
+    nextTrap: 'अगला',
+    flipBoard: 'बिसात पलटें',
+    autoPlay: 'ऑटो प्ले',
+    pausePlay: 'रोकें',
+    jumpToTrap: 'जाल बिंदु',
+    resetStart: 'प्रारंभ',
+    stepBack: 'पीछे',
+    stepForward: 'आगे',
+    hintBtn: 'संकेत',
+    retryPractice: 'पुनः प्रयास करें',
+    analyzePosBtn: 'Stockfish 19 मूल्यांकन',
+    analyzingLabel: 'विश्लेषण...',
+    previewDefenseBtn: 'सुरक्षित बचाव देखें',
+    exitDefensePreviewBtn: 'जाल लाइन पर लौटें',
+    defensePreviewBanner: (san) => `भूल के बजाय सुरक्षित बचाव का पूर्वावलोकन: ${san}`,
+    tacticalIdeaTitle: 'सामरिक विचार',
+    pgnLabel: 'पूर्ण PGN / SAN क्रम',
+    copyPgnBtn: 'PGN कॉपी करें',
+    copiedPgnBtn: 'कॉपी हो गया',
+    timelineTitle: 'चरण-दर-चरण प्लेबैक',
+    startPosLabel: 'प्रारंभ',
+    roleBait: 'चारे की चाल',
+    roleBlunder: 'बड़ी भूल',
+    rolePunish: 'निर्णायक चाल',
+    baitTitle: '1. प्रलोभन और प्रतिद्वंद्वी की भूल',
+    blunderMoveTitle: 'प्रतिद्वंद्वी की भूल',
+    jumpToBlunderBtn: 'भूल देखें',
+    punishTitle: '2. दंडित कैसे करें (निर्णायक चाल)',
+    tryNowBtn: 'खुद को परखें',
+    defenseTitle: '3. जाल से कैसे बचें?',
+    practicePrompt: (sideName, blunderMove) =>
+      blunderMove
+        ? `प्रतिद्वंद्वी की भूल (${blunderMove}) के बाद ${sideName} की बारी — बिसात पर निर्णायक जाल चाल खोजें!`
+        : `${sideName} की बारी — बिसात पर निर्णायक जाल चाल खोजें!`,
+    practiceOpponentReply: 'प्रतिद्वंद्वी का जवाब...',
+    practiceContinue: 'शानदार चाल! सामरिक दंड जारी रखें।',
+    practiceSolved: 'बढ़िया! आपने निर्णायक जाल क्रम खोज लिया।',
+    practiceWrong: 'सही जाल चाल नहीं है — फिर कोशिश करें या संकेत दबाएँ।',
+    trapsCatalogTitle: 'ओपनिंग जाल सूची',
+    hintActive: (from, to) => `संकेत: ${from} से ${to} पर चलें`,
+  },
+  id: {
+    heading: 'Studio Jebakan Taktis Catur',
+    subtitle: 'Lebih dari 50 jebakan pembukaan lengkap dengan pemutaran PGN/SAN bertahap, analisis blunder, dan mode kuis interaktif.',
+    masteredProgress: (done, total) => `Dikuasai: ${done} / ${total}`,
+    masteredBadge: 'Dikuasai',
+    searchPlaceholder: 'Cari jebakan berdasarkan nama atau pembukaan...',
+    clearSearch: 'Hapus pencarian',
+    resetFilters: 'Atur Ulang Filter',
+    noMatchingTraps: 'Tidak ada jebakan yang cocok dengan filter aktif.',
+    filterOpeningAll: 'Semua Pembukaan',
+    openingGroups: {
+      italian: 'Permainan Italia',
+      sicilian: 'Pertahanan Sisilia',
+      queensGambit: 'Gambit Menteri',
+      ruyLopez: 'Ruy Lopez',
+      french: 'Pertahanan Prancis',
+      caroKann: 'Caro-Kann',
+      indian: 'Pertahanan India',
+      openGambits: 'Gambit Terbuka',
+    },
+    filterSideAll: 'Semua Sisi',
+    filterSideWhite: 'Jebakan Putih',
+    filterSideBlack: 'Jebakan Hitam',
+    filterCatAll: 'Semua Kategori',
+    filterCategories: {
+      mating: 'Jebakan Skakmat',
+      material: 'Jebakan Materi & Menteri',
+      gambit: 'Jebakan Gambit',
+    },
+    filterDiffAll: 'Semua Tingkat',
+    difficultyLabels: {
+      beginner: 'Pemula',
+      intermediate: 'Menengah',
+      advanced: 'Mahir',
+    },
+    modeWalkthrough: 'Panduan Bertahap',
+    modePractice: 'Kuis Jebakan',
+    sideWhiteBadge: 'Jebakan untuk Putih',
+    sideBlackBadge: 'Jebakan untuk Hitam',
+    prevTrap: 'Sebelumnya',
+    nextTrap: 'Berikutnya',
+    flipBoard: 'Putar Papan',
+    autoPlay: 'Putar Otomatis',
+    pausePlay: 'Jeda',
+    jumpToTrap: 'Titik Jebakan',
+    resetStart: 'Awal',
+    stepBack: 'Mundur',
+    stepForward: 'Maju',
+    hintBtn: 'Petunjuk',
+    retryPractice: 'Coba Lagi',
+    analyzePosBtn: 'Evaluasi Stockfish 19',
+    analyzingLabel: 'Menganalisis...',
+    previewDefenseBtn: 'Lihat Pertahanan Aman',
+    exitDefensePreviewBtn: 'Kembali ke Jalur Jebakan',
+    defensePreviewBanner: (san) => `Pratinjau pertahanan aman alih-alih blunder: ${san}`,
+    tacticalIdeaTitle: 'Ide Taktis',
+    pgnLabel: 'Jalur PGN / SAN Lengkap',
+    copyPgnBtn: 'Salin PGN',
+    copiedPgnBtn: 'Disalin',
+    timelineTitle: 'Pemutaran Langkah demi Langkah',
+    startPosLabel: 'Mulai',
+    roleBait: 'Umpan',
+    roleBlunder: 'Blunder',
+    rolePunish: 'Langkah Penentu',
+    baitTitle: '1. Umpan & Blunder Lawan',
+    blunderMoveTitle: 'Blunder Lawan',
+    jumpToBlunderBtn: 'Lihat Blunder',
+    punishTitle: '2. Cara Menghukum (Langkah Penentu)',
+    tryNowBtn: 'Uji Diri Anda',
+    defenseTitle: '3. Cara Menghindar / Bertahan',
+    practicePrompt: (sideName, blunderMove) =>
+      blunderMove
+        ? `Setelah blunder lawan (${blunderMove}), giliran ${sideName} — temukan langkah jebakan penentu!`
+        : `Giliran ${sideName} — temukan langkah jebakan penentu!`,
+    practiceOpponentReply: 'Lawan merespons...',
+    practiceContinue: 'Bagus! Lanjutkan hukuman taktis.',
+    practiceSolved: 'Dikuasai! Anda menemukan urutan jebakan penentu.',
+    practiceWrong: 'Bukan langkah jebakan — coba lagi atau ketuk Petunjuk.',
+    trapsCatalogTitle: 'Katalog Jebakan Pembukaan',
+    hintActive: (from, to) => `Petunjuk: pindahkan dari ${from} ke ${to}`,
+  },
+  es: {
+    heading: 'Estudio de Trampas Tácticas',
+    subtitle: 'Más de 50 trampas de apertura organizadas por familia con reproducción PGN/SAN paso a paso, análisis de errores graves y modo desafío.',
+    masteredProgress: (done, total) => `Dominadas: ${done} / ${total}`,
+    masteredBadge: 'Dominada',
+    searchPlaceholder: 'Buscar trampa por título o apertura...',
+    clearSearch: 'Limpiar búsqueda',
+    resetFilters: 'Restablecer Filtros',
+    noMatchingTraps: 'No hay trampas que coincidan con los filtros activos.',
+    filterOpeningAll: 'Todas las Aperturas',
+    openingGroups: {
+      italian: 'Apertura Italiana',
+      sicilian: 'Defensa Siciliana',
+      queensGambit: 'Gambito de Dama',
+      ruyLopez: 'Apertura Española',
+      french: 'Defensa Francesa',
+      caroKann: 'Caro-Kann',
+      indian: 'Defensas Indias',
+      openGambits: 'Gambitos Abiertos',
+    },
+    filterSideAll: 'Ambos Bandos',
+    filterSideWhite: 'Trampas de Blancas',
+    filterSideBlack: 'Trampas de Negras',
+    filterCatAll: 'Todas las Categorías',
+    filterCategories: {
+      mating: 'Trampas de Mate',
+      material: 'Ganancia de Material / Dama',
+      gambit: 'Trampas de Gambito',
+    },
+    filterDiffAll: 'Todos los Niveles',
+    difficultyLabels: {
+      beginner: 'Principiante',
+      intermediate: 'Intermedio',
+      advanced: 'Avanzado',
+    },
+    modeWalkthrough: 'Recorrido Guiado',
+    modePractice: 'Quiz de Trampa',
+    sideWhiteBadge: 'Trampa para Blancas',
+    sideBlackBadge: 'Trampa para Negras',
+    prevTrap: 'Anterior',
+    nextTrap: 'Siguiente',
+    flipBoard: 'Girar Tablero',
+    autoPlay: 'Reproducción Auto',
+    pausePlay: 'Pausar',
+    jumpToTrap: 'Punto Clave',
+    resetStart: 'Inicio',
+    stepBack: 'Atrás',
+    stepForward: 'Adelante',
+    hintBtn: 'Pista',
+    retryPractice: 'Reintentar',
+    analyzePosBtn: 'Evaluación Stockfish 19',
+    analyzingLabel: 'Analizando...',
+    previewDefenseBtn: 'Ver Defensa Segura',
+    exitDefensePreviewBtn: 'Volver a la Trampa',
+    defensePreviewBanner: (san) => `Previsualizando defensa segura en lugar del error: ${san}`,
+    tacticalIdeaTitle: 'Idea Táctica',
+    pgnLabel: 'Línea PGN / SAN Completa',
+    copyPgnBtn: 'Copiar PGN',
+    copiedPgnBtn: 'Copiado',
+    timelineTitle: 'Reproducción Paso a Paso',
+    startPosLabel: 'Inicio',
+    roleBait: 'Cebo',
+    roleBlunder: 'Error Grave',
+    rolePunish: 'Jugada Decisiva',
+    baitTitle: '1. El Cebo y el Error del Rival',
+    blunderMoveTitle: 'Error del Rival',
+    jumpToBlunderBtn: 'Ver Error',
+    punishTitle: '2. Cómo Explotar (Jugada Decisiva)',
+    tryNowBtn: 'Ponte a Prueba',
+    defenseTitle: '3. Cómo Evitar / Defenderse',
+    practicePrompt: (sideName, blunderMove) =>
+      blunderMove
+        ? `Tras el error (${blunderMove}), turno de ${sideName} — ¡encuentra la jugada decisiva!`
+        : `Turno de ${sideName} — ¡encuentra la jugada decisiva!`,
+    practiceOpponentReply: 'El rival responde...',
+    practiceContinue: '¡Bien hecho! Continúa el castigo táctico.',
+    practiceSolved: '¡Dominada! Encontraste la secuencia ganadora de la trampa.',
+    practiceWrong: 'No es la jugada de la trampa — inténtalo de nuevo o usa Pista.',
+    trapsCatalogTitle: 'Catálogo de Trampas de Apertura',
+    hintActive: (from, to) => `Pista: mueve de ${from} a ${to}`,
+  },
+  tr: {
+    heading: 'Taktik Satranç Tuzakları Stüdyosu',
+    subtitle: 'Açılış ailesine göre düzenlenmiş 50’den fazla tuzak: adım adım PGN/SAN oynatma, büyük hata analizi ve etkileşimli test modu.',
+    masteredProgress: (done, total) => `Uzmanlaşılan: ${done} / ${total}`,
+    masteredBadge: 'Uzmanlaşıldı',
+    searchPlaceholder: 'Tuzak adı veya açılışa göre ara...',
+    clearSearch: 'Aramayı temizle',
+    resetFilters: 'Filtreleri Sıfırla',
+    noMatchingTraps: 'Etkin filtrelere uyan tuzak bulunamadı.',
+    filterOpeningAll: 'Tüm Açılışlar',
+    openingGroups: {
+      italian: 'İtalyan Açılışı',
+      sicilian: 'Sicilya Savunması',
+      queensGambit: 'Vezir Gambiti',
+      ruyLopez: 'İspanyol Açılışı',
+      french: 'Fransız Savunması',
+      caroKann: 'Caro-Kann',
+      indian: 'Hint Savunmaları',
+      openGambits: 'Açık Gambitler',
+    },
+    filterSideAll: 'Her İki Taraf',
+    filterSideWhite: 'Beyaz Tuzakları',
+    filterSideBlack: 'Siyah Tuzakları',
+    filterCatAll: 'Tüm Kategoriler',
+    filterCategories: {
+      mating: 'Mat Tuzakları',
+      material: 'Taş ve Vezir Kazancı',
+      gambit: 'Gambit Tuzakları',
+    },
+    filterDiffAll: 'Tüm Seviyeler',
+    difficultyLabels: {
+      beginner: 'Başlangıç',
+      intermediate: 'Orta',
+      advanced: 'İleri',
+    },
+    modeWalkthrough: 'Adım Adım Anlatım',
+    modePractice: 'Tuzak Testi (Hamleyi Bul)',
+    sideWhiteBadge: 'Beyaz İçin Tuzak',
+    sideBlackBadge: 'Siyah İçin Tuzak',
+    prevTrap: 'Önceki',
+    nextTrap: 'Sonraki',
+    flipBoard: 'Tahtayı Çevir',
+    autoPlay: 'Otomatik Oynat',
+    pausePlay: 'Duraklat',
+    jumpToTrap: 'Tuzak Noktası',
+    resetStart: 'Başlangıç',
+    stepBack: 'Geri',
+    stepForward: 'İleri',
+    hintBtn: 'İpucu',
+    retryPractice: 'Tekrar Dene',
+    analyzePosBtn: 'Stockfish 19 Değerlendirmesi',
+    analyzingLabel: 'Analiz ediliyor...',
+    previewDefenseBtn: 'Güvenli Savunmayı Gör',
+    exitDefensePreviewBtn: 'Tuzak Hattına Dön',
+    defensePreviewBanner: (san) => `Hata yerine güvenli savunma önizlemesi: ${san}`,
+    tacticalIdeaTitle: 'Taktik Fikir',
+    pgnLabel: 'Tam PGN / SAN Dizisi',
+    copyPgnBtn: 'PGN Kopyala',
+    copiedPgnBtn: 'Kopyalandı',
+    timelineTitle: 'Adım Adım Oynatma',
+    startPosLabel: 'Başlangıç',
+    roleBait: 'Yem',
+    roleBlunder: 'Büyük Hata',
+    rolePunish: 'Belirleyici Hamle',
+    baitTitle: '1. Yem ve Rakibin Hatası',
+    blunderMoveTitle: 'Rakip Hatası',
+    jumpToBlunderBtn: 'Hatayı Gör',
+    punishTitle: '2. Nasıl Cezalandırılır (Belirleyici Hamle)',
+    tryNowBtn: 'Kendini Test Et',
+    defenseTitle: '3. Nasıl Korunulur / Kaçınılır',
+    practicePrompt: (sideName, blunderMove) =>
+      blunderMove
+        ? `Rakip hatasından (${blunderMove}) sonra sıra ${sideName} tarafında — belirleyici tuzak hamlesini bul!`
+        : `Sıra ${sideName} tarafında — belirleyici tuzak hamlesini bul!`,
+    practiceOpponentReply: 'Rakip yanıt veriyor...',
+    practiceContinue: 'Harika hamle! Taktik cezayı sürdür.',
+    practiceSolved: 'Tamamlandı! Belirleyici tuzak dizisini buldunuz.',
+    practiceWrong: 'Doğru tuzak hamlesi değil — tekrar deneyin veya İpucu’na dokunun.',
+    trapsCatalogTitle: 'Açılış Tuzakları Kataloğu',
+    hintActive: (from, to) => `İpucu: ${from} karesinden ${to} karesine oyna`,
+  },
+  de: {
+    heading: 'Studio für Taktische Schachfallen',
+    subtitle: 'Über 50 Eröffnungsfallen nach Familien sortiert mit Schritt-für-Schritt-PGN/SAN-Wiedergabe, Patzer-Analyse und interaktivem Quiz-Modus.',
+    masteredProgress: (done, total) => `Gemeistert: ${done} / ${total}`,
+    masteredBadge: 'Gemeistert',
+    searchPlaceholder: 'Falle nach Titel oder Eröffnung suchen...',
+    clearSearch: 'Suche löschen',
+    resetFilters: 'Filter zurücksetzen',
+    noMatchingTraps: 'Keine Fallen entsprechen den aktiven Filtern.',
+    filterOpeningAll: 'Alle Eröffnungen',
+    openingGroups: {
+      italian: 'Italienische Partie',
+      sicilian: 'Sizilianische Verteidigung',
+      queensGambit: 'Damengambit',
+      ruyLopez: 'Spanische Partie',
+      french: 'Französische Verteidigung',
+      caroKann: 'Caro-Kann',
+      indian: 'Indische Verteidigungen',
+      openGambits: 'Offene Gambits',
+    },
+    filterSideAll: 'Beide Seiten',
+    filterSideWhite: 'Fallen für Weiß',
+    filterSideBlack: 'Fallen für Schwarz',
+    filterCatAll: 'Alle Kategorien',
+    filterCategories: {
+      mating: 'Mattfallen',
+      material: 'Material- & Damenfallen',
+      gambit: 'Gambitfallen',
+    },
+    filterDiffAll: 'Alle Stufen',
+    difficultyLabels: {
+      beginner: 'Anfänger',
+      intermediate: 'Mittelstufe',
+      advanced: 'Fortgeschritten',
+    },
+    modeWalkthrough: 'Geführte Erklärung',
+    modePractice: 'Fallen-Quiz (Zug finden)',
+    sideWhiteBadge: 'Falle für Weiß',
+    sideBlackBadge: 'Falle für Schwarz',
+    prevTrap: 'Zurück',
+    nextTrap: 'Weiter',
+    flipBoard: 'Brett drehen',
+    autoPlay: 'Auto-Wiedergabe',
+    pausePlay: 'Pause',
+    jumpToTrap: 'Fallen-Punkt',
+    resetStart: 'Start',
+    stepBack: 'Zurück',
+    stepForward: 'Vor',
+    hintBtn: 'Hinweis',
+    retryPractice: 'Neu versuchen',
+    analyzePosBtn: 'Stockfish 19 Bewertung',
+    analyzingLabel: 'Analysiert...',
+    previewDefenseBtn: 'Sichere Verteidigung ansehen',
+    exitDefensePreviewBtn: 'Zurück zur Falle',
+    defensePreviewBanner: (san) => `Vorschau der sicheren Verteidigung statt Patzer: ${san}`,
+    tacticalIdeaTitle: 'Taktische Idee',
+    pgnLabel: 'Vollständige PGN / SAN-Folge',
+    copyPgnBtn: 'PGN kopieren',
+    copiedPgnBtn: 'Kopiert',
+    timelineTitle: 'Schrittweise Wiedergabe',
+    startPosLabel: 'Start',
+    roleBait: 'Köder',
+    roleBlunder: 'Patzer',
+    rolePunish: 'Entscheidungszug',
+    baitTitle: '1. Der Köder & Fehler des Gegners',
+    blunderMoveTitle: 'Patzer des Gegners',
+    jumpToBlunderBtn: 'Fehler zeigen',
+    punishTitle: '2. Ausnutzung (Entscheidender Zug)',
+    tryNowBtn: 'Jetzt testen',
+    defenseTitle: '3. Wie man die Falle vermeidet',
+    practicePrompt: (sideName, blunderMove) =>
+      blunderMove
+        ? `Nach dem Fehler (${blunderMove}) ist ${sideName} am Zug — finde den entscheidenden Fallenzug!`
+        : `${sideName} ist am Zug — finde den entscheidenden Fallenzug!`,
+    practiceOpponentReply: 'Gegner antwortet...',
+    practiceContinue: 'Starker Zug! Setze die taktische Bestrafung fort.',
+    practiceSolved: 'Gemeistert! Du hast die entscheidende Zugfolge gefunden.',
+    practiceWrong: 'Nicht der Fallenzug — versuche es erneut oder tippe auf Hinweis.',
+    trapsCatalogTitle: 'Katalog der Eröffnungsfallen',
+    hintActive: (from, to) => `Hinweis: ziehe von ${from} nach ${to}`,
+  },
+  it: {
+    heading: 'Studio delle Trappole Tattiche',
+    subtitle: 'Oltre 50 trappole di apertura organizzate per famiglia con riproduzione PGN/SAN passo-passo, analisi dell’errore e modalità quiz.',
+    masteredProgress: (done, total) => `Padroneggiate: ${done} / ${total}`,
+    masteredBadge: 'Padroneggiata',
+    searchPlaceholder: 'Cerca trappola per titolo o apertura...',
+    clearSearch: 'Cancella ricerca',
+    resetFilters: 'Reimposta Filtri',
+    noMatchingTraps: 'Nessuna trappola corrisponde ai filtri attivi.',
+    filterOpeningAll: 'Tutte le Aperture',
+    openingGroups: {
+      italian: 'Partita Italiana',
+      sicilian: 'Difesa Siciliana',
+      queensGambit: 'Gambetto di Donna',
+      ruyLopez: 'Partita Spagnola',
+      french: 'Difesa Francese',
+      caroKann: 'Caro-Kann',
+      indian: 'Difese Indiane',
+      openGambits: 'Gambetti Aperti',
+    },
+    filterSideAll: 'Entrambi i Lati',
+    filterSideWhite: 'Trappole del Bianco',
+    filterSideBlack: 'Trappole del Nero',
+    filterCatAll: 'Tutte le Categorie',
+    filterCategories: {
+      mating: 'Trappole di Matto',
+      material: 'Guadagno di Materiale / Donna',
+      gambit: 'Trappole di Gambetto',
+    },
+    filterDiffAll: 'Tutti i Livelli',
+    difficultyLabels: {
+      beginner: 'Principiante',
+      intermediate: 'Intermedio',
+      advanced: 'Avanzato',
+    },
+    modeWalkthrough: 'Percorso Guidato',
+    modePractice: 'Quiz Trappola',
+    sideWhiteBadge: 'Trappola per il Bianco',
+    sideBlackBadge: 'Trappola per il Nero',
+    prevTrap: 'Precedente',
+    nextTrap: 'Successiva',
+    flipBoard: 'Inverti Scacchiera',
+    autoPlay: 'Riproduci Auto',
+    pausePlay: 'Pausa',
+    jumpToTrap: 'Punto Chiave',
+    resetStart: 'Inizio',
+    stepBack: 'Indietro',
+    stepForward: 'Avanti',
+    hintBtn: 'Suggerimento',
+    retryPractice: 'Riprova',
+    analyzePosBtn: 'Valutazione Stockfish 19',
+    analyzingLabel: 'Analisi...',
+    previewDefenseBtn: 'Vedi Difesa Sicura',
+    exitDefensePreviewBtn: 'Torna alla Trappola',
+    defensePreviewBanner: (san) => `Anteprima della difesa sicura anziché dell’errore: ${san}`,
+    tacticalIdeaTitle: 'Idea Tattica',
+    pgnLabel: 'Linea PGN / SAN Completa',
+    copyPgnBtn: 'Copia PGN',
+    copiedPgnBtn: 'Copiato',
+    timelineTitle: 'Riproduzione Passo-Passo',
+    startPosLabel: 'Inizio',
+    roleBait: 'Esca',
+    roleBlunder: 'Errore Grave',
+    rolePunish: 'Mossa Decisiva',
+    baitTitle: '1. L’Esca e l’Errore dell’Avversario',
+    blunderMoveTitle: 'Errore Avversario',
+    jumpToBlunderBtn: 'Vedi Errore',
+    punishTitle: '2. Come Punire (Mossa Decisiva)',
+    tryNowBtn: 'Mettiti alla Prova',
+    defenseTitle: '3. Come Difendersi / Evitare',
+    practicePrompt: (sideName, blunderMove) =>
+      blunderMove
+        ? `Dopo l’errore (${blunderMove}), tocca a ${sideName} — trova la mossa decisiva!`
+        : `Tocca a ${sideName} — trova la mossa decisiva!`,
+    practiceOpponentReply: 'L’avversario risponde...',
+    practiceContinue: 'Ottima mossa! Continua la punizione tattica.',
+    practiceSolved: 'Padroneggiata! Hai trovato la sequenza decisiva.',
+    practiceWrong: 'Non è la mossa della trappola — riprova o usa Suggerimento.',
+    trapsCatalogTitle: 'Catalogo Trappole di Apertura',
+    hintActive: (from, to) => `Suggerimento: muovi da ${from} a ${to}`,
+  },
+  fa: {
+    heading: 'استودیوی تله‌های تاکتیکی شطرنج',
+    subtitle: 'بیش از ۵۰ تله گشایش طبقه‌بندی‌شده با پخش گام‌به‌گام PGN/SAN، تحلیل اشتباه مرگبار حریف و آزمون تعاملی یافتن حرکت تله.',
+    masteredProgress: (done, total) => `مسلط‌شده: ${done} / ${total}`,
+    masteredBadge: 'مسلط‌شده',
+    searchPlaceholder: 'جستجو با نام تله یا گشایش...',
+    clearSearch: 'پاک کردن جستجو',
+    resetFilters: 'بازنشانی فیلترها',
+    noMatchingTraps: 'هیچ تله‌ای با فیلترهای فعلی مطابقت ندارد.',
+    filterOpeningAll: 'همه گشایش‌ها',
+    openingGroups: {
+      italian: 'گشایش ایتالیایی',
+      sicilian: 'دفاع سیسیلی',
+      queensGambit: 'گامبی وزیر',
+      ruyLopez: 'روی لوپز',
+      french: 'دفاع فرانسوی',
+      caroKann: 'کاروکان',
+      indian: 'دفاع‌های هندی',
+      openGambits: 'گامبی‌های باز',
+    },
+    filterSideAll: 'هر دو رنگ',
+    filterSideWhite: 'تله‌های سفید',
+    filterSideBlack: 'تله‌های سیاه',
+    filterCatAll: 'همه دسته‌ها',
+    filterCategories: {
+      mating: 'تله‌های کیش‌مات سریع',
+      material: 'کسب مهره / وزیر',
+      gambit: 'تله‌های گامبی',
+    },
+    filterDiffAll: 'همه سطوح',
+    difficultyLabels: {
+      beginner: 'مبتدی',
+      intermediate: 'متوسط',
+      advanced: 'پیشرفته',
+    },
+    modeWalkthrough: 'آموزش گام‌به‌گام',
+    modePractice: 'آزمون تله (یافتن حرکت)',
+    sideWhiteBadge: 'تله به نفع سفید',
+    sideBlackBadge: 'تله به نفع سیاه',
+    prevTrap: 'تله قبلی',
+    nextTrap: 'تله بعدی',
+    flipBoard: 'چرخش صفحه',
+    autoPlay: 'پخش خودکار',
+    pausePlay: 'توقف',
+    jumpToTrap: 'نقطه تله',
+    resetStart: 'از ابتدا',
+    stepBack: 'عقب',
+    stepForward: 'جلو',
+    hintBtn: 'راهنمایی',
+    retryPractice: 'تلاش مجدد',
+    analyzePosBtn: 'ارزیابی Stockfish 19',
+    analyzingLabel: 'در حال تحلیل...',
+    previewDefenseBtn: 'مشاهده دفاع امن',
+    exitDefensePreviewBtn: 'بازگشت به خط تله',
+    defensePreviewBanner: (san) => `پیش‌نمایش دفاع امن به جای اشتباه: ${san}`,
+    tacticalIdeaTitle: 'ایده تاکتیکی',
+    pgnLabel: 'خط کامل PGN / SAN',
+    copyPgnBtn: 'کپی PGN',
+    copiedPgnBtn: 'کپی شد',
+    timelineTitle: 'پخش حرکت به حرکت',
+    startPosLabel: 'وضعیت آغازین',
+    roleBait: 'طعمه',
+    roleBlunder: 'اشتباه مرگبار',
+    rolePunish: 'ضربه قاطع',
+    baitTitle: '۱. حرکت فریب و اشتباه حریف',
+    blunderMoveTitle: 'اشتباه حریف',
+    jumpToBlunderBtn: 'نمایش اشتباه',
+    punishTitle: '۲. نحوه تنبیه و حرکت قاطع تله',
+    tryNowBtn: 'خودتان را بیازمایید',
+    defenseTitle: '۳. چگونه از تله اجتناب کنیم؟',
+    practicePrompt: (sideName, blunderMove) =>
+      blunderMove
+        ? `پس از اشتباه حریف (${blunderMove}) — نوبت ${sideName}: حرکت قاطع تله را روی صفحه بیابید!`
+        : `نوبت ${sideName} — حرکت قاطع تله را روی صفحه بیابید!`,
+    practiceOpponentReply: 'پاسخ حریف...',
+    practiceContinue: 'عالی! مجازات تاکتیکی را ادامه دهید.',
+    practiceSolved: 'آفرین! حرکت قاطع تله را یافتید و اجرا کردید.',
+    practiceWrong: 'این حرکت تله نیست — دوباره امتحان کنید یا راهنمایی بگیرید.',
+    trapsCatalogTitle: 'فهرست تله‌های گشایش',
+    hintActive: (from, to) => `راهنمایی: از ${from} به ${to} حرکت کنید`,
+  },
 };
 
 const OPENING_GROUP_ORDER: OpeningGroup[] = [
@@ -719,7 +1367,7 @@ export const ChessTrapsTab: React.FC = () => {
       if (categoryFilter !== 'all' && trap.category !== categoryFilter) return false;
       if (difficultyFilter !== 'all' && trap.difficulty !== difficultyFilter) return false;
       if (q) {
-        const hay = `${trap.number} ${trap.title.ar} ${trap.title.en} ${trap.title[language]} ${trap.opening.ar} ${trap.opening.en} ${trap.opening[language]}`.toLowerCase();
+        const hay = `${trap.number} ${trap.title.ar} ${trap.title.en} ${resolveLocalized(trap.title, language)} ${trap.opening.ar} ${trap.opening.en} ${resolveLocalized(trap.opening, language)}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1179,7 +1827,7 @@ export const ChessTrapsTab: React.FC = () => {
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-0.5">
                 <h3 className="text-sm sm:text-base font-bold text-white">
-                  {activeTrap.number}. {activeTrap.title[language]}
+                  {activeTrap.number}. {resolveLocalized(activeTrap.title, language)}
                 </h3>
                 <div className="text-xs font-medium text-cyan-200/90" dir={language === 'en' ? 'rtl' : 'ltr'}>
                   {secondaryTrapTitle}
@@ -1195,7 +1843,7 @@ export const ChessTrapsTab: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
               <span>{copy.openingGroups[activeTrap.openingGroup]}</span>
               <span aria-hidden="true">·</span>
-              <span>{activeTrap.opening[language]}</span>
+              <span>{resolveLocalized(activeTrap.opening, language)}</span>
               <span aria-hidden="true">·</span>
               <span>{trapSideLabel}</span>
               <span aria-hidden="true">·</span>
@@ -1275,7 +1923,7 @@ export const ChessTrapsTab: React.FC = () => {
               practiceStatus === 'solved' ||
               practiceStatus === 'opponentReply'
             }
-            fullscreenTitle={`${activeTrap.number}. ${activeTrap.title[language]}`}
+            fullscreenTitle={`${activeTrap.number}. ${resolveLocalized(activeTrap.title, language)}`}
             fullscreenHeaderExtra={
               <div className="flex flex-wrap items-center gap-1.5">
                 {studyMode === 'walkthrough' ? (
@@ -1497,7 +2145,7 @@ export const ChessTrapsTab: React.FC = () => {
             <div className="space-y-1">
               <div className="text-xs font-bold text-cyan-300">{copy.tacticalIdeaTitle}</div>
               <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">
-                {activeTrap.summary[language]}
+                {resolveLocalized(activeTrap.summary, language)}
               </p>
             </div>
 
@@ -1619,7 +2267,7 @@ export const ChessTrapsTab: React.FC = () => {
                   )}
                 </div>
                 <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">
-                  {activeTrap.baitNote[language]}
+                  {resolveLocalized(activeTrap.baitNote, language)}
                 </p>
               </div>
 
@@ -1644,7 +2292,7 @@ export const ChessTrapsTab: React.FC = () => {
                   </button>
                 </div>
                 <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">
-                  {activeTrap.punishNote[language]}
+                  {resolveLocalized(activeTrap.punishNote, language)}
                 </p>
               </div>
 
@@ -1672,7 +2320,7 @@ export const ChessTrapsTab: React.FC = () => {
                   )}
                 </div>
                 <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">
-                  {activeTrap.defenseNote[language]}
+                  {resolveLocalized(activeTrap.defenseNote, language)}
                 </p>
               </div>
             </div>
@@ -1717,7 +2365,7 @@ export const ChessTrapsTab: React.FC = () => {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold truncate">
-                          {trap.number}. {trap.title[language]}
+                          {trap.number}. {resolveLocalized(trap.title, language)}
                         </span>
                         {mastered && (
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />

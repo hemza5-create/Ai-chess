@@ -1,4 +1,4 @@
-import type { SupportedLanguage } from '../i18n/translations.ts';
+import type { BaseLocalizedMap } from '../i18n/translations.ts';
 import { CHESS_TRAPS_EXPANSION } from './chessTrapsExpansion.ts';
 
 export type TrapCategory = 'mating' | 'material' | 'gambit';
@@ -20,17 +20,17 @@ export interface ChessTrapEntry {
   openingGroup: OpeningGroup;
   category: TrapCategory;
   difficulty: TrapDifficulty;
-  title: Record<SupportedLanguage, string>;
-  opening: Record<SupportedLanguage, string>;
+  title: BaseLocalizedMap<string>;
+  opening: BaseLocalizedMap<string>;
   movesUci: string[];
   baitMoveIndex: number;
   blunderMoveIndex: number;
   punishStartIndex: number;
   safeRefutationUci: string;
-  summary: Record<SupportedLanguage, string>;
-  baitNote: Record<SupportedLanguage, string>;
-  punishNote: Record<SupportedLanguage, string>;
-  defenseNote: Record<SupportedLanguage, string>;
+  summary: BaseLocalizedMap<string>;
+  baitNote: BaseLocalizedMap<string>;
+  punishNote: BaseLocalizedMap<string>;
+  defenseNote: BaseLocalizedMap<string>;
 }
 
 const BASE_CHESS_TRAPS: ChessTrapEntry[] = [

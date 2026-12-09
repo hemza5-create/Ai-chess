@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Chess } from 'chess.js';
 import {
   Bot,
@@ -443,36 +444,25 @@ export const PlayVsStockfishPanel: React.FC = () => {
       ),
     [evalResult, fen, language, movesSan]
   );
-  const fullscreenExitLabel =
-    language === 'ar'
-      ? 'تصغير الرقعة'
-      : language === 'fr'
-      ? 'Réduire'
-      : language === 'ru'
-      ? 'Свернуть'
-      : language === 'zh'
-      ? '退出全屏'
-      : 'Exit Fullscreen';
-  const notesToggleLabel =
-    language === 'ar'
-      ? 'التحليل'
-      : language === 'fr'
-      ? 'Notes'
-      : language === 'ru'
-      ? 'Анализ'
-      : language === 'zh'
-      ? '解析'
-      : 'Notes';
-  const selfPlayerLabel =
-    language === 'ar'
-      ? 'أنت'
-      : language === 'fr'
-      ? 'Vous'
-      : language === 'ru'
-      ? 'Вы'
-      : language === 'zh'
-      ? '您'
-      : 'You';
+  const panelLabelsMap = {
+    ar: { exit: 'تصغير الرقعة', notes: 'التحليل', you: 'أنت' },
+    en: { exit: 'Exit Fullscreen', notes: 'Notes', you: 'You' },
+    fr: { exit: 'Réduire', notes: 'Notes', you: 'Vous' },
+    ru: { exit: 'Свернуть', notes: 'Анализ', you: 'Вы' },
+    zh: { exit: '退出全屏', notes: '解析', you: '您' },
+    pt: { exit: 'Sair da Tela Cheia', notes: 'Notas', you: 'Você' },
+    hi: { exit: 'पूर्ण स्क्रीन बंद करें', notes: 'विश्लेषण', you: 'आप' },
+    id: { exit: 'Keluar Layar Penuh', notes: 'Catatan', you: 'Anda' },
+    es: { exit: 'Salir de Pantalla Completa', notes: 'Notas', you: 'Tú' },
+    tr: { exit: 'Tam Ekrandan Çık', notes: 'Notlar', you: 'Siz' },
+    de: { exit: 'Vollbild beenden', notes: 'Analyse', you: 'Sie' },
+    it: { exit: 'Esci da Schermo Intero', notes: 'Note', you: 'Tu' },
+    fa: { exit: 'خروج از تمام‌صفحه', notes: 'تحلیل', you: 'شما' },
+  } as const;
+  const activePanelLabels = panelLabelsMap[language] ?? panelLabelsMap.en;
+  const fullscreenExitLabel = activePanelLabels.exit;
+  const notesToggleLabel = activePanelLabels.notes;
+  const selfPlayerLabel = activePanelLabels.you;
   const stockfishOpponentLabel = `Stockfish · ${t.playAiLevels[aiTier]}`;
   const resolvedWhiteName = playerColor === 'w' ? selfPlayerLabel : stockfishOpponentLabel;
   const resolvedBlackName = playerColor === 'b' ? selfPlayerLabel : stockfishOpponentLabel;
@@ -765,12 +755,14 @@ export const PlayVsStockfishPanel: React.FC = () => {
       </div>
 
       {/* True Full-Screen Coach Board Overlay */}
-      {isFullscreenBoard && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#060911] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] flex flex-col overflow-hidden"
-        >
+      {isFullscreenBoard &&
+        (() => {
+          const modal = (
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="fixed inset-0 z-[100] w-full h-full bg-[#0B0E14] flex flex-col overflow-hidden"
+            >
           <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
             <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white min-w-0">
               <Swords className="w-4 h-4 text-cyan-300 shrink-0" />
@@ -833,8 +825,8 @@ export const PlayVsStockfishPanel: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2 p-1 sm:p-2 items-center overflow-hidden">
-            <div className="lg:col-span-9 w-full h-full min-h-0 flex items-center justify-center overflow-hidden [container-type:size]">
+          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(0,1fr)_auto] lg:grid-rows-1 lg:grid-cols-12 gap-0 lg:gap-1.5 p-0 items-stretch overflow-hidden">
+            <div className="lg:col-span-9 w-full h-full min-w-0 min-h-0 flex items-center justify-center overflow-hidden">
               <TacticalBoard
                 fen={fen}
                 orientation={orientation}
@@ -896,7 +888,9 @@ export const PlayVsStockfishPanel: React.FC = () => {
             </div>
           </div>
         </div>
-      )}
+          );
+          return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
+        })()}
     </div>
   );
 };

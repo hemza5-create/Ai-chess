@@ -19,46 +19,19 @@ export interface OpeningGameMoveLogEntry {
 }
 
 const PIECE_NAMES: Record<SupportedLanguage, Record<'p' | 'n' | 'b' | 'r' | 'q' | 'k', string>> = {
-  ar: {
-    p: 'البيدق',
-    n: 'الحصان',
-    b: 'الفيل',
-    r: 'القلعة',
-    q: 'الوزير',
-    k: 'الملك',
-  },
-  en: {
-    p: 'pawn',
-    n: 'knight',
-    b: 'bishop',
-    r: 'rook',
-    q: 'queen',
-    k: 'king',
-  },
-  ru: {
-    p: 'пешку',
-    n: 'коня',
-    b: 'слона',
-    r: 'ладью',
-    q: 'ферзя',
-    k: 'короля',
-  },
-  zh: {
-    p: '兵',
-    n: '马',
-    b: '象',
-    r: '车',
-    q: '后',
-    k: '王',
-  },
-  fr: {
-    p: 'pion',
-    n: 'cavalier',
-    b: 'fou',
-    r: 'tour',
-    q: 'dame',
-    k: 'roi',
-  },
+  ar: { p: 'البيدق', n: 'الحصان', b: 'الفيل', r: 'القلعة', q: 'الوزير', k: 'الملك' },
+  en: { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' },
+  ru: { p: 'пешку', n: 'коня', b: 'слона', r: 'ладью', q: 'ферзя', k: 'короля' },
+  zh: { p: '兵', n: '马', b: '象', r: '车', q: '后', k: '王' },
+  fr: { p: 'pion', n: 'cavalier', b: 'fou', r: 'tour', q: 'dame', k: 'roi' },
+  pt: { p: 'peão', n: 'cavalo', b: 'bispo', r: 'torre', q: 'dama', k: 'rei' },
+  hi: { p: 'प्यादा', n: 'घोड़ा', b: 'ऊँट', r: 'हाथी', q: 'वज़ीर', k: 'राजा' },
+  id: { p: 'bidak', n: 'kuda', b: 'gajah', r: 'benteng', q: 'menteri', k: 'raja' },
+  es: { p: 'peón', n: 'caballo', b: 'alfil', r: 'torre', q: 'dama', k: 'rey' },
+  tr: { p: 'piyon', n: 'at', b: 'fil', r: 'kale', q: 'vezir', k: 'şah' },
+  de: { p: 'Bauer', n: 'Springer', b: 'Läufer', r: 'Turm', q: 'Dame', k: 'König' },
+  it: { p: 'pedone', n: 'cavallo', b: 'alfiere', r: 'torre', q: 'regina', k: 're' },
+  fa: { p: 'سرباز', n: 'اسب', b: 'فیل', r: 'رخ', q: 'وزیر', k: 'شاه' },
 };
 
 function scoreToWhiteCp(
@@ -278,6 +251,204 @@ export function buildWrittenMoveExplanation({
     if (isCheck) parts.push('同时将军对手以争取先手。');
     if (betterAlt) parts.push(`更精确的选择是 ${betterAlt}。`);
     if (nextPlan) parts.push(`建议后续：${nextPlan}（当前评估：${evalStr}）。`);
+    return parts.join(' ');
+  }
+
+  if (language === 'pt' || language === 'hi' || language === 'id' || language === 'es' || language === 'tr' || language === 'de' || language === 'it' || language === 'fa') {
+    const t = {
+      pt: {
+        mate: `Xeque-mate decisivo com ${move.san}! Fim de jogo.`,
+        draw: `${move.san} leva a partida ao empate.`,
+        coach: `O treinador joga ${move.san}`,
+        best: `Excelente lance (${move.san}), escolha ideal da engine`,
+        good: `Bom lance sólido (${move.san})`,
+        inacc: `Ligeira imprecisão (${move.san})`,
+        mist: `Erro tático (${move.san})`,
+        kCastle: 'para proteger o rei com o roque pequeno e ativar a torre.',
+        qCastle: 'para fazer o roque grande e colocar a torre na coluna d.',
+        cap: `capturando ${capturedName} em ${move.to}.`,
+        promo: `promovendo em ${move.to}.`,
+        dev: `desenvolvendo ${pieceName} para ${move.to}.`,
+        rook: `ativando a torre na coluna ${move.to[0]}.`,
+        center: `disputando diretamente o centro em ${move.to}.`,
+        move: `movendo ${pieceName} para ${move.to}.`,
+        check: 'Aplica xeque e ganha um tempo.',
+        alt: `Mais preciso era ${betterAlt}.`,
+        next: `Continuação sugerida: ${nextPlan} (Aval: ${evalStr}).`,
+        evalOnly: `(Aval: ${evalStr}).`,
+      },
+      hi: {
+        mate: `${move.san} से निर्णायक शह और मात! खेल समाप्त।`,
+        draw: `${move.san} से खेल ड्रॉ पर समाप्त होता है।`,
+        coach: `कोच ने ${move.san} खेला`,
+        best: `उत्कृष्ट चाल (${move.san}), इंजन की शीर्ष पसंद`,
+        good: `मज़बूत और अच्छी चाल (${move.san})`,
+        inacc: `हल्की अशुद्धि (${move.san})`,
+        mist: `रणनीतिक चूक (${move.san})`,
+        kCastle: 'छोटी कैसलिंग से राजा को सुरक्षित करने और हाथी सक्रिय करने के लिए।',
+        qCastle: 'बड़ी कैसलिंग कर हाथी को d-फ़ाइल पर लाने के लिए।',
+        cap: `${move.to} पर ${capturedName} को मारते हुए।`,
+        promo: `${move.to} पर प्यादा प्रमोट करते हुए।`,
+        dev: `${pieceName} को ${move.to} पर विकसित करते हुए।`,
+        rook: `${move.to[0]}-फ़ाइल पर हाथी को सक्रिय करते हुए।`,
+        center: `केंद्र के वर्ग ${move.to} पर सीधा नियंत्रण बनाने के लिए।`,
+        move: `${pieceName} को ${move.to} पर ले जाते हुए।`,
+        check: 'यह सीधे शह देता है और टेम्पो दिलाता है।',
+        alt: `अधिक सटीक चाल ${betterAlt} थी।`,
+        next: `सुझाई गई अगली चाल: ${nextPlan} (मूल्यांकन: ${evalStr})।`,
+        evalOnly: `(मूल्यांकन: ${evalStr})।`,
+      },
+      id: {
+        mate: `Skakmat penentu dengan ${move.san}! Permainan berakhir.`,
+        draw: `${move.san} mengakhiri permainan dengan remis.`,
+        coach: `Pelatih melangkah ${move.san}`,
+        best: `Langkah luar biasa (${move.san}), pilihan utama mesin`,
+        good: `Langkah solid (${move.san})`,
+        inacc: `Sedikit kurang akurat (${move.san})`,
+        mist: `Kesalahan taktis (${move.san})`,
+        kCastle: 'untuk mengamankan raja lewat rokade pendek dan mengaktifkan benteng.',
+        qCastle: 'untuk rokade panjang dan menempatkan benteng di lajur d.',
+        cap: `memakan ${capturedName} di ${move.to}.`,
+        promo: `promosi bidak di ${move.to}.`,
+        dev: `mengembangkan ${pieceName} ke ${move.to}.`,
+        rook: `mengaktifkan benteng di lajur ${move.to[0]}.`,
+        center: `menguasai langsung petak pusat ${move.to}.`,
+        move: `memindahkan ${pieceName} ke ${move.to}.`,
+        check: 'Memberi skak sekaligus memperoleh tempo.',
+        alt: `Pilihan lebih akurat adalah ${betterAlt}.`,
+        next: `Kelanjutan yang disarankan: ${nextPlan} (Eval: ${evalStr}).`,
+        evalOnly: `(Eval: ${evalStr}).`,
+      },
+      es: {
+        mate: `¡Jaque mate decisivo con ${move.san}! Fin de la partida.`,
+        draw: `${move.san} lleva la partida a tablas.`,
+        coach: `El entrenador juega ${move.san}`,
+        best: `Excelente jugada (${move.san}), la mejor opción del motor`,
+        good: `Jugada sólida (${move.san})`,
+        inacc: `Ligera imprecisión (${move.san})`,
+        mist: `Error táctico (${move.san})`,
+        kCastle: 'para resguardar al rey con el enroque corto y activar la torre.',
+        qCastle: 'para enrocar largo y situar la torre en la columna d.',
+        cap: `capturando ${capturedName} en ${move.to}.`,
+        promo: `coronando en ${move.to}.`,
+        dev: `desarrollando ${pieceName} hacia ${move.to}.`,
+        rook: `activando la torre en la columna ${move.to[0]}.`,
+        center: `luchando directamente por la casilla central ${move.to}.`,
+        move: `llevando ${pieceName} a ${move.to}.`,
+        check: 'Da jaque y gana un tiempo.',
+        alt: `Más preciso era ${betterAlt}.`,
+        next: `Continuación sugerida: ${nextPlan} (Eval: ${evalStr}).`,
+        evalOnly: `(Eval: ${evalStr}).`,
+      },
+      tr: {
+        mate: `${move.san} ile kesin şah mat! Oyun bitti.`,
+        draw: `${move.san} oyunu beraberlikle sonuçlandırır.`,
+        coach: `Antrenör ${move.san} oynadı`,
+        best: `Mükemmel hamle (${move.san}), motorun en iyi tercihi`,
+        good: `Sağlam hamle (${move.san})`,
+        inacc: `Küçük bir dikkatsizlik (${move.san})`,
+        mist: `Taktik hata (${move.san})`,
+        kCastle: 'kısa rok ile şahı güvene alıp kaleyi oyuna sokmak için.',
+        qCastle: 'uzun rok atıp kaleyi d dikeyine yerleştirmek için.',
+        cap: `${move.to} karesinde ${capturedName} taşını alarak.`,
+        promo: `${move.to} karesinde terfi ederek.`,
+        dev: `${pieceName} taşını ${move.to} karesine geliştirerek.`,
+        rook: `kaleyi ${move.to[0]} dikeyinde aktifleştirerek.`,
+        center: `doğrudan merkezdeki ${move.to} karesini kontrol etmek için.`,
+        move: `${pieceName} taşını ${move.to} karesine oynayarak.`,
+        check: 'Şah çeker ve tempo kazandırır.',
+        alt: `Daha doğru seçenek ${betterAlt} idi.`,
+        next: `Önerilen devam yolu: ${nextPlan} (Değer: ${evalStr}).`,
+        evalOnly: `(Değer: ${evalStr}).`,
+      },
+      de: {
+        mate: `Entscheidendes Schachmatt mit ${move.san}! Partie beendet.`,
+        draw: `${move.san} führt die Partie ins Remis.`,
+        coach: `Der Trainer spielt ${move.san}`,
+        best: `Ausgezeichneter Zug (${move.san}), Top-Empfehlung der Engine`,
+        good: `Solider Zug (${move.san})`,
+        inacc: `Leichte Ungenauigkeit (${move.san})`,
+        mist: `Taktischer Fehler (${move.san})`,
+        kCastle: 'um den König mit der kurzen Rochade zu sichern und den Turm zu aktivieren.',
+        qCastle: 'für die lange Rochade und Druck auf der d-Linie.',
+        cap: `und schlägt ${capturedName} auf ${move.to}.`,
+        promo: `mit Umwandlung auf ${move.to}.`,
+        dev: `und entwickelt ${pieceName} nach ${move.to}.`,
+        rook: `und aktiviert den Turm auf der ${move.to[0]}-Linie.`,
+        center: `um direkt das Zentrumsfeld ${move.to} zu kontrollieren.`,
+        move: `und zieht ${pieceName} nach ${move.to}.`,
+        check: 'Dies gibt Schach und gewinnt ein Tempo.',
+        alt: `Genauer war ${betterAlt}.`,
+        next: `Empfohlene Fortsetzung: ${nextPlan} (Bew.: ${evalStr}).`,
+        evalOnly: `(Bew.: ${evalStr}).`,
+      },
+      it: {
+        mate: `Scacco matto decisivo con ${move.san}! Partita finita.`,
+        draw: `${move.san} porta la partita alla patta.`,
+        coach: `L'allenatore gioca ${move.san}`,
+        best: `Mossa eccellente (${move.san}), la migliore scelta del motore`,
+        good: `Buona mossa solida (${move.san})`,
+        inacc: `Leggera imprecisione (${move.san})`,
+        mist: `Errore tattico (${move.san})`,
+        kCastle: 'per mettere al sicuro il re con l’arrocco corto e attivare la torre.',
+        qCastle: 'per arroccare lungo e portare la torre sulla colonna d.',
+        cap: `catturando ${capturedName} in ${move.to}.`,
+        promo: `promuovendo in ${move.to}.`,
+        dev: `sviluppando ${pieceName} in ${move.to}.`,
+        rook: `attivando la torre sulla colonna ${move.to[0]}.`,
+        center: `per controllare direttamente la casa centrale ${move.to}.`,
+        move: `spostando ${pieceName} in ${move.to}.`,
+        check: 'Dà scacco e guadagna un tempo.',
+        alt: `Più precisa era ${betterAlt}.`,
+        next: `Continuazione consigliata: ${nextPlan} (Val.: ${evalStr}).`,
+        evalOnly: `(Val.: ${evalStr}).`,
+      },
+      fa: {
+        mate: `کیش و مات سرنوشت‌ساز با حرکت ${move.san}! بازی به پایان رسید.`,
+        draw: `حرکت ${move.san} بازی را به تساوی می‌کشاند.`,
+        coach: `مربی حرکت ${move.san} را بازی کرد`,
+        best: `حرکت عالی (${move.san})، مطابق بهترین انتخاب موتور`,
+        good: `حرکت خوب و محکم (${move.san})`,
+        inacc: `کمی نادقیق (${move.san})`,
+        mist: `اشتباه تاکتیکی (${move.san})`,
+        kCastle: 'برای ایمن‌سازی شاه با قلعه کوچک و فعال‌سازی رخ.',
+        qCastle: 'برای قلعه بزرگ و قرار دادن رخ در ستون d.',
+        cap: `با زدن ${capturedName} در خانه ${move.to}.`,
+        promo: `با ترفیع سرباز در خانه ${move.to}.`,
+        dev: `با گسترش ${pieceName} به خانه ${move.to}.`,
+        rook: `برای فعال کردن رخ در ستون ${move.to[0]}.`,
+        center: `برای کنترل مستقیم خانه مرکزی ${move.to}.`,
+        move: `با بردن ${pieceName} به خانه ${move.to}.`,
+        check: 'این حرکت کیش می‌دهد و تمپو می‌گیرد.',
+        alt: `انتخاب دقیق‌تر ${betterAlt} بود.`,
+        next: `ادامه پیشنهادی: ${nextPlan} (ارزیابی: ${evalStr}).`,
+        evalOnly: `(ارزیابی: ${evalStr}).`,
+      },
+    }[language];
+
+    const parts: string[] = [];
+    if (isCheckmate) return t.mate;
+    if (isStalemate || isDraw) return t.draw;
+
+    if (isCoachMove) parts.push(t.coach);
+    else if (grade === 'best') parts.push(t.best);
+    else if (grade === 'good') parts.push(t.good);
+    else if (grade === 'inaccuracy') parts.push(t.inacc);
+    else parts.push(t.mist);
+
+    if (isKingsideCastle) parts.push(t.kCastle);
+    else if (isQueensideCastle) parts.push(t.qCastle);
+    else if (capturedName) parts.push(t.cap);
+    else if (move.promotion) parts.push(t.promo);
+    else if (isDevelopment) parts.push(t.dev);
+    else if (isRookActivation) parts.push(t.rook);
+    else if (isCentralSquare) parts.push(t.center);
+    else parts.push(t.move);
+
+    if (isCheck) parts.push(t.check);
+    if (betterAlt) parts.push(t.alt);
+    if (nextPlan) parts.push(t.next);
+    else parts.push(t.evalOnly);
     return parts.join(' ');
   }
 
@@ -646,6 +817,165 @@ export function buildDetailedOpeningPositionExplanation({
     };
   }
 
+  if (language === 'pt' || language === 'hi' || language === 'id' || language === 'es' || language === 'tr' || language === 'de' || language === 'it' || language === 'fa') {
+    const wCenter = stats.whiteCenterOcc.join(', ');
+    const bCenter = stats.blackCenterOcc.join(', ');
+    const moveArrow = fromSquare && toSquare ? ` (${fromSquare} → ${toSquare})` : '';
+    const turnW = stats.turn === 'w';
+    const d = Math.abs(diff);
+
+    const loc = {
+      pt: {
+        eq: 'Equilíbrio material',
+        wAdv: `Brancas à frente (+${diff})`,
+        bAdv: `Pretas à frente (+${d})`,
+        center: `Centro: Brancas em ${wCenter || 'alas'}; Pretas em ${bCenter || 'apoio'}.`,
+        dev: `Desenvolvimento de peças menores: Brancas ${stats.whiteDevelopedMinors}/4, Pretas ${stats.blackDevelopedMinors}/4.`,
+        king: `Rei branco em ${stats.whiteKingSquare} (${stats.whiteCastled ? 'rocado' : 'sem roque'}), Rei preto em ${stats.blackKingSquare} (${stats.blackCastled ? 'rocado' : 'sem roque'}).${stats.inCheck ? ' Xeque no tabuleiro!' : ''}`,
+        head0: `Posição inicial — ${openingName}`,
+        headN: `Posição ${ply}/${totalPlies}: ${moveLabel}${moveArrow}`,
+        th0: `${openingSummary} Ambos os lados começam intactos; as Brancas iniciam.`,
+        thN: `${moverIsWhite ? 'Brancas' : 'Pretas'} jogaram ${moveSan ?? ''}${moveArrow}. ${theoryNote}`,
+        posPrefix: 'Avaliação do tabuleiro:',
+        matPrefix: 'Material:',
+        evalSuffix: evalLabel ? ` (Aval: ${evalLabel})` : '',
+        fin: `Linha principal concluída. Plano das Brancas: ${whitePlan} Plano das Pretas: ${blackPlan}`,
+        nxt: `Próximo lance esperado: ${nextExpectedSan} (${turnW ? 'Brancas jogam' : 'Pretas jogam'}; ${stats.legalMovesCount} lances legais).`,
+      },
+      hi: {
+        eq: 'समान मोहरा संतुलन',
+        wAdv: `सफ़ेद आगे (+${diff})`,
+        bAdv: `काला आगे (+${d})`,
+        center: `केंद्र नियंत्रण: सफ़ेद ${wCenter || 'किनارों पर'}; काला ${bCenter || 'सहायक वर्गों पर'}।`,
+        dev: `छोटे मोहरों का विकास: सफ़ेद ${stats.whiteDevelopedMinors}/4, काला ${stats.blackDevelopedMinors}/4।`,
+        king: `सफ़ेद राजा ${stats.whiteKingSquare} पर (${stats.whiteCastled ? 'कैसल्ड' : 'बिना कैसल'}), काला राजा ${stats.blackKingSquare} पर (${stats.blackCastled ? 'कैसल्ड' : 'बिना कैसल'})।${stats.inCheck ? ' अभी शह की स्थिति है!' : ''}`,
+        head0: `प्रारंभिक स्थिति — ${openingName}`,
+        headN: `स्थिति ${ply}/${totalPlies}: ${moveLabel}${moveArrow}`,
+        th0: `${openingSummary} दोनों पक्ष पूरी सेना के साथ शुरुआत करते हैं; पहली चाल सफ़ेद की है।`,
+        thN: `${moverIsWhite ? 'सफ़ेद' : 'काले'} ने ${moveSan ?? ''}${moveArrow} खेला। ${theoryNote}`,
+        posPrefix: 'बिसात का आकलन:',
+        matPrefix: 'मोहरा संतुलन:',
+        evalSuffix: evalLabel ? ` (इंजन मूल्यांकन: ${evalLabel})` : '',
+        fin: `मुख्य पंक्ति पूर्ण हुई। सफ़ेद की योजना: ${whitePlan} काले की योजना: ${blackPlan}`,
+        nxt: `अगली अपेक्षित चाल: ${nextExpectedSan} (${turnW ? 'सफ़ेद की बारी' : 'काले की बारी'}; ${stats.legalMovesCount} वैध चालें)।`,
+      },
+      id: {
+        eq: 'Materi seimbang',
+        wAdv: `Putih unggul (+${diff})`,
+        bAdv: `Hitam unggul (+${d})`,
+        center: `Pusat papan: Putih di ${wCenter || 'sayap'}; Hitam di ${bCenter || 'petak pendukung'}.`,
+        dev: `Pengembangan perwira minor: Putih ${stats.whiteDevelopedMinors}/4, Hitam ${stats.blackDevelopedMinors}/4.`,
+        king: `Raja Putih di ${stats.whiteKingSquare} (${stats.whiteCastled ? 'sudah rokade' : 'belum rokade'}), Raja Hitam di ${stats.blackKingSquare} (${stats.blackCastled ? 'sudah rokade' : 'belum rokade'}).${stats.inCheck ? ' Sedang skak!' : ''}`,
+        head0: `Posisi Awal — ${openingName}`,
+        headN: `Posisi ${ply}/${totalPlies}: ${moveLabel}${moveArrow}`,
+        th0: `${openingSummary} Kedua pihak mulai dengan formasi lengkap; Putih melangkah lebih dulu.`,
+        thN: `${moverIsWhite ? 'Putih' : 'Hitam'} memainkan ${moveSan ?? ''}${moveArrow}. ${theoryNote}`,
+        posPrefix: 'Analisis papan:',
+        matPrefix: 'Materi:',
+        evalSuffix: evalLabel ? ` (Eval: ${evalLabel})` : '',
+        fin: `Jalur utama selesai. Rencana Putih: ${whitePlan} Rencana Hitam: ${blackPlan}`,
+        nxt: `Langkah berikutnya: ${nextExpectedSan} (${turnW ? 'Giliran Putih' : 'Giliran Hitam'}; ${stats.legalMovesCount} langkah legal).`,
+      },
+      es: {
+        eq: 'Igualdad de material',
+        wAdv: `Ventaja blanca (+${diff})`,
+        bAdv: `Ventaja negra (+${d})`,
+        center: `Centro: Blancas en ${wCenter || 'flancos'}; Negras en ${bCenter || 'casillas de apoyo'}.`,
+        dev: `Desarrollo de piezas menores: Blancas ${stats.whiteDevelopedMinors}/4, Negras ${stats.blackDevelopedMinors}/4.`,
+        king: `Rey blanco en ${stats.whiteKingSquare} (${stats.whiteCastled ? 'enrocado' : 'sin enrocar'}), Rey negro en ${stats.blackKingSquare} (${stats.blackCastled ? 'enrocado' : 'sin enrocar'}).${stats.inCheck ? ' ¡Jaque en el tablero!' : ''}`,
+        head0: `Posición inicial — ${openingName}`,
+        headN: `Posición ${ply}/${totalPlies}: ${moveLabel}${moveArrow}`,
+        th0: `${openingSummary} Ambos bandos comienzan intactos; juegan primero las Blancas.`,
+        thN: `${moverIsWhite ? 'Las Blancas' : 'Las Negras'} jugaron ${moveSan ?? ''}${moveArrow}. ${theoryNote}`,
+        posPrefix: 'Lectura del tablero:',
+        matPrefix: 'Material:',
+        evalSuffix: evalLabel ? ` (Eval: ${evalLabel})` : '',
+        fin: `Línea principal completada. Plan blanco: ${whitePlan} Plan negro: ${blackPlan}`,
+        nxt: `Siguiente jugada teórica: ${nextExpectedSan} (${turnW ? 'Turno de Blancas' : 'Turno de Negras'}; ${stats.legalMovesCount} jugadas legales).`,
+      },
+      tr: {
+        eq: 'Eşit materyal',
+        wAdv: `Beyaz önde (+${diff})`,
+        bAdv: `Siyah önde (+${d})`,
+        center: `Merkez: Beyaz ${wCenter || 'kanatlarda'}; Siyah ${bCenter || 'destek karelerinde'}.`,
+        dev: `Hafif taş gelişimi: Beyaz ${stats.whiteDevelopedMinors}/4, Siyah ${stats.blackDevelopedMinors}/4.`,
+        king: `Beyaz şah ${stats.whiteKingSquare} (${stats.whiteCastled ? 'rok atmış' : 'rok atmamış'}), Siyah şah ${stats.blackKingSquare} (${stats.blackCastled ? 'rok atmış' : 'rok atmamış'}).${stats.inCheck ? ' Tahtada şah var!' : ''}`,
+        head0: `Başlangıç Konumu — ${openingName}`,
+        headN: `Konum ${ply}/${totalPlies}: ${moveLabel}${moveArrow}`,
+        th0: `${openingSummary} İki taraf da tam kadro başlar; ilk hamle Beyazın.`,
+        thN: `${moverIsWhite ? 'Beyaz' : 'Siyah'} ${moveSan ?? ''}${moveArrow} oynadı. ${theoryNote}`,
+        posPrefix: 'Tahta değerlendirmesi:',
+        matPrefix: 'Materyal:',
+        evalSuffix: evalLabel ? ` (Değer: ${evalLabel})` : '',
+        fin: `Ana hat tamamlandı. Beyaz planı: ${whitePlan} Siyah planı: ${blackPlan}`,
+        nxt: `Beklenen sıradaki hamle: ${nextExpectedSan} (${turnW ? 'Sıra Beyazda' : 'Sıra Siyahta'}; ${stats.legalMovesCount} yasal hamle).`,
+      },
+      de: {
+        eq: 'Ausgeglichenes Material',
+        wAdv: `Weiß im Vorteil (+${diff})`,
+        bAdv: `Schwarz im Vorteil (+${d})`,
+        center: `Zentrum: Weiß auf ${wCenter || 'Flügelfeldern'}; Schwarz auf ${bCenter || 'Stützfeldern'}.`,
+        dev: `Leichtfiguren-Entwicklung: Weiß ${stats.whiteDevelopedMinors}/4, Schwarz ${stats.blackDevelopedMinors}/4.`,
+        king: `Weißer König auf ${stats.whiteKingSquare} (${stats.whiteCastled ? 'rochiert' : 'unrochiert'}), Schwarzer König auf ${stats.blackKingSquare} (${stats.blackCastled ? 'rochiert' : 'unrochiert'}).${stats.inCheck ? ' Schach auf dem Brett!' : ''}`,
+        head0: `Ausgangsstellung — ${openingName}`,
+        headN: `Stellung ${ply}/${totalPlies}: ${moveLabel}${moveArrow}`,
+        th0: `${openingSummary} Beide Seiten beginnen vollständig; Weiß zieht zuerst.`,
+        thN: `${moverIsWhite ? 'Weiß' : 'Schwarz'} spielte ${moveSan ?? ''}${moveArrow}. ${theoryNote}`,
+        posPrefix: 'Stellungsbewertung:',
+        matPrefix: 'Material:',
+        evalSuffix: evalLabel ? ` (Bew.: ${evalLabel})` : '',
+        fin: `Hauptvariante abgeschlossen. Weißer Plan: ${whitePlan} Schwarzer Plan: ${blackPlan}`,
+        nxt: `Nächster erwarteter Zug: ${nextExpectedSan} (${turnW ? 'Weiß am Zug' : 'Schwarz am Zug'}; ${stats.legalMovesCount} legale Züge).`,
+      },
+      it: {
+        eq: 'Parità di materiale',
+        wAdv: `Bianco in vantaggio (+${diff})`,
+        bAdv: `Nero in vantaggio (+${d})`,
+        center: `Centro: Bianco su ${wCenter || 'case laterali'}; Nero su ${bCenter || 'case di supporto'}.`,
+        dev: `Sviluppo pezzi leggeri: Bianco ${stats.whiteDevelopedMinors}/4, Nero ${stats.blackDevelopedMinors}/4.`,
+        king: `Re bianco in ${stats.whiteKingSquare} (${stats.whiteCastled ? 'arroccato' : 'non arroccato'}), Re nero in ${stats.blackKingSquare} (${stats.blackCastled ? 'arroccato' : 'non arroccato'}).${stats.inCheck ? ' Scacco sulla scacchiera!' : ''}`,
+        head0: `Posizione iniziale — ${openingName}`,
+        headN: `Posizione ${ply}/${totalPlies}: ${moveLabel}${moveArrow}`,
+        th0: `${openingSummary} Entrambi gli schieramenti sono completi; muove per primo il Bianco.`,
+        thN: `${moverIsWhite ? 'Il Bianco' : 'Il Nero'} ha giocato ${moveSan ?? ''}${moveArrow}. ${theoryNote}`,
+        posPrefix: 'Valutazione scacchiera:',
+        matPrefix: 'Materiale:',
+        evalSuffix: evalLabel ? ` (Val.: ${evalLabel})` : '',
+        fin: `Linea principale completata. Piano Bianco: ${whitePlan} Piano Nero: ${blackPlan}`,
+        nxt: `Prossima mossa attesa: ${nextExpectedSan} (${turnW ? 'Tocca al Bianco' : 'Tocca al Nero'}; ${stats.legalMovesCount} mosse legali).`,
+      },
+      fa: {
+        eq: 'توازن مهره‌ای برابر',
+        wAdv: `برتری مهره سفید (+${diff})`,
+        bAdv: `برتری مهره سیاه (+${d})`,
+        center: `کنترل مرکز: سفید در ${wCenter || 'جناحین'}؛ سیاه در ${bCenter || 'خانه‌های پشتیبان'}.`,
+        dev: `گسترش سوارهای سبک: سفید ${stats.whiteDevelopedMinors}/4، سیاه ${stats.blackDevelopedMinors}/4.`,
+        king: `شاه سفید در ${stats.whiteKingSquare} (${stats.whiteCastled ? 'قلعه‌رفته' : 'بدون قلعه'})، شاه سیاه در ${stats.blackKingSquare} (${stats.blackCastled ? 'قلعه‌رفته' : 'بدون قلعه'}).${stats.inCheck ? ' هم‌اکنون کیش در صفحه برقرار است!' : ''}`,
+        head0: `وضعیت آغازین — ${openingName}`,
+        headN: `وضعیت ${ply} از ${totalPlies}: ${moveLabel}${moveArrow}`,
+        th0: `${openingSummary} هر دو جناح با آرایش کامل آغاز می‌کنند و نوبت با سفید است.`,
+        thN: `${moverIsWhite ? 'سفید' : 'سیاه'} حرکت ${moveSan ?? ''}${moveArrow} را انجام داد. ${theoryNote}`,
+        posPrefix: 'ارزیابی صفحه:',
+        matPrefix: 'مهره:',
+        evalSuffix: evalLabel ? ` (ارزیابی موتور: ${evalLabel})` : '',
+        fin: `خط اصلی به پایان رسید. طرح سفید: ${whitePlan} طرح سیاه: ${blackPlan}`,
+        nxt: `حرکت مورد انتظار بعدی: ${nextExpectedSan} (${turnW ? 'نوبت سفید' : 'نوبت سیاه'}؛ ${stats.legalMovesCount} حرکت مجاز).`,
+      },
+    }[language];
+
+    const materialLabel = diff === 0 ? loc.eq : diff > 0 ? loc.wAdv : loc.bAdv;
+    return {
+      headline: ply === 0 ? loc.head0 : loc.headN,
+      theoryParagraph: ply === 0 ? loc.th0 : loc.thN,
+      positionAnalysisParagraph: `${loc.posPrefix} ${loc.center} ${loc.dev} ${loc.king} ${loc.matPrefix} ${materialLabel}${loc.evalSuffix}.`,
+      tacticalOutlookNote: isFinal ? loc.fin : nextExpectedSan ? loc.nxt : '',
+      materialLabel,
+      centerControlSummary: loc.center,
+      developmentSummary: loc.dev,
+      kingSafetySummary: loc.king,
+    };
+  }
+
   // English
   const materialLabel =
     diff === 0
@@ -735,6 +1065,22 @@ export function buildDetailedBoardPositionSummary(
     return `${lastMoveSan ? `上一手：${lastMoveSan}。` : ''}轮到${turnName}（${stats.legalMovesCount} 种合法着法）。轻子出动：白 ${stats.whiteDevelopedMinors}/4，黑 ${stats.blackDevelopedMinors}/4。子力：${mat}。评估：${evalLabel}${
       bestSan ? `，推荐续着：${bestSan}` : ''
     }。`;
+  }
+
+  if (language === 'pt' || language === 'hi' || language === 'id' || language === 'es' || language === 'tr' || language === 'de' || language === 'it' || language === 'fa') {
+    const d = Math.abs(diff);
+    const turnW = stats.turn === 'w';
+    const b = {
+      pt: `${lastMoveSan ? `Último lance: ${lastMoveSan}. ` : ''}Vez das ${turnW ? 'Brancas' : 'Pretas'} (${stats.legalMovesCount} lances). Desenv.: B ${stats.whiteDevelopedMinors}/4, P ${stats.blackDevelopedMinors}/4. Balanço: ${diff === 0 ? 'igual' : diff > 0 ? `B +${diff}` : `P +${d}`}. Aval: ${evalLabel}${bestSan ? `, sugerido: ${bestSan}` : ''}.`,
+      hi: `${lastMoveSan ? `पिछली चाल: ${lastMoveSan}। ` : ''}${turnW ? 'सफ़ेद' : 'काले'} की बारी (${stats.legalMovesCount} वैध चालें)। विकास: स ${stats.whiteDevelopedMinors}/4, क ${stats.blackDevelopedMinors}/4। संतुलन: ${diff === 0 ? 'बराबर' : diff > 0 ? `सफ़ेद +${diff}` : `काला +${d}`}। मूल्यांकन: ${evalLabel}${bestSan ? `, सुझाई चाल: ${bestSan}` : ''}।`,
+      id: `${lastMoveSan ? `Langkah terakhir: ${lastMoveSan}. ` : ''}Giliran ${turnW ? 'Putih' : 'Hitam'} (${stats.legalMovesCount} langkah). Pengemb.: P ${stats.whiteDevelopedMinors}/4, H ${stats.blackDevelopedMinors}/4. Materi: ${diff === 0 ? 'seimbang' : diff > 0 ? `P +${diff}` : `H +${d}`}. Eval: ${evalLabel}${bestSan ? `, saran: ${bestSan}` : ''}.`,
+      es: `${lastMoveSan ? `Última jugada: ${lastMoveSan}. ` : ''}Turno de ${turnW ? 'Blancas' : 'Negras'} (${stats.legalMovesCount} jugadas). Des.: B ${stats.whiteDevelopedMinors}/4, N ${stats.blackDevelopedMinors}/4. Balance: ${diff === 0 ? 'igual' : diff > 0 ? `B +${diff}` : `N +${d}`}. Eval: ${evalLabel}${bestSan ? `, sugerida: ${bestSan}` : ''}.`,
+      tr: `${lastMoveSan ? `Son hamle: ${lastMoveSan}. ` : ''}Sıra ${turnW ? 'Beyazda' : 'Siyahta'} (${stats.legalMovesCount} hamle). Gelişim: B ${stats.whiteDevelopedMinors}/4, S ${stats.blackDevelopedMinors}/4. Denge: ${diff === 0 ? 'eşit' : diff > 0 ? `B +${diff}` : `S +${d}`}. Değer: ${evalLabel}${bestSan ? `, önerilen: ${bestSan}` : ''}.`,
+      de: `${lastMoveSan ? `Letzter Zug: ${lastMoveSan}. ` : ''}${turnW ? 'Weiß' : 'Schwarz'} am Zug (${stats.legalMovesCount} Züge). Entw.: W ${stats.whiteDevelopedMinors}/4, S ${stats.blackDevelopedMinors}/4. Material: ${diff === 0 ? 'gleich' : diff > 0 ? `W +${diff}` : `S +${d}`}. Bew.: ${evalLabel}${bestSan ? `, Vorschlag: ${bestSan}` : ''}.`,
+      it: `${lastMoveSan ? `Ultima mossa: ${lastMoveSan}. ` : ''}Tocca al ${turnW ? 'Bianco' : 'Nero'} (${stats.legalMovesCount} mosse). Sviluppo: B ${stats.whiteDevelopedMinors}/4, N ${stats.blackDevelopedMinors}/4. Bilancio: ${diff === 0 ? 'pari' : diff > 0 ? `B +${diff}` : `N +${d}`}. Val.: ${evalLabel}${bestSan ? `, consigliata: ${bestSan}` : ''}.`,
+      fa: `${lastMoveSan ? `آخرین حرکت: ${lastMoveSan}. ` : ''}نوبت ${turnW ? 'سفید' : 'سیاه'} (${stats.legalMovesCount} حرکت مجاز). گسترش: س ${stats.whiteDevelopedMinors}/4، س ${stats.blackDevelopedMinors}/4. توازن: ${diff === 0 ? 'برابر' : diff > 0 ? `سفید +${diff}` : `سیاه +${d}`}. ارزیابی: ${evalLabel}${bestSan ? `، ادامه پیشنهادی: ${bestSan}` : ''}.`,
+    }[language];
+    return b;
   }
 
   const turnName = stats.turn === 'w' ? 'White' : 'Black';

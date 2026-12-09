@@ -1,0 +1,169 @@
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+export interface FittedBoardBoxProps {
+  children: React.ReactNode;
+  /**
+   * 'contain': Mirrors Flutter FittedBox(fit: BoxFit.contain) inside a bounded parent (w-full h-full).
+   * 'bounded': Adapts cleanly in flow layouts to container width and max viewport height ratio without extra vertical whitespace.
+   */
+  fitMode?: 'contain' | 'bounded';
+  /** Fixed intrinsic stage width (px) so board coordinates, eval bar, and player strips scale uniformly. */
+  baseWidth?: number;
+  maxScale?: number;
+  minScale?: number;
+  /** Maximum fraction of window.innerHeight allowed in 'bounded' mode (e.g. 0.82). */
+  maxViewportHeightRatio?: number;
+  /** Safety padding (px) reserved inside the outer container when measuring available space. */
+  padding?: number;
+  className?: string;
+  contentClassName?: string;
+}
+
+interface ScaleMetrics {
+  scale: number;
+  scaledWidth: number;
+  scaledHeight: number;
+}
+
+export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
+  children,
+  fitMode = 'contain',
+  baseWidth,
+  maxScale = 4,
+  minScale = 0.2,
+  maxViewportHeightRatio = 0.82,
+  padding = 0,
+  className = '',
+  contentClassName = '',
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const [metrics, setMetrics] = useState<ScaleMetrics | null>(null);
+
+  const recompute = useCallback(() => {
+    const container = containerRef.current;
+    const content = contentRef.current;
+    if (!container || !content) return;
+
+    if (
+      container.clientWidth <= 2 ||
+      (fitMode === 'contain' && container.clientHeight <= 2)
+    ) {
+      return;
+    }
+
+    const availW = Math.max(1, container.clientWidth - padding * 2);
+    const viewportBoundH =
+      typeof window !== 'undefined' && window.innerHeight > 0
+        ? window.innerHeight * maxViewportHeightRatio
+        : availW;
+
+    const availH =
+      fitMode === 'contain'
+        ? Math.max(1, container.clientHeight - padding * 2)
+        : Math.max(1, viewportBoundH - padding * 2);
+
+    const natW = Math.max(1, content.offsetWidth);
+    const natH = Math.max(1, content.offsetHeight);
+
+    const rawScale =
+      fitMode === 'contain'
+        ? Math.min(availW / natW, availH / natH)
+        : Math.min(availW / natW, availH / natH);
+
+    const clampedScale = Math.max(minScale, Math.min(maxScale, rawScale));
+    const roundedScale = Math.round(clampedScale * 10000) / 10000;
+    const scaledWidth = Math.max(1, Math.round(natW * roundedScale));
+    const scaledHeight = Math.max(1, Math.round(natH * roundedScale));
+
+    setMetrics((prev) => {
+      if (
+        prev &&
+        Math.abs(prev.scale - roundedScale) < 0.001 &&
+        prev.scaledWidth === scaledWidth &&
+        prev.scaledHeight === scaledHeight
+      ) {
+        return prev;
+      }
+      return { scale: roundedScale, scaledWidth, scaledHeight };
+    });
+  }, [fitMode, maxScale, maxViewportHeightRatio, minScale, padding]);
+
+  useLayoutEffect(() => {
+    recompute();
+  }, [recompute]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    const content = contentRef.current;
+    if (!container || !content) return;
+
+    let rafId = 0;
+    const schedule = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        recompute();
+      });
+    };
+
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
+    observer?.observe(container);
+    observer?.observe(content);
+
+    window.addEventListener('resize', schedule, { passive: true });
+    window.visualViewport?.addEventListener('resize', schedule, { passive: true });
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      window.removeEventListener('resize', schedule);
+      window.visualViewport?.removeEventListener('resize', schedule);
+    };
+  }, [recompute]);
+
+  const outerClasses =
+    fitMode === 'contain'
+      ? `w-full h-full min-w-0 min-h-0 flex items-center justify-center overflow-hidden ${className}`
+      : `w-full min-w-0 flex items-center justify-center overflow-hidden ${className}`;
+
+  const scale = metrics?.scale ?? 1;
+
+  return (
+    <div
+      ref={containerRef}
+      data-fitted-board-box={fitMode}
+      className={outerClasses}
+    >
+      <div
+        className="relative shrink-0"
+        style={
+          metrics
+            ? {
+                width: `${metrics.scaledWidth}px`,
+                height: `${metrics.scaledHeight}px`,
+              }
+            : {
+                width: baseWidth ? `${baseWidth}px` : '100%',
+              }
+        }
+      >
+        <div
+          ref={contentRef}
+          className={contentClassName}
+          style={{
+            width: baseWidth ? `${baseWidth}px` : 'max-content',
+            position: metrics ? 'absolute' : 'relative',
+            top: 0,
+            left: 0,
+            transformOrigin: '0 0',
+            transform: metrics ? `scale(${scale})` : undefined,
+          }}
+        >
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+};

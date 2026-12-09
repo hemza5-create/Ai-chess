@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Chess } from 'chess.js';
 import {
   BookOpen,
@@ -20,6 +21,7 @@ import { PlayVsStockfishPanel } from './PlayVsStockfishPanel.tsx';
 import { ChessOpeningsPanel } from './ChessOpeningsPanel.tsx';
 import { localStockfishEngine } from '../engine/localStockfishEngine.ts';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
+import { resolveLocalized, type SupportedLanguage } from '../i18n/translations.ts';
 import { buildDetailedBoardPositionSummary } from '../utils/openingCoachExplainer.ts';
 import { playMoveTapSound, unlockAudioContext } from '../utils/soundEffects.ts';
 import {
@@ -127,7 +129,7 @@ export const InteractiveCoachTab: React.FC = () => {
     loadDrillState(activeDrill);
   }, [activeDrill, coachMode, loadDrillState]);
 
-  const copy = activeDrill.localized[language] ?? activeDrill.localized.ar;
+  const copy = resolveLocalized(activeDrill.localized, language);
   const detailedDrillSummary = useMemo(
     () => buildDetailedBoardPositionSummary(language, boardFen, evalResult, playedMoveInfo?.san ?? null),
     [boardFen, evalResult, language, playedMoveInfo?.san]
@@ -360,7 +362,7 @@ export const InteractiveCoachTab: React.FC = () => {
           {filteredDrills.map((drill, idx) => {
             const isSelected = drill.id === activeDrill.id;
             const isDone = completedDrillIds.has(drill.id);
-            const drillCopy = drill.localized[language] ?? drill.localized.ar;
+            const drillCopy = resolveLocalized(drill.localized, language);
             return (
               <button
                 key={drill.id}
@@ -601,12 +603,14 @@ export const InteractiveCoachTab: React.FC = () => {
         </div>
       </div>
 
-      {isFullscreenBoard && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#060911] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] flex flex-col overflow-hidden"
-        >
+      {isFullscreenBoard &&
+        (() => {
+          const modal = (
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="fixed inset-0 z-[100] w-full h-full bg-[#0B0E14] flex flex-col overflow-hidden"
+            >
           <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
             <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white min-w-0">
               <Sparkles className="w-4 h-4 text-cyan-300 shrink-0" />
@@ -648,7 +652,25 @@ export const InteractiveCoachTab: React.FC = () => {
                     : 'bg-slate-800 text-slate-200 border-slate-600'
                 }`}
               >
-                <span>{language === 'ar' ? 'التحليل' : 'Notes'}</span>
+                <span>
+                  {(
+                    {
+                      ar: 'التحليل',
+                      en: 'Notes',
+                      fr: 'Notes',
+                      ru: 'Заметки',
+                      zh: '讲解',
+                      pt: 'Notas',
+                      hi: 'नोट्स',
+                      id: 'Catatan',
+                      es: 'Notas',
+                      tr: 'Notlar',
+                      de: 'Notizen',
+                      it: 'Note',
+                      fa: 'تحلیل',
+                    } satisfies Record<SupportedLanguage, string>
+                  )[language] ?? 'Notes'}
+                </span>
               </button>
               <button
                 type="button"
@@ -659,22 +681,30 @@ export const InteractiveCoachTab: React.FC = () => {
               >
                 <Minimize2 className="w-3.5 h-3.5 shrink-0" />
                 <span>
-                  {language === 'ar'
-                    ? 'تصغير الرقعة'
-                    : language === 'fr'
-                    ? 'Réduire'
-                    : language === 'ru'
-                    ? 'Свернуть'
-                    : language === 'zh'
-                    ? '退出全屏'
-                    : 'Exit Fullscreen'}
+                  {(
+                    {
+                      ar: 'تصغير الرقعة',
+                      en: 'Exit Fullscreen',
+                      fr: 'Réduire',
+                      ru: 'Свернуть',
+                      zh: '退出全屏',
+                      pt: 'Sair da tela cheia',
+                      hi: 'पूर्ण स्क्रीन से बाहर',
+                      id: 'Keluar Layar Penuh',
+                      es: 'Salir de pantalla completa',
+                      tr: 'Tam Ekrandan Çık',
+                      de: 'Vollbild beenden',
+                      it: 'Esci da schermo intero',
+                      fa: 'خروج از تمام‌صفحه',
+                    } satisfies Record<SupportedLanguage, string>
+                  )[language] ?? 'Exit Fullscreen'}
                 </span>
               </button>
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2 p-1 sm:p-2 items-center overflow-hidden">
-            <div className="lg:col-span-9 w-full h-full min-h-0 flex items-center justify-center overflow-hidden [container-type:size]">
+          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(0,1fr)_auto] lg:grid-rows-1 lg:grid-cols-12 gap-0 lg:gap-1.5 p-0 items-stretch overflow-hidden">
+            <div className="lg:col-span-9 w-full h-full min-w-0 min-h-0 flex items-center justify-center overflow-hidden">
               <TacticalBoard
                 fen={boardFen}
                 orientation={orientation}
@@ -722,7 +752,9 @@ export const InteractiveCoachTab: React.FC = () => {
             </div>
           </div>
         </div>
-      )}
+          );
+          return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
+        })()}
         </>
       )}
 

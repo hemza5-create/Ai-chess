@@ -9,7 +9,21 @@ import {
 
 export const LANGUAGE_STORAGE_KEY = 'chess_vision_language';
 
-const VALID_LANGUAGES = new Set<SupportedLanguage>(['ar', 'en', 'ru', 'zh', 'fr']);
+const VALID_LANGUAGES = new Set<SupportedLanguage>([
+  'ar',
+  'en',
+  'ru',
+  'zh',
+  'fr',
+  'pt',
+  'hi',
+  'id',
+  'es',
+  'tr',
+  'de',
+  'it',
+  'fa',
+]);
 
 export function getStoredLanguage(): SupportedLanguage {
   try {

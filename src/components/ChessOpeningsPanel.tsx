@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Chess } from 'chess.js';
 import {
   AlertTriangle,
@@ -32,6 +33,7 @@ import { localStockfishEngine } from '../engine/localStockfishEngine.ts';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import {
   getLocalizedGameOverReason,
+  resolveLocalized,
   type GameOverKey,
   type SupportedLanguage,
 } from '../i18n/translations.ts';
@@ -288,6 +290,326 @@ const CONTINUATION_COPY: Record<SupportedLanguage, ContinuationUiCopy> = {
       coach: 'Coup du coach',
     },
   },
+  pt: {
+    completeFromHereBtn: 'Completar Partida + Notas',
+    completeAfterTheoryBtn: 'Continuar e Completar Partida vs Treinador',
+    backToTheoryBtn: 'Voltar à Teoria',
+    restartGameBtn: 'Reiniciar Partida',
+    undoMoveBtn: 'Desfazer',
+    hintExplainBtn: 'Dica + Explicar',
+    switchSideBtn: 'Trocar Lado',
+    modeBadge: 'Conclusão da Partida',
+    coachThinking: 'Treinador Stockfish pensando...',
+    yourTurn: 'Sua vez de continuar',
+    coachLevelLabel: 'Elo do Treinador',
+    playingAsWhite: 'Jogando de Brancas',
+    playingAsBlack: 'Jogando de Pretas',
+    liveCommentaryTitle: 'Comentário Escrito do Lance',
+    emptyCommentaryHint:
+      'Faça um lance no tabuleiro para completar a partida após esta abertura — cada lance é avaliado e explicado por escrito.',
+    hintCommentaryTitle: 'Sugestão Escrita do Treinador',
+    hintCommentaryBody: (san, line, evalStr) =>
+      `O lance recomendado é ${san}${line ? ` levando a (${line})` : ''}. Avaliação atual: ${evalStr}.`,
+    gameHistoryTitle: 'Histórico da Partida e Explicações Escritas',
+    emptyHistoryNote: 'Nenhum lance de continuação jogado após a abertura ainda.',
+    gameOverTitle: 'Partida Concluída Finalizada',
+    playAgainBtn: 'Jogar Novamente Desta Abertura',
+    nonStopShowBtn: 'Reproduzir Abertura Completa Sem Pausas',
+    playbackSpeedLabel: 'Velocidade',
+    positionBreakdownTitle: 'Explicação Escrita Detalhada da Posição',
+    allPositionsGuideTitle: 'Guia Escrito Completo de Todas as Posições',
+    playbackStatusRunning: 'Reproduzindo a sequência da abertura até o fim...',
+    playbackStatusCompleted: 'Apresentação completa da abertura concluída com comentários escritos.',
+    fullscreenBoardBtn: 'Tabuleiro em Tela Cheia',
+    exitFullscreenBoardBtn: 'Sair da Tela Cheia',
+    gradeLabels: {
+      best: 'Melhor Lance',
+      good: 'Bom Lance',
+      inaccuracy: 'Imprecisão',
+      mistake: 'Erro',
+      coach: 'Lance do Treinador',
+    },
+  },
+  hi: {
+    completeFromHereBtn: 'खेल पूरा करें + नोट्स',
+    completeAfterTheoryBtn: 'कोच के खिलाफ खेल जारी रखें और पूरा करें',
+    backToTheoryBtn: 'ओपनिंग सिद्धांत पर लौटें',
+    restartGameBtn: 'मैच पुनः शुरू करें',
+    undoMoveBtn: 'पूर्ववत करें',
+    hintExplainBtn: 'संकेत + व्याख्या',
+    switchSideBtn: 'पक्ष बदलें',
+    modeBadge: 'मैच समापन',
+    coachThinking: 'कोच Stockfish सोच रहा है...',
+    yourTurn: 'आगे खेलने की आपकी बारी',
+    coachLevelLabel: 'कोच रेटिंग',
+    playingAsWhite: 'सफ़ेद मोहरों से खेल रहे हैं',
+    playingAsBlack: 'काले मोहरों से खेल रहे हैं',
+    liveCommentaryTitle: 'चाल की लिखित व्याख्या',
+    emptyCommentaryHint:
+      'इस ओपनिंग के बाद खेल पूरा करने के लिए बिसात पर चाल चलें — हर चाल का मूल्यांकन और लिखित व्याख्या मिलेगी।',
+    hintCommentaryTitle: 'कोच का लिखित सुझाव',
+    hintCommentaryBody: (san, line, evalStr) =>
+      `अनुशंसित चाल ${san}${line ? ` (${line} की ओर)` : ''} है। वर्तमान मूल्यांकन: ${evalStr}।`,
+    gameHistoryTitle: 'पूर्ण खेल लॉग और लिखित व्याख्याएँ',
+    emptyHistoryNote: 'ओपनिंग के बाद अभी कोई अगली चाल नहीं खेली गई है।',
+    gameOverTitle: 'पूर्ण खेल समाप्त',
+    playAgainBtn: 'इसी ओपनिंग से फिर खेलें',
+    nonStopShowBtn: 'पूरी ओपनिंग बिना रुके देखें',
+    playbackSpeedLabel: 'गति',
+    positionBreakdownTitle: 'वर्तमान स्थिति की विस्तृत लिखित व्याख्या',
+    allPositionsGuideTitle: 'हर ओपनिंग स्थिति की पूरी लिखित मार्गदर्शिका',
+    playbackStatusRunning: 'ओपनिंग अनुक्रम अंत तक लगातार चल रहा है...',
+    playbackStatusCompleted: 'प्रत्येक स्थिति की लिखित व्याख्या के साथ पूर्ण ओपनिंग प्रदर्शन समाप्त।',
+    fullscreenBoardBtn: 'पूर्ण स्क्रीन बिसात',
+    exitFullscreenBoardBtn: 'पूर्ण स्क्रीन से बाहर',
+    gradeLabels: {
+      best: 'सर्वश्रेष्ठ चाल',
+      good: 'अच्छी चाल',
+      inaccuracy: 'असटीकता',
+      mistake: 'गलती',
+      coach: 'कोच की चाल',
+    },
+  },
+  id: {
+    completeFromHereBtn: 'Selesaikan Permainan + Catatan',
+    completeAfterTheoryBtn: 'Lanjutkan & Selesaikan vs Pelatih',
+    backToTheoryBtn: 'Kembali ke Teori',
+    restartGameBtn: 'Mulai Ulang Laga',
+    undoMoveBtn: 'Urungkan',
+    hintExplainBtn: 'Petunjuk + Penjelasan',
+    switchSideBtn: 'Tukar Sisi',
+    modeBadge: 'Penyelesaian Laga',
+    coachThinking: 'Pelatih Stockfish berpikir...',
+    yourTurn: 'Giliran Anda melanjutkan',
+    coachLevelLabel: 'Elo Pelatih',
+    playingAsWhite: 'Bermain Putih',
+    playingAsBlack: 'Bermain Hitam',
+    liveCommentaryTitle: 'Komentar Tertulis Langkah',
+    emptyCommentaryHint:
+      'Mainkan langkah di papan untuk menyelesaikan partai setelah pembukaan ini — setiap langkah dinilai dan dijelaskan secara tertulis.',
+    hintCommentaryTitle: 'Saran Tertulis Pelatih',
+    hintCommentaryBody: (san, line, evalStr) =>
+      `Langkah yang disarankan adalah ${san}${line ? ` menuju (${line})` : ''}. Evaluasi saat ini: ${evalStr}.`,
+    gameHistoryTitle: 'Catatan Laga & Penjelasan Tertulis',
+    emptyHistoryNote: 'Belum ada langkah lanjutan yang dimainkan setelah pembukaan.',
+    gameOverTitle: 'Permainan Lanjutan Selesai',
+    playAgainBtn: 'Putar Ulang Dari Pembukaan Ini',
+    nonStopShowBtn: 'Putar Pembukaan Penuh Tanpa Henti',
+    playbackSpeedLabel: 'Kecepatan',
+    positionBreakdownTitle: 'Penjelasan Posisi Tertulis Terperinci',
+    allPositionsGuideTitle: 'Panduan Tertulis Lengkap Setiap Posisi',
+    playbackStatusRunning: 'Memutar urutan pembukaan secara terus-menerus hingga selesai...',
+    playbackStatusCompleted: 'Selesai menampilkan seluruh pembukaan beserta komentar tertulis.',
+    fullscreenBoardBtn: 'Papan Layar Penuh',
+    exitFullscreenBoardBtn: 'Keluar Layar Penuh',
+    gradeLabels: {
+      best: 'Langkah Terbaik',
+      good: 'Langkah Bagus',
+      inaccuracy: 'Kurang Akurat',
+      mistake: 'Kesalahan',
+      coach: 'Langkah Pelatih',
+    },
+  },
+  es: {
+    completeFromHereBtn: 'Completar Partida + Notas',
+    completeAfterTheoryBtn: 'Continuar y Completar Partida vs Entrenador',
+    backToTheoryBtn: 'Volver a la Teoría',
+    restartGameBtn: 'Reiniciar Partida',
+    undoMoveBtn: 'Deshacer',
+    hintExplainBtn: 'Pista + Explicar',
+    switchSideBtn: 'Cambiar Bando',
+    modeBadge: 'Completar Partida',
+    coachThinking: 'Entrenador Stockfish pensando...',
+    yourTurn: 'Tu turno para continuar',
+    coachLevelLabel: 'Elo del Entrenador',
+    playingAsWhite: 'Jugando con Blancas',
+    playingAsBlack: 'Jugando con Negras',
+    liveCommentaryTitle: 'Comentario Escrito de la Jugada',
+    emptyCommentaryHint:
+      'Juega un movimiento en el tablero para completar la partida tras esta apertura — cada jugada se evalúa y explica por escrito.',
+    hintCommentaryTitle: 'Sugerencia Escrita del Entrenador',
+    hintCommentaryBody: (san, line, evalStr) =>
+      `La jugada recomendada es ${san}${line ? ` llevando a (${line})` : ''}. Evaluación actual: ${evalStr}.`,
+    gameHistoryTitle: 'Registro de Partida y Explicaciones Escritas',
+    emptyHistoryNote: 'Aún no se han jugado movimientos de continuación tras la apertura.',
+    gameOverTitle: 'Partida Completada Finalizada',
+    playAgainBtn: 'Repetir Desde Esta Apertura',
+    nonStopShowBtn: 'Reproducir Apertura Completa Sin Pausas',
+    playbackSpeedLabel: 'Velocidad',
+    positionBreakdownTitle: 'Explicación Escrita Detallada de la Posición',
+    allPositionsGuideTitle: 'Guía Escrita Completa de Cada Posición',
+    playbackStatusRunning: 'Reproduciendo la secuencia de apertura de forma continua...',
+    playbackStatusCompleted: 'Presentación completa de la apertura finalizada con comentarios escritos.',
+    fullscreenBoardBtn: 'Tablero a Pantalla Completa',
+    exitFullscreenBoardBtn: 'Salir de Pantalla Completa',
+    gradeLabels: {
+      best: 'Mejor Jugada',
+      good: 'Buena Jugada',
+      inaccuracy: 'Imprecisión',
+      mistake: 'Error',
+      coach: 'Jugada del Entrenador',
+    },
+  },
+  tr: {
+    completeFromHereBtn: 'Oyunu Tamamla + Notlar',
+    completeAfterTheoryBtn: 'Antrenöre Karşı Oyunu Sürdür ve Tamamla',
+    backToTheoryBtn: 'Teoriye Dön',
+    restartGameBtn: 'Maçı Yeniden Başlat',
+    undoMoveBtn: 'Geri Al',
+    hintExplainBtn: 'İpucu + Açıklama',
+    switchSideBtn: 'Taraf Değiştir',
+    modeBadge: 'Maç Tamamlama',
+    coachThinking: 'Stockfish Antrenör düşünüyor...',
+    yourTurn: 'Devam etme sırası sizde',
+    coachLevelLabel: 'Antrenör Elo',
+    playingAsWhite: 'Beyaz ile Oynuyorsunuz',
+    playingAsBlack: 'Siyah ile Oynuyorsunuz',
+    liveCommentaryTitle: 'Yazılı Hamle Yorumu',
+    emptyCommentaryHint:
+      'Bu açılıştan sonra oyunu tamamlamak için tahtada bir hamle yapın — her hamle puanlanır ve yazılı olarak açıklanır.',
+    hintCommentaryTitle: 'Yazılı Antrenör Önerisi',
+    hintCommentaryBody: (san, line, evalStr) =>
+      `Önerilen hamle ${san}${line ? ` (${line} devam yoluna gider)` : ''}. Güncel değerlendirme: ${evalStr}.`,
+    gameHistoryTitle: 'Tamamlanan Oyun Kaydı ve Yazılı Açıklamalar',
+    emptyHistoryNote: 'Açılıştan sonra henüz devam hamlesi oynanmadı.',
+    gameOverTitle: 'Tamamlanan Oyun Bitti',
+    playAgainBtn: 'Bu Açılıştan Tekrar Oyna',
+    nonStopShowBtn: 'Tam Açılışı Kesintisiz Oynat',
+    playbackSpeedLabel: 'Hız',
+    positionBreakdownTitle: 'Ayrıntılı Yazılı Konum Açıklaması',
+    allPositionsGuideTitle: 'Her Açılış Konumu İçin Eksiksiz Yazılı Rehber',
+    playbackStatusRunning: 'Açılış dizisi sonuna kadar kesintisiz oynatılıyor...',
+    playbackStatusCompleted: 'Her konum için yazılı yorumlarla tam açılış gösterimi tamamlandı.',
+    fullscreenBoardBtn: 'Tam Ekran Tahta',
+    exitFullscreenBoardBtn: 'Tam Ekrandan Çık',
+    gradeLabels: {
+      best: 'En İyi Hamle',
+      good: 'İyi Hamle',
+      inaccuracy: 'Hafif Hata',
+      mistake: 'Hata',
+      coach: 'Antrenör Hamlesi',
+    },
+  },
+  de: {
+    completeFromHereBtn: 'Partie zu Ende spielen + Notizen',
+    completeAfterTheoryBtn: 'Partie gegen Trainer fortsetzen & beenden',
+    backToTheoryBtn: 'Zurück zur Theorie',
+    restartGameBtn: 'Partie neu starten',
+    undoMoveBtn: 'Rückgängig',
+    hintExplainBtn: 'Hinweis + Erklärung',
+    switchSideBtn: 'Seite wechseln',
+    modeBadge: 'Partieabschluss',
+    coachThinking: 'Trainer Stockfish überlegt...',
+    yourTurn: 'Du bist am Zug',
+    coachLevelLabel: 'Trainer-Elo',
+    playingAsWhite: 'Spielst Weiß',
+    playingAsBlack: 'Spielst Schwarz',
+    liveCommentaryTitle: 'Schriftlicher Zugkommentar',
+    emptyCommentaryHint:
+      'Spiele einen Zug auf dem Brett, um die Partie nach dieser Eröffnung fortzusetzen — jeder Zug wird bewertet und schriftlich erklärt.',
+    hintCommentaryTitle: 'Schriftlicher Trainer-Vorschlag',
+    hintCommentaryBody: (san, line, evalStr) =>
+      `Empfohlener Zug ist ${san}${line ? ` in Richtung (${line})` : ''}. Aktuelle Bewertung: ${evalStr}.`,
+    gameHistoryTitle: 'Partieverlauf & schriftliche Erklärungen',
+    emptyHistoryNote: 'Nach der Eröffnung wurden noch keine Züge gespielt.',
+    gameOverTitle: 'Abgeschlossene Partie beendet',
+    playAgainBtn: 'Ab dieser Eröffnung erneut spielen',
+    nonStopShowBtn: 'Gesamte Eröffnung ohne Pause abspielen',
+    playbackSpeedLabel: 'Tempo',
+    positionBreakdownTitle: 'Detaillierte schriftliche Stellungsanalyse',
+    allPositionsGuideTitle: 'Vollständiger schriftlicher Leitfaden für alle Stellungen',
+    playbackStatusRunning: 'Eröffnungssequenz wird durchgehend bis zum Ende abgespielt...',
+    playbackStatusCompleted: 'Vollständige Eröffnungsshow mit schriftlichen Kommentaren abgeschlossen.',
+    fullscreenBoardBtn: 'Vollbild-Brett',
+    exitFullscreenBoardBtn: 'Vollbild beenden',
+    gradeLabels: {
+      best: 'Bester Zug',
+      good: 'Guter Zug',
+      inaccuracy: 'Ungenauigkeit',
+      mistake: 'Fehler',
+      coach: 'Trainer-Zug',
+    },
+  },
+  it: {
+    completeFromHereBtn: 'Completa Partita + Note',
+    completeAfterTheoryBtn: 'Continua e Completa Partita vs Coach',
+    backToTheoryBtn: 'Torna alla Teoria',
+    restartGameBtn: 'Ricomincia Partita',
+    undoMoveBtn: 'Annulla',
+    hintExplainBtn: 'Suggerimento + Spiegazione',
+    switchSideBtn: 'Cambia Colore',
+    modeBadge: 'Completamento Partita',
+    coachThinking: 'Il Coach Stockfish sta pensando...',
+    yourTurn: 'Tocca a te continuare',
+    coachLevelLabel: 'Elo Coach',
+    playingAsWhite: 'Giochi con il Bianco',
+    playingAsBlack: 'Giochi con il Nero',
+    liveCommentaryTitle: 'Commento Scritto alla Mossa',
+    emptyCommentaryHint:
+      'Gioca una mossa sulla scacchiera per completare la partita dopo questa apertura — ogni mossa viene valutata e spiegata per iscritto.',
+    hintCommentaryTitle: 'Suggerimento Scritto del Coach',
+    hintCommentaryBody: (san, line, evalStr) =>
+      `La mossa consigliata è ${san}${line ? ` che porta a (${line})` : ''}. Valutazione attuale: ${evalStr}.`,
+    gameHistoryTitle: 'Cronologia Partita e Spiegazioni Scritte',
+    emptyHistoryNote: 'Nessuna mossa di continuazione giocata dopo l’apertura.',
+    gameOverTitle: 'Partita Completata Terminata',
+    playAgainBtn: 'Rigioca da Questa Apertura',
+    nonStopShowBtn: 'Riproduci Apertura Completa Senza Pause',
+    playbackSpeedLabel: 'Velocità',
+    positionBreakdownTitle: 'Spiegazione Scritta Dettagliata della Posizione',
+    allPositionsGuideTitle: 'Guida Scritta Completa per Ogni Posizione',
+    playbackStatusRunning: 'Riproduzione continua della sequenza di apertura fino alla fine...',
+    playbackStatusCompleted: 'Presentazione completa dell’apertura conclusa con commenti scritti.',
+    fullscreenBoardBtn: 'Scacchiera a Schermo Intero',
+    exitFullscreenBoardBtn: 'Esci da Schermo Intero',
+    gradeLabels: {
+      best: 'Mossa Migliore',
+      good: 'Buona Mossa',
+      inaccuracy: 'Imprecisione',
+      mistake: 'Errore',
+      coach: 'Mossa del Coach',
+    },
+  },
+  fa: {
+    completeFromHereBtn: 'تکمیل بازی با شرح',
+    completeAfterTheoryBtn: 'ادامه و تکمیل بازی مقابل مربی با شرح نوشتاری',
+    backToTheoryBtn: 'بازگشت به تئوری گشایش',
+    restartGameBtn: 'شروع مجدد ادامه',
+    undoMoveBtn: 'بازگشت حرکت',
+    hintExplainBtn: 'پیشنهاد + شرح حرکت',
+    switchSideBtn: 'تغییر رنگ',
+    modeBadge: 'تکمیل بازی با شرح',
+    coachThinking: 'مربی Stockfish در حال فکر کردن...',
+    yourTurn: 'نوبت شما برای ادامه بازی',
+    coachLevelLabel: 'قدرت مربی',
+    playingAsWhite: 'با مهره سفید بازی می‌کنید',
+    playingAsBlack: 'با مهره سیاه بازی می‌کنید',
+    liveCommentaryTitle: 'شرح نوشتاری حرکت فعلی',
+    emptyCommentaryHint:
+      'برای تکمیل بازی پس از این گشایش، حرکت خود را روی صفحه انجام دهید؛ هر حرکت فوراً ارزیابی و به صورت نوشتاری شرح داده می‌شود.',
+    hintCommentaryTitle: 'پیشنهاد نوشتاری مربی',
+    hintCommentaryBody: (san, line, evalStr) =>
+      `مربی حرکت ${san} را برای حفظ برتری پیشنهاد می‌کند${line ? ` (${line})` : ''}. ارزیابی فعلی: ${evalStr}.`,
+    gameHistoryTitle: 'گزارش تکمیل بازی با شرح نوشتاری',
+    emptyHistoryNote: 'هنوز حرکتی پس از پایان تئوری گشایش انجام نشده است.',
+    gameOverTitle: 'بازی تکمیل‌شده به پایان رسید',
+    playAgainBtn: 'بازی دوباره از همین گشایش',
+    nonStopShowBtn: 'نمایش پیوسته کل گشایش',
+    playbackSpeedLabel: 'سرعت',
+    positionBreakdownTitle: 'شرح نوشتاری دقیق وضعیت فعلی',
+    allPositionsGuideTitle: 'راهنمای کامل نوشتاری تمام وضعیت‌های گشایش',
+    playbackStatusRunning: 'در حال نمایش پیوسته گشایش تا پایان...',
+    playbackStatusCompleted: 'نمایش کامل گشایش به همراه شرح دقیق هر وضعیت به پایان رسید.',
+    fullscreenBoardBtn: 'بزرگ‌نمایی تمام‌صفحه',
+    exitFullscreenBoardBtn: 'خروج از تمام‌صفحه',
+    gradeLabels: {
+      best: 'بهترین حرکت',
+      good: 'حرکت خوب',
+      inaccuracy: 'بی‌دقتی',
+      mistake: 'اشتباه',
+      coach: 'حرکت مربی',
+    },
+  },
 };
 
 function resolveGameOverKey(chess: Chess): GameOverKey | null {
@@ -411,7 +733,7 @@ export const ChessOpeningsPanel: React.FC = () => {
   }, [isFullscreenBoard, setIsFullscreenBoard]);
 
   const currentStep = timeline[Math.min(stepIndex, timeline.length - 1)] ?? timeline[0];
-  const openingCopy = activeOpening.localized[language] ?? activeOpening.localized.ar;
+  const openingCopy = resolveLocalized(activeOpening.localized, language);
 
   const activeBoardFen = practiceMode === 'continueGame' ? contFen : currentStep.fen;
 
@@ -1045,7 +1367,7 @@ export const ChessOpeningsPanel: React.FC = () => {
               className="w-full sm:max-w-md px-3 py-2 text-xs sm:text-sm font-bold rounded-lg bg-slate-950/70 text-white border border-slate-400/50 focus:outline-none focus:ring-2 focus:ring-cyan-400"
             >
               {filteredOpenings.map((op) => {
-                const copy = op.localized[language] ?? op.localized.ar;
+                const copy = resolveLocalized(op.localized, language);
                 return (
                   <option key={op.id} value={op.id} className="bg-slate-900 text-white">
                     [{op.eco}] {copy.name}
@@ -1057,7 +1379,7 @@ export const ChessOpeningsPanel: React.FC = () => {
 
           <div className="flex flex-wrap items-center gap-1.5 max-h-36 overflow-y-auto pr-0.5">
             {filteredOpenings.map((op) => {
-              const copy = op.localized[language] ?? op.localized.ar;
+              const copy = resolveLocalized(op.localized, language);
               const isSelected = op.id === activeOpening.id;
               return (
                 <button
@@ -1147,18 +1469,14 @@ export const ChessOpeningsPanel: React.FC = () => {
             whitePlayerName={
               practiceMode === 'continueGame'
                 ? playerSide === 'w'
-                  ? language === 'ar'
-                    ? 'أنت'
-                    : 'You'
+                  ? ({ ar: 'أنت', en: 'You', fr: 'Vous', ru: 'Вы', zh: '你', pt: 'Você', hi: 'आप', id: 'Anda', es: 'Tú', tr: 'Sen', de: 'Du', it: 'Tu', fa: 'شما' } satisfies Record<SupportedLanguage, string>)[language] ?? 'You'
                   : `Stockfish (${coachElo})`
                 : t.whiteName
             }
             blackPlayerName={
               practiceMode === 'continueGame'
                 ? playerSide === 'b'
-                  ? language === 'ar'
-                    ? 'أنت'
-                    : 'You'
+                  ? ({ ar: 'أنت', en: 'You', fr: 'Vous', ru: 'Вы', zh: '你', pt: 'Você', hi: 'आप', id: 'Anda', es: 'Tú', tr: 'Sen', de: 'Du', it: 'Tu', fa: 'شما' } satisfies Record<SupportedLanguage, string>)[language] ?? 'You'
                   : `Stockfish (${coachElo})`
                 : t.blackName
             }
@@ -1786,12 +2104,14 @@ export const ChessOpeningsPanel: React.FC = () => {
       </div>
 
       {/* Full-Screen Coach & Opening Showcase Overlay */}
-      {isFullscreenBoard && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#060911] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] flex flex-col overflow-hidden"
-        >
+      {isFullscreenBoard &&
+        (() => {
+          const modal = (
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="fixed inset-0 z-[100] w-full h-full bg-[#0B0E14] flex flex-col overflow-hidden"
+            >
           <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
             <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white min-w-0">
               <BookOpen className="w-4 h-4 text-cyan-300 shrink-0" />
@@ -1865,7 +2185,9 @@ export const ChessOpeningsPanel: React.FC = () => {
                     : 'bg-slate-800 text-slate-200 border-slate-600'
                 }`}
               >
-                <span>{language === 'ar' ? 'الشرح' : 'Notes'}</span>
+                <span>
+                  {({ ar: 'الشرح', en: 'Notes', fr: 'Notes', ru: 'Заметки', zh: '讲解', pt: 'Notas', hi: 'नोट्स', id: 'Catatan', es: 'Notas', tr: 'Notlar', de: 'Notizen', it: 'Note', fa: 'شرح' } satisfies Record<SupportedLanguage, string>)[language] ?? 'Notes'}
+                </span>
               </button>
 
               <button
@@ -1876,23 +2198,13 @@ export const ChessOpeningsPanel: React.FC = () => {
                 className="min-h-[38px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap touch-manipulation cursor-pointer"
               >
                 <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {language === 'ar'
-                    ? 'تصغير الرقعة'
-                    : language === 'fr'
-                    ? 'Réduire'
-                    : language === 'ru'
-                    ? 'Свернуть'
-                    : language === 'zh'
-                    ? '退出全屏'
-                    : 'Exit Fullscreen'}
-                </span>
+                <span>{cCopy.exitFullscreenBoardBtn}</span>
               </button>
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2 p-1 sm:p-2 items-center overflow-hidden">
-            <div className="lg:col-span-9 w-full h-full min-h-0 flex items-center justify-center overflow-hidden [container-type:size]">
+          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(0,1fr)_auto] lg:grid-rows-1 lg:grid-cols-12 gap-0 lg:gap-1.5 p-0 items-stretch overflow-hidden">
+            <div className="lg:col-span-9 w-full h-full min-w-0 min-h-0 flex items-center justify-center overflow-hidden">
               <TacticalBoard
                 fen={activeBoardFen}
                 orientation={orientation}
@@ -1914,18 +2226,14 @@ export const ChessOpeningsPanel: React.FC = () => {
                 whitePlayerName={
                   practiceMode === 'continueGame'
                     ? playerSide === 'w'
-                      ? language === 'ar'
-                        ? 'أنت'
-                        : 'You'
+                      ? ({ ar: 'أنت', en: 'You', fr: 'Vous', ru: 'Вы', zh: '你', pt: 'Você', hi: 'आप', id: 'Anda', es: 'Tú', tr: 'Sen', de: 'Du', it: 'Tu', fa: 'شما' } satisfies Record<SupportedLanguage, string>)[language] ?? 'You'
                       : `Stockfish (${coachElo})`
                     : t.whiteName
                 }
                 blackPlayerName={
                   practiceMode === 'continueGame'
                     ? playerSide === 'b'
-                      ? language === 'ar'
-                        ? 'أنت'
-                        : 'You'
+                      ? ({ ar: 'أنت', en: 'You', fr: 'Vous', ru: 'Вы', zh: '你', pt: 'Você', hi: 'आप', id: 'Anda', es: 'Tú', tr: 'Sen', de: 'Du', it: 'Tu', fa: 'شما' } satisfies Record<SupportedLanguage, string>)[language] ?? 'You'
                       : `Stockfish (${coachElo})`
                     : t.blackName
                 }
@@ -1995,7 +2303,9 @@ export const ChessOpeningsPanel: React.FC = () => {
             </div>
           </div>
         </div>
-      )}
+          );
+          return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
+        })()}
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Chess } from 'chess.js';
 import type { Square } from 'chess.js';
 import { motion, useReducedMotion } from 'motion/react';
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import { ChessPieceSvg, type PieceCode } from './ChessPieces.tsx';
 import { DualChessClock, useSystemDualChessClock } from './DualChessClock.tsx';
+import { FittedBoardBox } from './FittedBoardBox.tsx';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import { resolveBoardWinPercentages } from '../engine/localStockfishEngine.ts';
 import {
@@ -257,33 +259,29 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
     [orientation]
   );
 
+  const fullscreenLabels: Record<string, { expand: string; collapse: string }> = {
+    ar: { expand: 'تكبير الرقعة', collapse: 'تصغير الرقعة' },
+    en: { expand: 'Expand Board', collapse: 'Exit Fullscreen' },
+    fr: { expand: 'Agrandir', collapse: 'Réduire' },
+    ru: { expand: 'На весь экран', collapse: 'Свернуть' },
+    zh: { expand: '全屏棋盘', collapse: '退出全屏' },
+    pt: { expand: 'Expandir Tabuleiro', collapse: 'Sair da Tela Cheia' },
+    hi: { expand: 'बिसात बड़ा करें', collapse: 'पूर्ण स्क्रीन बंद करें' },
+    id: { expand: 'Perbesar Papan', collapse: 'Keluar Layar Penuh' },
+    es: { expand: 'Ampliar Tablero', collapse: 'Salir de Pantalla Completa' },
+    tr: { expand: 'Tahtayı Büyüt', collapse: 'Tam Ekrandan Çık' },
+    de: { expand: 'Brett vergrößern', collapse: 'Vollbild beenden' },
+    it: { expand: 'Espandi Scacchiera', collapse: 'Esci da Schermo Intero' },
+    fa: { expand: 'بزرگ‌نمایی صفحه', collapse: 'خروج از تمام‌صفحه' },
+  };
+  const activeFullscreenLabels = fullscreenLabels[language] ?? fullscreenLabels.en;
   const fullscreenLabel = isFullscreenBoard
-    ? language === 'ar'
-      ? 'تصغير الرقعة'
-      : language === 'fr'
-      ? 'Réduire'
-      : language === 'ru'
-      ? 'Свернуть'
-      : language === 'zh'
-      ? '退出全屏'
-      : 'Exit Fullscreen'
-    : language === 'ar'
-    ? 'تكبير الرقعة'
-    : language === 'fr'
-    ? 'Agrandir'
-    : language === 'ru'
-    ? 'На весь экран'
-    : language === 'zh'
-    ? '全屏棋盘'
-    : 'Expand Board';
+    ? activeFullscreenLabels.collapse
+    : activeFullscreenLabels.expand;
 
   const boardSectionClasses = isFullscreenBoard
-    ? 'fixed inset-0 z-50 h-[100dvh] w-screen flex flex-col bg-[#070B12] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] overflow-hidden'
+    ? 'fixed inset-0 z-[100] w-full h-full flex flex-col bg-[#0B0E14] overflow-hidden'
     : 'flex flex-col border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl overflow-hidden shadow-lg';
-
-  const boardSizeWrapperClasses = isFullscreenBoard
-    ? 'w-[min(calc(100cqw_-_2.15rem),calc(100cqh_-_4.15rem))] sm:w-[min(calc(100cqw_-_3.15rem),calc(100cqh_-_4.65rem))] shrink-0 select-none'
-    : 'flex-1 w-full max-w-[min(95vw,84dvh)] lg:max-w-[min(100%,84dvh)] select-none';
 
   const topPlayerSide: 'w' | 'b' = orientation === 'white' ? 'b' : 'w';
   const bottomPlayerSide: 'w' | 'b' = orientation === 'white' ? 'w' : 'b';
@@ -334,7 +332,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
     );
   };
 
-  return (
+  const boardContent = (
     <section
       className={boardSectionClasses}
       role={isFullscreenBoard ? 'dialog' : undefined}
@@ -562,77 +560,71 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
         />
       )}
 
-      {/* Maximum-Size Board + Evaluation Bar (LTR container so chess coordinates stay standard) */}
+      {/* Maximum-Size Board + Evaluation Bar fitted via BoxFit.contain (LTR container so chess coordinates stay standard) */}
       <div
         className={
           isFullscreenBoard
-            ? 'flex-1 min-h-0 w-full p-1 sm:p-2 flex flex-col items-center justify-center gap-1 overflow-hidden [container-type:size]'
-            : 'p-2 sm:p-4 flex flex-col items-center justify-center gap-2.5'
+            ? 'flex-1 min-h-0 w-full p-0 flex items-center justify-center overflow-hidden'
+            : 'p-1 sm:p-2 flex flex-col items-center justify-center'
         }
       >
-        <div
-          className={
-            isFullscreenBoard
-              ? 'w-[min(calc(100cqw_-_0.25rem),calc(100cqh_-_1.75rem))] sm:w-[min(calc(100cqw_-_0.5rem),calc(100cqh_-_2rem))]'
-              : 'w-full'
-          }
+        <FittedBoardBox
+          fitMode={isFullscreenBoard ? 'contain' : 'bounded'}
+          baseWidth={620}
+          maxScale={isFullscreenBoard ? 5 : 2}
+          minScale={0.25}
+          maxViewportHeightRatio={0.84}
+          padding={0}
         >
-          {renderAnalyzerPlayerStrip(topPlayerSide)}
-        </div>
-        <div
-          dir="ltr"
-          className={
-            isFullscreenBoard
-              ? 'max-w-full max-h-full flex items-stretch justify-center gap-1.5 sm:gap-2.5'
-              : 'w-full flex items-stretch justify-center gap-2 sm:gap-3.5'
-          }
-        >
-          {/* Stockfish Evaluation Bar */}
-          <div
-            className="w-5 sm:w-8 rounded-md bg-slate-950/45 border border-slate-400/45 relative overflow-hidden flex flex-col justify-between shrink-0"
-            aria-label={t.evalBarAria(analysis?.evaluationLabel ?? '0.00')}
-          >
-            <div
-              className="absolute inset-x-0 bottom-0 bg-slate-100/90 transition-transform duration-300 ease-out origin-bottom"
-              style={{
-                height: '100%',
-                transform: `scaleY(${whiteBarPct / 100})`,
-              }}
-            />
-            <span className="relative z-10 text-[9px] sm:text-xs font-mono font-bold text-center pt-1.5 text-slate-100 mix-blend-difference tabular-nums">
-              {analysis && analysis.scoreValue < 0 ? analysis.evaluationLabel : ''}
-            </span>
-            <span className="relative z-10 text-[9px] sm:text-xs font-mono font-bold text-center pb-1.5 text-slate-100 mix-blend-difference tabular-nums">
-              {analysis && analysis.scoreValue >= 0 ? analysis.evaluationLabel : '0.0'}
-            </span>
-          </div>
-
-          {/* 8x8 Chessboard surrounded by rank/file coordinates on all 4 sides */}
-          <div className={boardSizeWrapperClasses}>
-            <div className="relative grid grid-cols-[18px_1fr_18px] sm:grid-cols-[24px_1fr_24px] grid-rows-[18px_1fr_18px] sm:grid-rows-[24px_1fr_24px] bg-[#0B101B]/65 backdrop-blur-sm border border-slate-500/55 rounded-xl p-0.5 sm:p-1 shadow-inner">
-              <div aria-hidden="true" />
-              <div className="grid grid-cols-8 items-center">
-                {orderedFiles.map((file) => (
-                  <span
-                    key={`top-${file}`}
-                    className="text-center text-[10px] sm:text-xs font-mono font-bold text-white leading-none"
-                  >
-                    {file}
-                  </span>
-                ))}
+          <div className="w-full flex flex-col items-center gap-1 select-none">
+            <div className="w-full">{renderAnalyzerPlayerStrip(topPlayerSide)}</div>
+            <div dir="ltr" className="w-full flex items-stretch justify-center gap-2">
+              {/* Stockfish Evaluation Bar */}
+              <div
+                className="w-7 rounded-md bg-slate-950/45 border border-slate-400/45 relative overflow-hidden flex flex-col justify-between shrink-0"
+                aria-label={t.evalBarAria(analysis?.evaluationLabel ?? '0.00')}
+              >
+                <div
+                  className="absolute inset-x-0 bottom-0 bg-slate-100/90 transition-transform duration-300 ease-out origin-bottom"
+                  style={{
+                    height: '100%',
+                    transform: `scaleY(${whiteBarPct / 100})`,
+                  }}
+                />
+                <span className="relative z-10 text-xs font-mono font-bold text-center pt-1.5 text-slate-100 mix-blend-difference tabular-nums">
+                  {analysis && analysis.scoreValue < 0 ? analysis.evaluationLabel : ''}
+                </span>
+                <span className="relative z-10 text-xs font-mono font-bold text-center pb-1.5 text-slate-100 mix-blend-difference tabular-nums">
+                  {analysis && analysis.scoreValue >= 0 ? analysis.evaluationLabel : '0.0'}
+                </span>
               </div>
-              <div aria-hidden="true" />
 
-              <div className="grid grid-rows-8 items-center">
-                {orderedRanks.map((rank) => (
-                  <span
-                    key={`left-${rank}`}
-                    className="text-center text-[10px] sm:text-xs font-mono font-bold text-white leading-none"
-                  >
-                    {rank}
-                  </span>
-                ))}
-              </div>
+              {/* 8x8 Chessboard surrounded by rank/file coordinates on all 4 sides */}
+              <div className="flex-1 min-w-0 select-none">
+                <div className="relative grid grid-cols-[22px_1fr_22px] grid-rows-[22px_1fr_22px] bg-[#0B101B]/65 backdrop-blur-sm border border-slate-500/55 rounded-xl p-1 shadow-inner">
+                  <div aria-hidden="true" />
+                  <div className="grid grid-cols-8 items-center">
+                    {orderedFiles.map((file) => (
+                      <span
+                        key={`top-${file}`}
+                        className="text-center text-xs font-mono font-bold text-white leading-none"
+                      >
+                        {file}
+                      </span>
+                    ))}
+                  </div>
+                  <div aria-hidden="true" />
+
+                  <div className="grid grid-rows-8 items-center">
+                    {orderedRanks.map((rank) => (
+                      <span
+                        key={`left-${rank}`}
+                        className="text-center text-xs font-mono font-bold text-white leading-none"
+                      >
+                        {rank}
+                      </span>
+                    ))}
+                  </div>
 
               <div
                 ref={boardGridRef}
@@ -754,41 +746,35 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-rows-8 items-center">
-                {orderedRanks.map((rank) => (
-                  <span
-                    key={`right-${rank}`}
-                    className="text-center text-[10px] sm:text-xs font-mono font-bold text-white leading-none"
-                  >
-                    {rank}
-                  </span>
-                ))}
-              </div>
+                  <div className="grid grid-rows-8 items-center">
+                    {orderedRanks.map((rank) => (
+                      <span
+                        key={`right-${rank}`}
+                        className="text-center text-xs font-mono font-bold text-white leading-none"
+                      >
+                        {rank}
+                      </span>
+                    ))}
+                  </div>
 
-              <div aria-hidden="true" />
-              <div className="grid grid-cols-8 items-center">
-                {orderedFiles.map((file) => (
-                  <span
-                    key={`bottom-${file}`}
-                    className="text-center text-[10px] sm:text-xs font-mono font-bold text-white leading-none"
-                  >
-                    {file}
-                  </span>
-                ))}
+                  <div aria-hidden="true" />
+                  <div className="grid grid-cols-8 items-center">
+                    {orderedFiles.map((file) => (
+                      <span
+                        key={`bottom-${file}`}
+                        className="text-center text-xs font-mono font-bold text-white leading-none"
+                      >
+                        {file}
+                      </span>
+                    ))}
+                  </div>
+                  <div aria-hidden="true" />
+                </div>
               </div>
-              <div aria-hidden="true" />
             </div>
+            <div className="w-full">{renderAnalyzerPlayerStrip(bottomPlayerSide)}</div>
           </div>
-        </div>
-        <div
-          className={
-            isFullscreenBoard
-              ? 'w-[min(calc(100cqw_-_0.25rem),calc(100cqh_-_1.75rem))] sm:w-[min(calc(100cqw_-_0.5rem),calc(100cqh_-_2rem))]'
-              : 'w-full'
-          }
-        >
-          {renderAnalyzerPlayerStrip(bottomPlayerSide)}
-        </div>
+        </FittedBoardBox>
       </div>
 
       {/* Floating dragged piece overlay for instant touch/pointer dragging */}
@@ -884,4 +870,10 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
       )}
     </section>
   );
+
+  if (isFullscreenBoard && typeof document !== 'undefined') {
+    return createPortal(boardContent, document.body);
+  }
+
+  return boardContent;
 };

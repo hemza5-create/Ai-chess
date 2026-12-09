@@ -35,6 +35,7 @@ import { AuthModal } from './components/AuthModal.tsx';
 import { TwoFactorModal } from './components/TwoFactorModal.tsx';
 import { LanguageSwitcher } from './components/LanguageSwitcher.tsx';
 import { SmartTopRefreshBar } from './components/SmartTopRefreshBar.tsx';
+import { WavingAlgeriaFlagBackdrop } from './components/WavingAlgeriaFlagBackdrop.tsx';
 import { useFirebase } from './firebase/FirebaseContext.tsx';
 import { useLanguage } from './i18n/LanguageContext.tsx';
 import type { TranslationDictionary } from './i18n/translations.ts';
@@ -777,7 +778,23 @@ export default function App() {
                     type="button"
                     disabled={authBusy}
                     onClick={() => setShowTwoFactorModal(true)}
-                    title={language === 'ar' ? 'إعدادات المصادقة الثنائية (2FA)' : 'Two-Factor Authentication (2FA)'}
+                    title={
+                      ({
+                        ar: 'إعدادات المصادقة الثنائية (2FA)',
+                        en: 'Two-Factor Authentication (2FA)',
+                        fr: 'Authentification à deux facteurs (2FA)',
+                        ru: 'Двухфакторная аутентификация (2FA)',
+                        zh: '双因素身份验证 (2FA)',
+                        pt: 'Autenticação de Dois Fatores (2FA)',
+                        hi: 'दो-चरणीय प्रमाणीकरण (2FA)',
+                        id: 'Autentikasi Dua Faktor (2FA)',
+                        es: 'Autenticación en Dos Pasos (2FA)',
+                        tr: 'İki Faktörlü Doğrulama (2FA)',
+                        de: 'Zwei-Faktor-Authentifizierung (2FA)',
+                        it: 'Autenticazione a Due Fattori (2FA)',
+                        fa: 'احراز هویت دو مرحله‌ای (2FA)',
+                      }[language] ?? 'Two-Factor Authentication (2FA)')
+                    }
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-bold rounded-lg border transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                       enrolledMfaFactors.length > 0
                         ? 'text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/50'
@@ -809,15 +826,21 @@ export default function App() {
                 >
                   <LogIn className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
                   <span>
-                    {language === 'ar'
-                      ? 'تسجيل الدخول'
-                      : language === 'fr'
-                      ? 'Connexion'
-                      : language === 'ru'
-                      ? 'Войти'
-                      : language === 'zh'
-                      ? '登录'
-                      : 'Sign In'}
+                    {({
+                      ar: 'تسجيل الدخول',
+                      en: 'Sign In',
+                      fr: 'Connexion',
+                      ru: 'Войти',
+                      zh: '登录',
+                      pt: 'Entrar',
+                      hi: 'साइन इन',
+                      id: 'Masuk',
+                      es: 'Iniciar sesión',
+                      tr: 'Giriş Yap',
+                      de: 'Anmelden',
+                      it: 'Accedi',
+                      fa: 'ورود',
+                    }[language] ?? 'Sign In')}
                   </span>
                 </button>
               )}
@@ -994,13 +1017,21 @@ export default function App() {
               <ShieldAlert className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
               <span className="leading-relaxed">
                 {authErrorInfo?.code === 'auth/session-already-active' && language !== 'ar'
-                  ? language === 'fr'
-                    ? 'Ce compte est actuellement utilisé sur un autre appareil, navigateur ou onglet. Les connexions simultanées sont interdites.'
-                    : language === 'ru'
-                    ? 'Этот аккаунт уже используется на другом устройстве, в браузере или во вкладке. Одновременный вход запрещён.'
-                    : language === 'zh'
-                    ? '此账号当前已在其他设备、浏览器或标签页中使用，禁止同一账号同时登录。'
-                    : 'This account is currently in use on another device, browser, or tab. Simultaneous logins with the same account are not allowed.'
+                  ? ({
+                      en: 'This account is currently in use on another device, browser, or tab. Simultaneous logins with the same account are not allowed.',
+                      fr: 'Ce compte est actuellement utilisé sur un autre appareil, navigateur ou onglet. Les connexions simultanées sont interdites.',
+                      ru: 'Этот аккаунт уже используется на другом устройстве, в браузере или во вкладке. Одновременный вход запрещён.',
+                      zh: '此账号当前已在其他设备、浏览器或标签页中使用，禁止同一账号同时登录。',
+                      pt: 'Esta conta está em uso em outro dispositivo, navegador ou aba. Logins simultâneos não são permitidos.',
+                      hi: 'यह खाता वर्तमान में किसी अन्य डिवाइस, ब्राउज़र या टैब पर उपयोग में है। एक साथ लॉगिन की अनुमति नहीं है।',
+                      id: 'Akun ini sedang digunakan di perangkat, browser, atau tab lain. Login bersamaan tidak diizinkan.',
+                      es: 'Esta cuenta está en uso en otro dispositivo, navegador o pestaña. No se permiten sesiones simultáneas.',
+                      tr: 'Bu hesap şu anda başka bir cihazda, tarayıcıda veya sekmede kullanılıyor. Eşzamanlı oturum açılamaz.',
+                      de: 'Dieses Konto wird bereits auf einem anderen Gerät, Browser oder Tab verwendet. Gleichzeitige Anmeldungen sind nicht zulässig.',
+                      it: 'Questo account è attualmente in uso su un altro dispositivo, browser o scheda. Gli accessi simultanei non sono consentiti.',
+                      fa: 'این حساب هم‌اکنون در دستگاه، مرورگر یا تب دیگری فعال است. ورود هم‌زمان مجاز نیست.',
+                    }[language] ??
+                      'This account is currently in use on another device, browser, or tab. Simultaneous logins with the same account are not allowed.')
                   : authError}
               </span>
             </div>
@@ -1033,10 +1064,13 @@ export default function App() {
                 type="button"
                 data-testid="play-live-vertical-button"
                 onClick={() => setActiveWorkspaceTab('online')}
-                className="inline-flex items-center justify-center gap-2 min-w-[200px] sm:min-w-[240px] px-7 sm:px-9 py-2.5 sm:py-3 rounded-xl bg-emerald-500/35 hover:bg-emerald-500/55 active:scale-[0.985] backdrop-blur-md text-white border border-emerald-300/65 shadow-[0_8px_24px_-6px_rgba(16,185,129,0.45)] font-bold text-sm sm:text-base tracking-wide transition-all duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+                className="group/flagbtn relative overflow-hidden inline-flex items-center justify-center gap-2 min-w-[200px] sm:min-w-[240px] px-7 sm:px-9 py-2.5 sm:py-3 rounded-xl active:scale-[0.985] border border-orange-400/75 hover:border-orange-300 shadow-[0_10px_28px_-6px_rgba(0,0,0,0.65)] font-bold text-sm sm:text-base tracking-wide transition-all duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
               >
-                <Swords className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                <span>إلعب مباشرة</span>
+                <WavingAlgeriaFlagBackdrop />
+                <Swords className="relative z-10 w-4 h-4 sm:w-5 sm:h-5 shrink-0 text-orange-400 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]" />
+                <span className="relative z-10 text-orange-400 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+                  العب مباشرة
+                </span>
               </button>
             </div>
           </div>

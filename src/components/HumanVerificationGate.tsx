@@ -71,6 +71,206 @@ function loadExternalScriptOnce(src: string, id: string): Promise<void> {
   });
 }
 
+interface HvCopy {
+  verifyFailed: string;
+  serverUnreachable: string;
+  turnstileError: string;
+  proofFailed: string;
+  title: string;
+  subtitle: string;
+  engineLabel: string;
+  loadingChallenge: string;
+  verifyingServer: string;
+  fallbackDesc: string;
+  verifyingBtn: string;
+  continueBtn: string;
+}
+
+const HV_COPY: Record<SupportedLanguage, HvCopy> = {
+  ar: {
+    verifyFailed: 'فشل التحقق الأمني. حاول مرة أخرى.',
+    serverUnreachable: 'تعذر الاتصال بخادم التحقق حالياً.',
+    turnstileError: 'تعذر تحميل تحدي Turnstile.',
+    proofFailed: 'تعذر إنشاء إثبات التحقق الأمني.',
+    title: 'التحقق الأمني ضد الحسابات الوهمية',
+    subtitle: 'حماية تسجيل الدخول ومكافحة السبام الآلي',
+    engineLabel: 'بوابة التحقق:',
+    loadingChallenge: 'جاري تجهيز بوابة التحقق...',
+    verifyingServer: 'جاري التحقق مع الخادم...',
+    fallbackDesc: 'اضغط للتأكيد البشري وتوقيع طلب الدخول بمفتاح تشفير مؤقت لمنع المحاولات الآلية.',
+    verifyingBtn: 'جاري التحقق...',
+    continueBtn: 'أنا لست روبوتًا — متابعة',
+  },
+  en: {
+    verifyFailed: 'Human verification failed. Please retry.',
+    serverUnreachable: 'Could not reach verification server.',
+    turnstileError: 'Turnstile verification challenge error.',
+    proofFailed: 'Failed to create client verification proof.',
+    title: 'Human & Anti-Bot Verification',
+    subtitle: 'Protecting sign-in against automated account abuse',
+    engineLabel: 'Verification Engine:',
+    loadingChallenge: 'Loading verification challenge...',
+    verifyingServer: 'Verifying with server...',
+    fallbackDesc: 'Confirm you are human to issue a single-use cryptographic sign-in attestation.',
+    verifyingBtn: 'Verifying...',
+    continueBtn: 'I am human — Continue',
+  },
+  fr: {
+    verifyFailed: 'La vérification humaine a échoué. Réessayez.',
+    serverUnreachable: 'Serveur de vérification inaccessible.',
+    turnstileError: 'Erreur de chargement du défi Turnstile.',
+    proofFailed: 'Échec de création de la preuve cryptographique.',
+    title: 'Vérification humaine anti-robots',
+    subtitle: 'Protection de la connexion contre les abus automatisés',
+    engineLabel: 'Moteur de vérification :',
+    loadingChallenge: 'Chargement du défi...',
+    verifyingServer: 'Vérification auprès du serveur...',
+    fallbackDesc: 'Confirmez que vous êtes humain pour émettre une attestation cryptographique unique.',
+    verifyingBtn: 'Vérification...',
+    continueBtn: 'Je suis humain — Continuer',
+  },
+  ru: {
+    verifyFailed: 'Ошибка проверки. Повторите попытку.',
+    serverUnreachable: 'Сервер проверки недоступен.',
+    turnstileError: 'Ошибка загрузки проверки Turnstile.',
+    proofFailed: 'Не удалось создать подтверждение.',
+    title: 'Защита от ботов',
+    subtitle: 'Защита входа от автоматических злоупотреблений',
+    engineLabel: 'Система проверки:',
+    loadingChallenge: 'Загрузка проверки...',
+    verifyingServer: 'Проверка на сервере...',
+    fallbackDesc: 'Подтвердите, что вы человек, чтобы выдать одноразовую подпись входа.',
+    verifyingBtn: 'Проверка...',
+    continueBtn: 'Я не робот — Продолжить',
+  },
+  zh: {
+    verifyFailed: '人机验证失败，请重试。',
+    serverUnreachable: '无法连接到验证服务器。',
+    turnstileError: 'Turnstile 验证加载失败。',
+    proofFailed: '无法生成客户端验证凭据。',
+    title: '人机安全验证',
+    subtitle: '保护登录免受自动化恶意请求攻击',
+    engineLabel: '验证引擎:',
+    loadingChallenge: '正在加载验证...',
+    verifyingServer: '正在与服务器验证...',
+    fallbackDesc: '确认您是真人以签发一次性加密登录证明。',
+    verifyingBtn: '验证中...',
+    continueBtn: '我不是机器人 — 继续',
+  },
+  pt: {
+    verifyFailed: 'A verificação humana falhou. Tente novamente.',
+    serverUnreachable: 'Não foi possível conectar ao servidor de verificação.',
+    turnstileError: 'Erro no desafio de verificação Turnstile.',
+    proofFailed: 'Falha ao criar prova criptográfica local.',
+    title: 'Verificação Humana Anti-Bot',
+    subtitle: 'Protegendo o login contra abusos automatizados',
+    engineLabel: 'Motor de Verificação:',
+    loadingChallenge: 'Carregando desafio de verificação...',
+    verifyingServer: 'Verificando com o servidor...',
+    fallbackDesc: 'Confirme que você é humano para emitir um atestado criptográfico de uso único.',
+    verifyingBtn: 'Verificando...',
+    continueBtn: 'Sou humano — Continuar',
+  },
+  hi: {
+    verifyFailed: 'मानव सत्यापन विफल रहा। कृपया पुनः प्रयास करें।',
+    serverUnreachable: 'सत्यापन सर्वर तक पहुँचा नहीं जा सका।',
+    turnstileError: 'Turnstile सत्यापन चुनौती त्रुटि।',
+    proofFailed: 'क्लाइंट सत्यापन प्रमाण बनाने में विफल।',
+    title: 'मानव और एंटी-बॉट सत्यापन',
+    subtitle: 'स्वचालित खाता दुरुपयोग से साइन-इन की सुरक्षा',
+    engineLabel: 'सत्यापन इंजन:',
+    loadingChallenge: 'सत्यापन चुनौती लोड हो रही है...',
+    verifyingServer: 'सर्वर से सत्यापन हो रहा है...',
+    fallbackDesc: 'एकल-उपयोग क्रिप्टोग्राफ़िक साइन-इन प्रमाण जारी करने के लिए पुष्टि करें कि आप मानव हैं।',
+    verifyingBtn: 'सत्यापित हो रहा है...',
+    continueBtn: 'मैं मानव हूँ — जारी रखें',
+  },
+  id: {
+    verifyFailed: 'Verifikasi manusia gagal. Silakan coba lagi.',
+    serverUnreachable: 'Tidak dapat menghubungi server verifikasi.',
+    turnstileError: 'Kesalahan tantangan verifikasi Turnstile.',
+    proofFailed: 'Gagal membuat bukti verifikasi klien.',
+    title: 'Verifikasi Manusia & Anti-Bot',
+    subtitle: 'Melindungi proses masuk dari penyalahgunaan otomatis',
+    engineLabel: 'Mesin Verifikasi:',
+    loadingChallenge: 'Memuat tantangan verifikasi...',
+    verifyingServer: 'Memverifikasi dengan server...',
+    fallbackDesc: 'Konfirmasikan bahwa Anda manusia untuk menerbitkan pengesahan kriptografi sekali pakai.',
+    verifyingBtn: 'Memverifikasi...',
+    continueBtn: 'Saya manusia — Lanjutkan',
+  },
+  es: {
+    verifyFailed: 'La verificación humana falló. Inténtalo de nuevo.',
+    serverUnreachable: 'No se pudo conectar con el servidor de verificación.',
+    turnstileError: 'Error en el desafío Turnstile.',
+    proofFailed: 'No se pudo crear la prueba de verificación.',
+    title: 'Verificación Humana Anti-Bot',
+    subtitle: 'Protegiendo el inicio de sesión contra abusos automatizados',
+    engineLabel: 'Motor de Verificación:',
+    loadingChallenge: 'Cargando desafío...',
+    verifyingServer: 'Verificando con el servidor...',
+    fallbackDesc: 'Confirma que eres humano para emitir una atestación criptográfica de un solo uso.',
+    verifyingBtn: 'Verificando...',
+    continueBtn: 'Soy humano — Continuar',
+  },
+  tr: {
+    verifyFailed: 'İnsan doğrulaması başarısız oldu. Lütfen tekrar deneyin.',
+    serverUnreachable: 'Doğrulama sunucusuna ulaşılamadı.',
+    turnstileError: 'Turnstile doğrulama hatası.',
+    proofFailed: 'İstemci doğrulama kanıtı oluşturulamadı.',
+    title: 'İnsan ve Anti-Bot Doğrulaması',
+    subtitle: 'Girişi otomatik hesap suistimallerine karşı korur',
+    engineLabel: 'Doğrulama Motoru:',
+    loadingChallenge: 'Doğrulama yükleniyor...',
+    verifyingServer: 'Sunucu ile doğrulanıyor...',
+    fallbackDesc: 'Tek kullanımlık kriptografik giriş doğrulaması oluşturmak için insan olduğunuzu onaylayın.',
+    verifyingBtn: 'Doğrulanıyor...',
+    continueBtn: 'Robot değilim — Devam et',
+  },
+  de: {
+    verifyFailed: 'Menschliche Überprüfung fehlgeschlagen. Bitte erneut versuchen.',
+    serverUnreachable: 'Verifizierungsserver nicht erreichbar.',
+    turnstileError: 'Turnstile-Überprüfungsfehler.',
+    proofFailed: 'Client-Nachweis konnte nicht erstellt werden.',
+    title: 'Menschliche & Anti-Bot-Prüfung',
+    subtitle: 'Schützt die Anmeldung vor automatisiertem Missbrauch',
+    engineLabel: 'Prüf-Engine:',
+    loadingChallenge: 'Prüfung wird geladen...',
+    verifyingServer: 'Wird vom Server geprüft...',
+    fallbackDesc: 'Bestätige, dass du ein Mensch bist, um eine einmalige kryptografische Anmeldung zu signieren.',
+    verifyingBtn: 'Wird geprüft...',
+    continueBtn: 'Ich bin ein Mensch — Weiter',
+  },
+  it: {
+    verifyFailed: 'Verifica umana non riuscita. Riprova.',
+    serverUnreachable: 'Impossibile raggiungere il server di verifica.',
+    turnstileError: 'Errore nella sfida Turnstile.',
+    proofFailed: 'Impossibile creare la prova crittografica.',
+    title: 'Verifica Umana e Anti-Bot',
+    subtitle: 'Protezione dell’accesso da abusi automatizzati',
+    engineLabel: 'Motore di Verifica:',
+    loadingChallenge: 'Caricamento sfida...',
+    verifyingServer: 'Verifica con il server...',
+    fallbackDesc: 'Conferma di essere umano per emettere un’attestazione crittografica monouso.',
+    verifyingBtn: 'Verifica in corso...',
+    continueBtn: 'Sono umano — Continua',
+  },
+  fa: {
+    verifyFailed: 'تأیید امنیتی ناموفق بود. لطفاً دوباره تلاش کنید.',
+    serverUnreachable: 'ارتباط با سرور تأیید در حال حاضر برقرار نشد.',
+    turnstileError: 'خطا در بارگذاری چالش Turnstile.',
+    proofFailed: 'امکان ایجاد گواهی تأیید امنیتی وجود ندارد.',
+    title: 'تأیید انسانی و ضد ربات',
+    subtitle: 'محافظت از ورود در برابر حساب‌های خودکار و هرزنامه',
+    engineLabel: 'سامانه تأیید:',
+    loadingChallenge: 'در حال آماده‌سازی چالش تأیید...',
+    verifyingServer: 'در حال تأیید با سرور...',
+    fallbackDesc: 'برای جلوگیری از تلاش‌های خودکار، انسانی بودن خود را با امضای رمزنگاری موقت تأیید کنید.',
+    verifyingBtn: 'در حال تأیید...',
+    continueBtn: 'من ربات نیستم — ادامه',
+  },
+};
+
 export const HumanVerificationGate: React.FC<HumanVerificationGateProps> = ({
   externalServerUrl,
   externalServerId,
@@ -86,7 +286,7 @@ export const HumanVerificationGate: React.FC<HumanVerificationGateProps> = ({
   const widgetContainerRef = useRef<HTMLDivElement | null>(null);
   const appCheckStatus = getAppCheckStatus();
 
-  const isAr = language === 'ar';
+  const copy = HV_COPY[language] ?? HV_COPY.en;
 
   const submitServerHumanVerification = async (
     payload: Record<string, unknown>,
@@ -123,16 +323,9 @@ export const HumanVerificationGate: React.FC<HumanVerificationGateProps> = ({
         });
         return;
       }
-      setErrorMsg(
-        parsed.error ||
-          (isAr ? 'فشل التحقق الأمني. حاول مرة أخرى.' : 'Human verification failed. Please retry.')
-      );
+      setErrorMsg(parsed.error || copy.verifyFailed);
     } catch {
-      setErrorMsg(
-        isAr
-          ? 'تعذر الاتصال بخادم التحقق حالياً.'
-          : 'Could not reach verification server.'
-      );
+      setErrorMsg(copy.serverUnreachable);
     } finally {
       setVerifying(false);
     }
@@ -215,9 +408,7 @@ export const HumanVerificationGate: React.FC<HumanVerificationGateProps> = ({
               );
             },
             'error-callback': () => {
-              setErrorMsg(
-                isAr ? 'تعذر تحميل تحدي Turnstile.' : 'Turnstile verification challenge error.'
-              );
+              setErrorMsg(copy.turnstileError);
             },
           });
         })
@@ -284,9 +475,7 @@ export const HumanVerificationGate: React.FC<HumanVerificationGateProps> = ({
       );
     } catch {
       setVerifying(false);
-      setErrorMsg(
-        isAr ? 'تعذر إنشاء إثبات التحقق الأمني.' : 'Failed to create client verification proof.'
-      );
+      setErrorMsg(copy.proofFailed);
     }
   };
 
@@ -300,12 +489,10 @@ export const HumanVerificationGate: React.FC<HumanVerificationGateProps> = ({
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-bold text-white">
-                {isAr ? 'التحقق الأمني ضد الحسابات الوهمية' : 'Human & Anti-Bot Verification'}
+                {copy.title}
               </h3>
               <p className="text-xs text-slate-400">
-                {isAr
-                  ? 'حماية تسجيل الدخول ومكافحة السبام الآلي'
-                  : 'Protecting sign-in against automated account abuse'}
+                {copy.subtitle}
               </p>
             </div>
           </div>
@@ -321,7 +508,7 @@ export const HumanVerificationGate: React.FC<HumanVerificationGateProps> = ({
 
         <div className="text-xs rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2.5 text-slate-300 space-y-1">
           <div className="flex items-center justify-between">
-            <span>{isAr ? 'بوابة التحقق:' : 'Verification Engine:'}</span>
+            <span>{copy.engineLabel}</span>
             <span dir="ltr" className="font-mono text-cyan-300 font-semibold">
               {provider === 'turnstile'
                 ? 'Cloudflare Turnstile'
@@ -335,7 +522,7 @@ export const HumanVerificationGate: React.FC<HumanVerificationGateProps> = ({
         {loadingConfig ? (
           <div className="flex items-center justify-center gap-2 py-6 text-xs text-slate-300">
             <Loader2 className="w-4 h-4 animate-spin text-cyan-300" />
-            <span>{isAr ? 'جاري تجهيز بوابة التحقق...' : 'Loading verification challenge...'}</span>
+            <span>{copy.loadingChallenge}</span>
           </div>
         ) : provider === 'turnstile' || provider === 'recaptcha' ? (
           <div className="flex flex-col items-center justify-center py-2 space-y-2">
@@ -343,16 +530,14 @@ export const HumanVerificationGate: React.FC<HumanVerificationGateProps> = ({
             {verifying && (
               <div className="flex items-center gap-1.5 text-xs text-cyan-300">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>{isAr ? 'جاري التحقق مع الخادم...' : 'Verifying with server...'}</span>
+                <span>{copy.verifyingServer}</span>
               </div>
             )}
           </div>
         ) : (
           <div className="space-y-3">
             <p className="text-xs text-slate-300 leading-relaxed">
-              {isAr
-                ? 'اضغط للتأكيد البشري وتوقيع طلب الدخول بمفتاح تشفير مؤقت لمنع المحاولات الآلية.'
-                : 'Confirm you are human to issue a single-use cryptographic sign-in attestation.'}
+              {copy.fallbackDesc}
             </p>
             <button
               type="button"
@@ -366,13 +551,7 @@ export const HumanVerificationGate: React.FC<HumanVerificationGateProps> = ({
                 <CheckCircle2 className="w-4 h-4" />
               )}
               <span>
-                {verifying
-                  ? isAr
-                    ? 'جاري التحقق...'
-                    : 'Verifying...'
-                  : isAr
-                  ? 'أنا لست روبوتًا — متابعة'
-                  : 'I am human — Continue'}
+                {verifying ? copy.verifyingBtn : copy.continueBtn}
               </span>
             </button>
           </div>
