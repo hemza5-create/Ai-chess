@@ -42,10 +42,13 @@ export default defineConfig(() => {
   let clientDepsJson = '{"stockfish":"19.0.1"}';
   try {
     const pkgRaw = fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8');
-    const pkgParsed = JSON.parse(pkgRaw) as { dependencies?: Record<string, string> };
+    const pkgParsed = JSON.parse(pkgRaw) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
     const safeMap: Record<string, string> = {};
     for (const pkgName of clientSafePackages) {
-      const ver = pkgParsed.dependencies?.[pkgName];
+      const ver = pkgParsed.dependencies?.[pkgName] ?? pkgParsed.devDependencies?.[pkgName];
       if (typeof ver === 'string' && ver.trim()) {
         safeMap[pkgName] = ver.trim().replace(/^[\^~>=<\s]+/, '');
       }
@@ -137,10 +140,6 @@ export default defineConfig(() => {
         generateBundle() {
           const sfBinDir = path.resolve(__dirname, 'node_modules/stockfish/bin');
           const files = [
-            'stockfish-19-single.js',
-            'stockfish-19-single.wasm',
-            'stockfish-19.js',
-            'stockfish-19.wasm',
             'stockfish-19-lite-single.js',
             'stockfish-19-lite-single.wasm',
             'stockfish-19-lite.js',
@@ -301,7 +300,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

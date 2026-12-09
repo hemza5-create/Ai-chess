@@ -2106,155 +2106,149 @@ export const ChessOpeningsPanel: React.FC = () => {
       {/* Full-Screen Coach & Opening Showcase Overlay */}
       {isFullscreenBoard &&
         (() => {
+          const notesLabel =
+            (
+              {
+                ar: 'الشرح',
+                en: 'Notes',
+                fr: 'Notes',
+                ru: 'Заметки',
+                zh: '讲解',
+                pt: 'Notas',
+                hi: 'नोट्स',
+                id: 'Catatan',
+                es: 'Notas',
+                tr: 'Notlar',
+                de: 'Notizen',
+                it: 'Note',
+                fa: 'شرح',
+              } satisfies Record<SupportedLanguage, string>
+            )[language] ?? 'Notes';
+
           const modal = (
             <div
               role="dialog"
               aria-modal="true"
-              className="fixed inset-0 z-[100] w-full h-full bg-[#0B0E14] flex flex-col overflow-hidden"
+              className="fixed inset-0 z-[100] w-full h-[100dvh] bg-[#0F172A]/82 backdrop-blur-xl p-0 m-0 flex flex-col overflow-hidden"
             >
-          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white min-w-0">
-              <BookOpen className="w-4 h-4 text-cyan-300 shrink-0" />
-              <span className="font-mono text-cyan-200 shrink-0" dir="ltr">
-                {activeOpening.eco}
-              </span>
-              <span className="truncate">{openingCopy.name}</span>
-              <span className="text-slate-400 hidden sm:inline">·</span>
-              <span className="font-mono text-emerald-200 tabular-nums shrink-0" dir="ltr">
-                {stepIndex}/{activeOpening.moves.length}
-              </span>
-            </div>
+              <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(0,1fr)_auto] lg:grid-rows-1 lg:grid-cols-12 gap-0 lg:gap-1.5 p-0 items-stretch overflow-hidden">
+                <div className="lg:col-span-9 w-full h-full min-w-0 min-h-0 flex items-center justify-center overflow-hidden">
+                  <TacticalBoard
+                    fen={activeBoardFen}
+                    orientation={orientation}
+                    boardSize="fullscreen"
+                    fullscreenPersistKey="openings"
+                    isFullscreen={true}
+                    onToggleFullscreen={() => setIsFullscreenBoard(false)}
+                    fullscreenTitle={`${activeOpening.eco} · ${openingCopy.name} (${stepIndex}/${activeOpening.moves.length})`}
+                    fullscreenHeaderExtra={
+                      <>
+                        {practiceMode === 'theory' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isAutoPlaying) setIsAutoPlaying(false);
+                                else startNonStopOpeningShowcase();
+                              }}
+                              className={`min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md border touch-manipulation cursor-pointer ${
+                                isAutoPlaying
+                                  ? 'bg-amber-400 text-slate-950 border-amber-300'
+                                  : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-cyan-300'
+                              }`}
+                            >
+                              {isAutoPlaying ? (
+                                <Pause className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
+                              )}
+                              <span>{isAutoPlaying ? t.openingsPauseBtn : cCopy.nonStopShowBtn}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handlePrevTheory}
+                              disabled={stepIndex === 0}
+                              className="min-h-[32px] px-2 py-0.5 text-[11px] font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 touch-manipulation cursor-pointer"
+                            >
+                              {t.openingsPrevBtn}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleNextTheory}
+                              disabled={stepIndex >= timeline.length - 1}
+                              className="min-h-[32px] px-2 py-0.5 text-[11px] font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 touch-manipulation cursor-pointer"
+                            >
+                              {t.openingsNextBtn}
+                            </button>
+                          </>
+                        )}
 
-            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              {practiceMode === 'theory' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isAutoPlaying) setIsAutoPlaying(false);
-                      else startNonStopOpeningShowcase();
-                    }}
-                    className={`min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border touch-manipulation cursor-pointer ${
-                      isAutoPlaying
-                        ? 'bg-amber-400 text-slate-950 border-amber-300'
-                        : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-cyan-300'
-                    }`}
-                  >
-                    {isAutoPlaying ? (
-                      <Pause className="w-3.5 h-3.5 shrink-0" />
-                    ) : (
-                      <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
-                    )}
-                    <span>{isAutoPlaying ? t.openingsPauseBtn : cCopy.nonStopShowBtn}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handlePrevTheory}
-                    disabled={stepIndex === 0}
-                    className="min-h-[38px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 touch-manipulation cursor-pointer"
-                  >
-                    {t.openingsPrevBtn}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleNextTheory}
-                    disabled={stepIndex >= timeline.length - 1}
-                    className="min-h-[38px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 touch-manipulation cursor-pointer"
-                  >
-                    {t.openingsNextBtn}
-                  </button>
-                </>
-              )}
+                        <button
+                          type="button"
+                          onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
+                          className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
+                        >
+                          <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t.openingsFlipBtn}</span>
+                        </button>
 
-              <button
-                type="button"
-                onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
-              >
-                <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.openingsFlipBtn}</span>
-              </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowMobileNotes((v) => !v)}
+                          aria-pressed={showMobileNotes}
+                          className={`lg:hidden min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md border touch-manipulation cursor-pointer ${
+                            showMobileNotes
+                              ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                              : 'bg-slate-800 text-slate-200 border-slate-600'
+                          }`}
+                        >
+                          <span>{notesLabel}</span>
+                        </button>
+                      </>
+                    }
+                    lastMove={
+                      practiceMode === 'continueGame'
+                        ? contLastMove
+                        : currentStep.from && currentStep.to
+                        ? { from: currentStep.from, to: currentStep.to }
+                        : null
+                    }
+                    showHintArrow={false}
+                    bestMoveArrow={boardArrow}
+                    evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
+                    winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
+                    whitePlayerName={
+                      practiceMode === 'continueGame'
+                        ? playerSide === 'w'
+                          ? ({ ar: 'أنت', en: 'You', fr: 'Vous', ru: 'Вы', zh: '你', pt: 'Você', hi: 'आप', id: 'Anda', es: 'Tú', tr: 'Sen', de: 'Du', it: 'Tu', fa: 'شما' } satisfies Record<SupportedLanguage, string>)[language] ?? 'You'
+                          : `Stockfish (${coachElo})`
+                        : t.whiteName
+                    }
+                    blackPlayerName={
+                      practiceMode === 'continueGame'
+                        ? playerSide === 'b'
+                          ? ({ ar: 'أنت', en: 'You', fr: 'Vous', ru: 'Вы', zh: '你', pt: 'Você', hi: 'आप', id: 'Anda', es: 'Tú', tr: 'Sen', de: 'Du', it: 'Tu', fa: 'شما' } satisfies Record<SupportedLanguage, string>)[language] ?? 'You'
+                          : `Stockfish (${coachElo})`
+                        : t.blackName
+                    }
+                    showEvalBar={true}
+                    disabled={
+                      practiceMode === 'continueGame' &&
+                      (isCoachThinking || Boolean(contGameOverKey) || contTurn !== playerSide)
+                    }
+                    onMoveAttempt={(f, to, promo) =>
+                      practiceMode === 'continueGame'
+                        ? handleContinuationMoveAttempt(f, to, promo)
+                        : handleTheoryMoveAttempt(f, to, promo)
+                    }
+                  />
+                </div>
 
-              <button
-                type="button"
-                onClick={() => setShowMobileNotes((v) => !v)}
-                aria-pressed={showMobileNotes}
-                className={`lg:hidden min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border touch-manipulation cursor-pointer ${
-                  showMobileNotes
-                    ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-                    : 'bg-slate-800 text-slate-200 border-slate-600'
-                }`}
-              >
-                <span>
-                  {({ ar: 'الشرح', en: 'Notes', fr: 'Notes', ru: 'Заметки', zh: '讲解', pt: 'Notas', hi: 'नोट्स', id: 'Catatan', es: 'Notas', tr: 'Notlar', de: 'Notizen', it: 'Note', fa: 'شرح' } satisfies Record<SupportedLanguage, string>)[language] ?? 'Notes'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                data-board-fullscreen-toggle="true"
-                onClick={() => setIsFullscreenBoard(false)}
-                aria-pressed={true}
-                className="min-h-[38px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap touch-manipulation cursor-pointer"
-              >
-                <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{cCopy.exitFullscreenBoardBtn}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(0,1fr)_auto] lg:grid-rows-1 lg:grid-cols-12 gap-0 lg:gap-1.5 p-0 items-stretch overflow-hidden">
-            <div className="lg:col-span-9 w-full h-full min-w-0 min-h-0 flex items-center justify-center overflow-hidden">
-              <TacticalBoard
-                fen={activeBoardFen}
-                orientation={orientation}
-                boardSize="fullscreen"
-                fullscreenPersistKey="openings"
-                isFullscreen={true}
-                onToggleFullscreen={() => setIsFullscreenBoard(false)}
-                lastMove={
-                  practiceMode === 'continueGame'
-                    ? contLastMove
-                    : currentStep.from && currentStep.to
-                    ? { from: currentStep.from, to: currentStep.to }
-                    : null
-                }
-                showHintArrow={false}
-                bestMoveArrow={boardArrow}
-                evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
-                winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
-                whitePlayerName={
-                  practiceMode === 'continueGame'
-                    ? playerSide === 'w'
-                      ? ({ ar: 'أنت', en: 'You', fr: 'Vous', ru: 'Вы', zh: '你', pt: 'Você', hi: 'आप', id: 'Anda', es: 'Tú', tr: 'Sen', de: 'Du', it: 'Tu', fa: 'شما' } satisfies Record<SupportedLanguage, string>)[language] ?? 'You'
-                      : `Stockfish (${coachElo})`
-                    : t.whiteName
-                }
-                blackPlayerName={
-                  practiceMode === 'continueGame'
-                    ? playerSide === 'b'
-                      ? ({ ar: 'أنت', en: 'You', fr: 'Vous', ru: 'Вы', zh: '你', pt: 'Você', hi: 'आप', id: 'Anda', es: 'Tú', tr: 'Sen', de: 'Du', it: 'Tu', fa: 'شما' } satisfies Record<SupportedLanguage, string>)[language] ?? 'You'
-                      : `Stockfish (${coachElo})`
-                    : t.blackName
-                }
-                showEvalBar={true}
-                disabled={
-                  practiceMode === 'continueGame' &&
-                  (isCoachThinking || Boolean(contGameOverKey) || contTurn !== playerSide)
-                }
-                onMoveAttempt={(f, to, promo) =>
-                  practiceMode === 'continueGame'
-                    ? handleContinuationMoveAttempt(f, to, promo)
-                    : handleTheoryMoveAttempt(f, to, promo)
-                }
-              />
-            </div>
-
-            <div
-              className={`${
-                showMobileNotes ? 'block max-h-[24dvh]' : 'hidden lg:block'
-              } lg:col-span-3 lg:max-h-[88dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 space-y-2.5`}
-            >
+                <div
+                  className={`${
+                    showMobileNotes ? 'block max-h-[24dvh]' : 'hidden lg:block'
+                  } lg:col-span-3 lg:h-full overflow-y-auto border-t lg:border-t-0 lg:border-s border-slate-700/80 bg-[#0D1422]/95 p-3 space-y-2.5`}
+                >
               {practiceMode === 'theory' ? (
                 <>
                   <div className="flex items-center justify-between border-b border-slate-700/70 pb-2">

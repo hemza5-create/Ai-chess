@@ -605,135 +605,104 @@ export const InteractiveCoachTab: React.FC = () => {
 
       {isFullscreenBoard &&
         (() => {
+          const notesLabel =
+            (
+              {
+                ar: 'التحليل',
+                en: 'Notes',
+                fr: 'Notes',
+                ru: 'Заметки',
+                zh: '讲解',
+                pt: 'Notas',
+                hi: 'नोट्स',
+                id: 'Catatan',
+                es: 'Notas',
+                tr: 'Notlar',
+                de: 'Notizen',
+                it: 'Note',
+                fa: 'تحلیل',
+              } satisfies Record<SupportedLanguage, string>
+            )[language] ?? 'Notes';
+
           const modal = (
             <div
               role="dialog"
               aria-modal="true"
-              className="fixed inset-0 z-[100] w-full h-full bg-[#0B0E14] flex flex-col overflow-hidden"
+              className="fixed inset-0 z-[100] w-full h-[100dvh] bg-[#0F172A]/82 backdrop-blur-xl p-0 m-0 flex flex-col overflow-hidden"
             >
-          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white min-w-0">
-              <Sparkles className="w-4 h-4 text-cyan-300 shrink-0" />
-              <span className="truncate">{copy.title}</span>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowHint((v) => !v)}
-                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 touch-manipulation cursor-pointer"
-              >
-                <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.coachHintBtn}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handlePlayBestMove}
-                disabled={outcome === 'correct' || outcome === 'coachSolved'}
-                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-100 border border-emerald-400/55 disabled:opacity-45 touch-manipulation cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.coachPlayBestBtn}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleResetDrill}
-                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.coachResetBtn}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowMobileNotes((v) => !v)}
-                aria-pressed={showMobileNotes}
-                className={`lg:hidden min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border touch-manipulation cursor-pointer ${
-                  showMobileNotes
-                    ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-                    : 'bg-slate-800 text-slate-200 border-slate-600'
-                }`}
-              >
-                <span>
-                  {(
-                    {
-                      ar: 'التحليل',
-                      en: 'Notes',
-                      fr: 'Notes',
-                      ru: 'Заметки',
-                      zh: '讲解',
-                      pt: 'Notas',
-                      hi: 'नोट्स',
-                      id: 'Catatan',
-                      es: 'Notas',
-                      tr: 'Notlar',
-                      de: 'Notizen',
-                      it: 'Note',
-                      fa: 'تحلیل',
-                    } satisfies Record<SupportedLanguage, string>
-                  )[language] ?? 'Notes'}
-                </span>
-              </button>
-              <button
-                type="button"
-                data-board-fullscreen-toggle="true"
-                onClick={() => setIsFullscreenBoard(false)}
-                aria-pressed={true}
-                className="min-h-[38px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap touch-manipulation cursor-pointer"
-              >
-                <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {(
-                    {
-                      ar: 'تصغير الرقعة',
-                      en: 'Exit Fullscreen',
-                      fr: 'Réduire',
-                      ru: 'Свернуть',
-                      zh: '退出全屏',
-                      pt: 'Sair da tela cheia',
-                      hi: 'पूर्ण स्क्रीन से बाहर',
-                      id: 'Keluar Layar Penuh',
-                      es: 'Salir de pantalla completa',
-                      tr: 'Tam Ekrandan Çık',
-                      de: 'Vollbild beenden',
-                      it: 'Esci da schermo intero',
-                      fa: 'خروج از تمام‌صفحه',
-                    } satisfies Record<SupportedLanguage, string>
-                  )[language] ?? 'Exit Fullscreen'}
-                </span>
-              </button>
-            </div>
-          </div>
+              <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(0,1fr)_auto] lg:grid-rows-1 lg:grid-cols-12 gap-0 lg:gap-1.5 p-0 items-stretch overflow-hidden">
+                <div className="lg:col-span-9 w-full h-full min-w-0 min-h-0 flex items-center justify-center overflow-hidden">
+                  <TacticalBoard
+                    fen={boardFen}
+                    orientation={orientation}
+                    boardSize="fullscreen"
+                    fullscreenPersistKey="tactics"
+                    isFullscreen={true}
+                    onToggleFullscreen={() => setIsFullscreenBoard(false)}
+                    fullscreenTitle={copy.title}
+                    fullscreenHeaderExtra={
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setShowHint((v) => !v)}
+                          className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 touch-manipulation cursor-pointer"
+                        >
+                          <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t.coachHintBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handlePlayBestMove}
+                          disabled={outcome === 'correct' || outcome === 'coachSolved'}
+                          className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-100 border border-emerald-400/55 disabled:opacity-45 touch-manipulation cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t.coachPlayBestBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleResetDrill}
+                          className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t.coachResetBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowMobileNotes((v) => !v)}
+                          aria-pressed={showMobileNotes}
+                          className={`lg:hidden min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md border touch-manipulation cursor-pointer ${
+                            showMobileNotes
+                              ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                              : 'bg-slate-800 text-slate-200 border-slate-600'
+                          }`}
+                        >
+                          <span>{notesLabel}</span>
+                        </button>
+                      </>
+                    }
+                    lastMove={lastMove}
+                    hintSquares={hintSquares}
+                    showHintArrow={false}
+                    bestMoveArrow={bestMoveArrow}
+                    evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
+                    winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
+                    whitePlayerName={t.whiteName}
+                    blackPlayerName={t.blackName}
+                    showEvalBar={true}
+                    disabled={outcome === 'correct' || outcome === 'coachSolved'}
+                    onMoveAttempt={(f, to, promo) => {
+                      void handleMoveAttempt(f, to, promo);
+                      return true;
+                    }}
+                  />
+                </div>
 
-          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(0,1fr)_auto] lg:grid-rows-1 lg:grid-cols-12 gap-0 lg:gap-1.5 p-0 items-stretch overflow-hidden">
-            <div className="lg:col-span-9 w-full h-full min-w-0 min-h-0 flex items-center justify-center overflow-hidden">
-              <TacticalBoard
-                fen={boardFen}
-                orientation={orientation}
-                boardSize="fullscreen"
-                fullscreenPersistKey="tactics"
-                isFullscreen={true}
-                onToggleFullscreen={() => setIsFullscreenBoard(false)}
-                lastMove={lastMove}
-                hintSquares={hintSquares}
-                showHintArrow={false}
-                bestMoveArrow={bestMoveArrow}
-                evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
-                winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
-                whitePlayerName={t.whiteName}
-                blackPlayerName={t.blackName}
-                showEvalBar={true}
-                disabled={outcome === 'correct' || outcome === 'coachSolved'}
-                onMoveAttempt={(f, to, promo) => {
-                  void handleMoveAttempt(f, to, promo);
-                  return true;
-                }}
-              />
-            </div>
-
-            <div
-              className={`${
-                showMobileNotes ? 'block max-h-[24dvh]' : 'hidden lg:block'
-              } lg:col-span-3 lg:max-h-[88dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 space-y-2.5`}
-            >
+                <div
+                  className={`${
+                    showMobileNotes ? 'block max-h-[24dvh]' : 'hidden lg:block'
+                  } lg:col-span-3 lg:h-full overflow-y-auto border-t lg:border-t-0 lg:border-s border-slate-700/80 bg-[#0D1422]/95 p-3 space-y-2.5`}
+                >
               <h3 className="text-xs sm:text-sm font-bold text-cyan-200">{t.coachGoalLabel}</h3>
               <p className="text-sm text-white leading-relaxed">{copy.prompt}</p>
               <p className="text-xs sm:text-sm text-slate-200 leading-relaxed pt-2 border-t border-slate-700/70">

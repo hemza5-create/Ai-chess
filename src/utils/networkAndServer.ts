@@ -1716,7 +1716,11 @@ export interface OAuthSigningAuditResponse {
     androidSha1OauthCount: number;
     androidSha1Fingerprints: string[];
     keystoreSha1?: string | null;
+    keystoreSha1Bare?: string | null;
     keystoreSha256?: string | null;
+    androidSha1LinkedInGoogleServices?: boolean;
+    googleServicesRefreshPending?: boolean;
+    firebaseOAuthSyncReady?: boolean;
     sha1MismatchDetected?: boolean;
   };
   signing: {

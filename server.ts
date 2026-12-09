@@ -1533,10 +1533,23 @@ async function startServer() {
       const bareDebugSha1 = projectDebugCertFingerprints.sha1
         ? projectDebugCertFingerprints.sha1.replace(/:/g, '')
         : null;
+      const androidSha1LinkedInGoogleServices = Boolean(
+        bareDebugSha1 && androidSha1Fingerprints.includes(bareDebugSha1)
+      );
       const sha1MismatchDetected = Boolean(
         bareDebugSha1 &&
           androidSha1Fingerprints.length > 0 &&
-          !androidSha1Fingerprints.includes(bareDebugSha1)
+          !androidSha1LinkedInGoogleServices
+      );
+      const googleServicesRefreshPending = Boolean(
+        bareDebugSha1 && androidSha1Fingerprints.length === 0
+      );
+      const firebaseOAuthSyncReady = Boolean(
+        webClientIdValid &&
+          gsWebClientMatches &&
+          capacitorOAuthNavigationReady &&
+          !sha1MismatchDetected &&
+          sha256Fingerprints.length > 0
       );
 
       res.json({
@@ -1561,7 +1574,11 @@ async function startServer() {
           androidSha1OauthCount: androidSha1Fingerprints.length,
           androidSha1Fingerprints,
           keystoreSha1: projectDebugCertFingerprints.sha1,
+          keystoreSha1Bare: bareDebugSha1,
           keystoreSha256: projectDebugCertFingerprints.sha256,
+          androidSha1LinkedInGoogleServices,
+          googleServicesRefreshPending,
+          firebaseOAuthSyncReady,
           sha1MismatchDetected,
         },
         signing: {

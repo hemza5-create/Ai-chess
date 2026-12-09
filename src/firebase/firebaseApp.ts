@@ -605,6 +605,15 @@ export async function signInWithGooglePopup(): Promise<User> {
 
 export async function signInWithGoogleAdaptive(): Promise<{ user: User | null; redirected: boolean }> {
   const provider = buildGoogleOAuthProvider();
+  const isCapacitorNative = Boolean(
+    (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+  );
+
+  if (isCapacitorNative && !isEmbeddedIframeContext()) {
+    await signInWithRedirect(auth, provider);
+    return { user: null, redirected: true };
+  }
+
   try {
     const result = await signInWithPopup(auth, provider);
     return { user: result.user, redirected: false };
@@ -797,6 +806,7 @@ export function parseFirebaseAuthError(err: unknown): ParsedFirebaseAuthError {
 
   const knownCodes = [
     'auth/unauthorized-domain',
+    'auth/app-not-authorized',
     'auth/network-request-failed',
     'auth/operation-not-supported-in-this-environment',
     'auth/operation-not-allowed',
@@ -810,6 +820,7 @@ export function parseFirebaseAuthError(err: unknown): ParsedFirebaseAuthError {
     'auth/second-factor-already-in-use',
     'auth/unsupported-first-factor',
     'auth/popup-closed-by-user',
+    'auth/cancelled-popup-request',
     'auth/popup-blocked',
     'auth/account-exists-with-different-credential',
     'auth/invalid-email',
@@ -819,6 +830,8 @@ export function parseFirebaseAuthError(err: unknown): ParsedFirebaseAuthError {
     'auth/email-already-in-use',
     'auth/weak-password',
     'auth/too-many-requests',
+    'auth/web-storage-unsupported',
+    'auth/internal-error',
   ];
 
   const matchedKnownCode = knownCodes.find((candidate) => rawMessage.includes(candidate));
@@ -845,21 +858,29 @@ export const FIREBASE_FIRESTORE_REGION = (
 ).trim();
 export const FIREBASE_AUTH_DOMAIN = firebaseConfig.authDomain;
 export const FIREBASE_OAUTH_CLIENT_ID = firebaseConfig.oAuthClientId;
+export const ANDROID_PACKAGE_ID = 'com.hemza.aichess';
 
 export function getOAuthConfigurationStatus(): {
   projectId: string;
+  firestoreDatabaseId: string;
+  packageId: string;
   authDomain: string;
   oAuthClientId: string;
   oAuthClientIdValid: boolean;
+  oAuthSyncReady: boolean;
   appCheckEnabled: boolean;
   embeddedIframe: boolean;
 } {
   const clientId = (FIREBASE_OAUTH_CLIENT_ID || '').trim();
+  const oAuthClientIdValid = /^\d+-[a-z0-9_.-]+\.apps\.googleusercontent\.com$/i.test(clientId);
   return {
     projectId: FIREBASE_PROJECT_ID,
+    firestoreDatabaseId: FIREBASE_DATABASE_ID,
+    packageId: ANDROID_PACKAGE_ID,
     authDomain: FIREBASE_AUTH_DOMAIN,
     oAuthClientId: clientId,
-    oAuthClientIdValid: /^\d+-[a-z0-9_.-]+\.apps\.googleusercontent\.com$/i.test(clientId),
+    oAuthClientIdValid,
+    oAuthSyncReady: Boolean(FIREBASE_PROJECT_ID && FIREBASE_AUTH_DOMAIN && oAuthClientIdValid),
     appCheckEnabled: Boolean(appCheckInstance),
     embeddedIframe: isEmbeddedIframeContext(),
   };

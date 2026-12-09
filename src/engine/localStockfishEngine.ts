@@ -137,23 +137,6 @@ function buildCandidatesForProfile(
   const wasmOverride = preferredFilenames?.wasmJs?.trim();
   const asmOverride = preferredFilenames?.asmJs?.trim();
 
-  if (profile === 'full') {
-    if (threaded) {
-      candidates.push({
-        url: `/stockfish/stockfish-19.js${suffix}`,
-        backend: 'wasm',
-        profile: 'full',
-        threaded: true,
-      });
-    }
-    candidates.push({
-      url: `/stockfish/stockfish-19-single.js${suffix}`,
-      backend: 'wasm',
-      profile: 'full',
-      threaded: false,
-    });
-  }
-
   if (wasmOverride && SAFE_JS_FILENAME.test(wasmOverride)) {
     const isFullFile =
       wasmOverride.includes('stockfish-19-single') ||
@@ -162,7 +145,7 @@ function buildCandidatesForProfile(
       candidates.push({
         url: `/stockfish/${wasmOverride}${suffix}`,
         backend: 'wasm',
-        profile: isFullFile ? 'full' : 'lite',
+        profile,
         threaded: false,
       });
     }
@@ -172,7 +155,7 @@ function buildCandidatesForProfile(
     candidates.push({
       url: `/stockfish/stockfish-19-lite.js${suffix}`,
       backend: 'wasm',
-      profile: 'lite',
+      profile,
       threaded: true,
     });
   }
@@ -180,7 +163,7 @@ function buildCandidatesForProfile(
   candidates.push({
     url: `/stockfish/stockfish-19-lite-single.js${suffix}`,
     backend: 'wasm',
-    profile: 'lite',
+    profile,
     threaded: false,
   });
 
@@ -188,14 +171,14 @@ function buildCandidatesForProfile(
     candidates.push({
       url: `/stockfish/${asmOverride}${suffix}`,
       backend: 'asm',
-      profile: 'lite',
+      profile,
       threaded: false,
     });
   } else {
     candidates.push({
       url: `/stockfish/stockfish-19-asm.js${suffix}`,
       backend: 'asm',
-      profile: 'lite',
+      profile,
       threaded: false,
     });
   }

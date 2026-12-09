@@ -1190,14 +1190,22 @@ export const DeveloperPortalModal: React.FC<DeveloperPortalModalProps> = ({
                       <span className="text-slate-400">Android SHA-1 OAuth: </span>
                       <strong
                         className={
-                          oauthSigningAudit.oauth.androidSha1OauthCount > 0
+                          oauthSigningAudit.oauth.sha1MismatchDetected
+                            ? 'text-rose-300'
+                            : oauthSigningAudit.oauth.androidSha1LinkedInGoogleServices ||
+                              oauthSigningAudit.oauth.androidSha1OauthCount > 0
                             ? 'text-emerald-300'
+                            : oauthSigningAudit.oauth.firebaseOAuthSyncReady
+                            ? 'text-cyan-300'
                             : 'text-amber-300'
                         }
                       >
-                        {oauthSigningAudit.oauth.androidSha1OauthCount > 0
-                          ? `${oauthSigningAudit.oauth.androidSha1OauthCount} ACTIVE`
-                          : 'WEB CLIENT ONLY'}
+                        {oauthSigningAudit.oauth.sha1MismatchDetected
+                          ? 'SHA-1 MISMATCH'
+                          : oauthSigningAudit.oauth.androidSha1LinkedInGoogleServices ||
+                            oauthSigningAudit.oauth.androidSha1OauthCount > 0
+                          ? `${oauthSigningAudit.oauth.androidSha1OauthCount} LINKED`
+                          : 'WEB SYNCED'}
                       </strong>
                     </div>
                     <div className="rounded bg-slate-950/70 border border-slate-800 px-2 py-1.5">
@@ -1215,9 +1223,21 @@ export const DeveloperPortalModal: React.FC<DeveloperPortalModalProps> = ({
                       </strong>
                     </div>
                   </div>
-                  <div className="text-[11px] font-mono text-slate-300 break-all" dir="ltr">
-                    Web OAuth: {oauthSigningAudit.oauth.webClientId || '—'} · AuthDomain:{' '}
-                    {oauthSigningAudit.oauth.authDomain}
+                  <div className="text-[11px] font-mono text-slate-300 break-all space-y-0.5" dir="ltr">
+                    <div>
+                      Web OAuth: {oauthSigningAudit.oauth.webClientId || '—'} · AuthDomain:{' '}
+                      {oauthSigningAudit.oauth.authDomain}
+                    </div>
+                    {oauthSigningAudit.oauth.keystoreSha1 && (
+                      <div className="text-slate-400">
+                        Keystore SHA-1: {oauthSigningAudit.oauth.keystoreSha1}
+                      </div>
+                    )}
+                    {oauthSigningAudit.oauth.keystoreSha256 && (
+                      <div className="text-slate-400">
+                        Keystore SHA-256: {oauthSigningAudit.oauth.keystoreSha256}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

@@ -280,7 +280,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
     : activeFullscreenLabels.expand;
 
   const boardSectionClasses = isFullscreenBoard
-    ? 'fixed inset-0 z-[100] w-full h-full flex flex-col bg-[#0B0E14] overflow-hidden'
+    ? 'fixed inset-0 z-[100] w-full h-[100dvh] flex flex-col bg-[#0F172A]/82 backdrop-blur-xl p-0 m-0 overflow-hidden'
     : 'flex flex-col border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl overflow-hidden shadow-lg';
 
   const topPlayerSide: 'w' | 'b' = orientation === 'white' ? 'b' : 'w';
@@ -332,6 +332,166 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
     );
   };
 
+  const bestMoveUci = analysis?.bestMove;
+
+  const fullscreenTopEdgeBar = isFullscreenBoard ? (
+    <div className="w-full px-2 py-1 rounded-t-xl border border-b-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-col gap-1">
+      <div className="w-full flex flex-wrap items-center justify-between gap-1">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
+          <button
+            type="button"
+            onClick={onToggleTurn}
+            title={t.toggleTurnTooltip}
+            className="min-h-[32px] inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-cyan-200 hover:text-white rounded-md px-2 py-0.5 bg-cyan-500/20 border border-cyan-400/50 transition-colors touch-manipulation cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className="w-3 h-3 shrink-0" />
+            <span>{turn === 'w' ? t.whiteName : t.blackName}</span>
+          </button>
+
+          {isAnalyzing && !bestMoveUci ? (
+            <span className="px-1.5 py-0.5 text-[11px] font-mono font-bold text-cyan-200 animate-pulse">
+              ...
+            </span>
+          ) : bestMoveUci && bestMoveUci.length >= 4 ? (
+            <div className="inline-flex items-center gap-1">
+              <span
+                className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/45 text-[11px] sm:text-xs font-mono font-black text-emerald-300 tabular-nums"
+                dir="ltr"
+              >
+                {analysis?.bestMoveSan || bestMoveUci} ({analysis?.evaluationLabel ?? '0.0'})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onApplyBestMove) {
+                    onApplyBestMove(bestMoveUci);
+                  } else {
+                    const from = bestMoveUci.slice(0, 2);
+                    const to = bestMoveUci.slice(2, 4);
+                    const promo = bestMoveUci.length > 4 ? bestMoveUci[4] : undefined;
+                    onManualMove(from, to, promo);
+                  }
+                }}
+                title={t.applySuggestedMoveBtn}
+                className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-md transition-colors shrink-0 touch-manipulation cursor-pointer whitespace-nowrap"
+              >
+                <Play className="w-3 h-3 fill-current shrink-0" />
+                <span>{t.applySuggestedMoveBtn}</span>
+              </button>
+            </div>
+          ) : analysis ? (
+            <span className="px-1.5 py-0.5 text-[11px] font-mono font-bold text-slate-100 tabular-nums" dir="ltr">
+              {analysis.evaluationLabel}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setClockEnabled((v) => !v)}
+            aria-pressed={clockEnabled}
+            title={t.timerTooltip}
+            className={`min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer ${
+              clockEnabled
+                ? 'bg-cyan-500/25 text-cyan-100 border border-cyan-400/60'
+                : 'text-white bg-slate-800/80 hover:bg-slate-700 border border-slate-600/70'
+            }`}
+          >
+            <Timer className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{t.timerBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowBestArrow((v) => !v)}
+            title={t.arrowTooltip}
+            className={`min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer ${
+              showBestArrow
+                ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/60'
+                : 'text-white bg-slate-800/80 hover:bg-slate-700 border border-slate-600/70'
+            }`}
+          >
+            <Navigation className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{t.arrowBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onFlipOrientation}
+            title={t.flipTooltip}
+            className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-white bg-slate-800/80 hover:bg-slate-700 border border-slate-600/70 rounded-md transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
+          >
+            <ArrowUpDown className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{t.flipBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onUndoMove}
+            disabled={!canUndo}
+            title={t.undoTooltip}
+            className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-white bg-slate-800/80 hover:bg-slate-700 border border-slate-600/70 disabled:opacity-40 disabled:pointer-events-none rounded-md transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{t.undoBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onResetBoard();
+              chessClock.resetClock();
+            }}
+            title={t.resetTooltip}
+            className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-white bg-slate-800/80 hover:bg-slate-700 border border-slate-600/70 rounded-md transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{t.resetBtn}</span>
+          </button>
+          <button
+            type="button"
+            data-board-fullscreen-toggle="true"
+            onClick={toggleFullscreenBoard}
+            aria-pressed={true}
+            title={fullscreenLabel}
+            className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300 transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
+          >
+            <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+            <span>{fullscreenLabel}</span>
+          </button>
+        </div>
+      </div>
+
+      {clockEnabled && (
+        <DualChessClock
+          whiteMs={chessClock.whiteMs}
+          blackMs={chessClock.blackMs}
+          activeTurn={turn}
+          isRunning={chessClock.isRunning}
+          orientation={orientation}
+          timedOutSide={chessClock.timedOutSide}
+          incrementSec={Math.round(chessClock.preset.incrementMs / 1000)}
+          soundEnabled={chessClock.soundEnabled}
+          onToggleSound={() => chessClock.setSoundEnabled((v) => !v)}
+          presetId={chessClock.presetId}
+          onSelectPreset={chessClock.selectPreset}
+          onToggleRunning={chessClock.toggleRunning}
+          onResetClock={() => chessClock.resetClock()}
+          compact
+          labels={{
+            clockSourceLabel: t.clockSourceSystemLabel,
+            whiteLabel: t.whiteName,
+            blackLabel: t.blackName,
+            lowTimeAlertLabel: t.clockLowTimeLabel,
+            timeOutLabel: t.clockTimeOutLabel,
+            startLabel: t.clockStartLabel,
+            pauseLabel: t.clockPauseLabel,
+            resetLabel: t.clockResetLabel,
+            soundOnTooltip: t.clockSoundOnTooltip,
+            soundOffTooltip: t.clockSoundOffTooltip,
+          }}
+        />
+      )}
+    </div>
+  ) : undefined;
+
   const boardContent = (
     <section
       className={boardSectionClasses}
@@ -339,11 +499,10 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
       aria-modal={isFullscreenBoard ? true : undefined}
       aria-label={t.syncBoardTitle}
     >
-      {/* Header strip */}
+      {/* Header strip (compact inline controls only; fullscreen places controls directly on the board edge) */}
+      {!isFullscreenBoard && (
       <div
-        className={`flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 ${
-          isFullscreenBoard ? 'py-1.5' : 'py-2.5 sm:py-3.5'
-        } border-b border-slate-400/35 bg-[#0B0E14]/90 shrink-0`}
+        className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2.5 sm:py-3.5 border-b border-slate-400/35 bg-[#0B0E14]/90 shrink-0"
       >
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
           <h2 className="text-xs sm:text-base font-bold text-white whitespace-nowrap">
@@ -450,12 +609,12 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
           </button>
         </div>
       </div>
+      )}
 
-      {/* Prominent Suggested Best Move HUD Banner (compact single line when fullscreen) */}
+      {/* Prominent Suggested Best Move HUD Banner (inline mode only) */}
+      {!isFullscreenBoard && (
       <div
-        className={`px-2.5 sm:px-4 ${
-          isFullscreenBoard ? 'py-1' : 'py-2.5'
-        } border-b border-emerald-400/35 bg-gradient-to-r from-emerald-950/55 via-[#091916]/60 to-[#0B121E]/65 flex flex-wrap items-center justify-between gap-2 shrink-0`}
+        className="px-2.5 sm:px-4 py-2.5 border-b border-emerald-400/35 bg-gradient-to-r from-emerald-950/55 via-[#091916]/60 to-[#0B121E]/65 flex flex-wrap items-center justify-between gap-2 shrink-0"
       >
         <div className="flex items-center gap-2 min-w-0">
           {!isFullscreenBoard && (
@@ -527,9 +686,10 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
           );
         })()}
       </div>
+      )}
 
-      {/* Optional Dual Chess Clock (shown only when toggled on by the user) */}
-      {clockEnabled && (
+      {/* Optional Dual Chess Clock (inline mode only; fullscreen embeds clock in edge bar) */}
+      {!isFullscreenBoard && clockEnabled && (
         <DualChessClock
           whiteMs={chessClock.whiteMs}
           blackMs={chessClock.blackMs}
@@ -564,7 +724,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
       <div
         className={
           isFullscreenBoard
-            ? 'flex-1 min-h-0 w-full p-0 flex items-center justify-center overflow-hidden'
+            ? 'flex-1 min-h-0 w-full p-0 m-0 flex items-center justify-center overflow-hidden'
             : 'p-1 sm:p-2 flex flex-col items-center justify-center'
         }
       >
@@ -575,8 +735,13 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
           minScale={0.25}
           maxViewportHeightRatio={0.84}
           padding={0}
+          topEdgeBar={fullscreenTopEdgeBar}
         >
-          <div className="w-full flex flex-col items-center gap-1 select-none">
+          <div
+            className={`w-full flex flex-col items-center select-none ${
+              isFullscreenBoard ? 'gap-0.5' : 'gap-1'
+            }`}
+          >
             <div className="w-full">{renderAnalyzerPlayerStrip(topPlayerSide)}</div>
             <div dir="ltr" className="w-full flex items-stretch justify-center gap-2">
               {/* Stockfish Evaluation Bar */}

@@ -186,12 +186,24 @@ export function ensureStartupFilesystem(
     }
   }
 
-  const stockfishBinDir = assertConfinedWorkspacePath(resolvedRoot, 'node_modules/stockfish/bin');
-  const binStat = isNonSymlinkExisting(stockfishBinDir);
-  if (binStat && binStat.isDirectory()) {
-    verifiedItems.push('node_modules/stockfish/bin');
+  const stockfishCandidates = [
+    'node_modules/stockfish/bin',
+    'dist/stockfish',
+    '.stockfish-runtime',
+  ] as const;
+  let stockfishDirVerified: string | null = null;
+  for (const relCandidate of stockfishCandidates) {
+    const candidatePath = assertConfinedWorkspacePath(resolvedRoot, relCandidate);
+    const stat = isNonSymlinkExisting(candidatePath);
+    if (stat && stat.isDirectory() && fs.readdirSync(candidatePath).length > 0) {
+      stockfishDirVerified = relCandidate;
+      break;
+    }
+  }
+  if (stockfishDirVerified) {
+    verifiedItems.push(stockfishDirVerified);
   } else {
-    missingCriticalAssets.push('node_modules/stockfish/bin');
+    missingCriticalAssets.push('dist/stockfish');
   }
 
   const totalRequiredFiles = 2 + CRITICAL_PROJECT_FILES.length;

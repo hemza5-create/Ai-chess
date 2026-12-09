@@ -162,15 +162,35 @@ if (fs.existsSync(fbConfigPath)) {
       typeof fbConfig.oAuthClientId === 'string' &&
       /^\d+-[a-z0-9_.-]+\.apps\.googleusercontent\.com$/i.test(fbConfig.oAuthClientId.trim());
     check(
-      Boolean(fbConfig.projectId && fbConfig.authDomain && fbConfig.appId),
-      `Firebase web config valid (${fbConfig.projectId}, authDomain=${fbConfig.authDomain})`,
-      'firebase-applet-config.json missing projectId, authDomain, or appId'
+      Boolean(fbConfig.projectId && fbConfig.authDomain && fbConfig.appId && fbConfig.firestoreDatabaseId),
+      `Firebase web config valid (${fbConfig.projectId}, db=${fbConfig.firestoreDatabaseId}, authDomain=${fbConfig.authDomain})`,
+      'firebase-applet-config.json missing projectId, authDomain, firestoreDatabaseId, or appId'
     );
     check(
       validClientId,
       `Firebase Web OAuth Client ID valid (${fbConfig.oAuthClientId})`,
       'firebase-applet-config.json oAuthClientId is missing or invalid'
     );
+    if (fs.existsSync(capPath)) {
+      const cap = JSON.parse(fs.readFileSync(capPath, 'utf8'));
+      const allowNav = Array.isArray(cap.server?.allowNavigation) ? cap.server.allowNavigation : [];
+      check(
+        allowNav.includes(fbConfig.authDomain) && allowNav.includes(`${fbConfig.projectId}.web.app`),
+        `Capacitor allowNavigation includes Firebase Auth domains (${fbConfig.authDomain}, ${fbConfig.projectId}.web.app)`,
+        `capacitor.config.json server.allowNavigation should include ${fbConfig.authDomain} and ${fbConfig.projectId}.web.app`
+      );
+    }
+    const indexHtmlPath = path.join(rootDir, 'index.html');
+    if (fs.existsSync(indexHtmlPath)) {
+      const html = fs.readFileSync(indexHtmlPath, 'utf8');
+      check(
+        html.includes(`content="${fbConfig.projectId}"`) &&
+          html.includes(`content="${fbConfig.firestoreDatabaseId}"`) &&
+          html.includes(`content="${fbConfig.authDomain}"`),
+        'index.html Firebase meta tags synced with firebase-applet-config.json',
+        'index.html Firebase meta tags differ from firebase-applet-config.json'
+      );
+    }
   } catch (err) {
     errors.push(`Failed parsing firebase-applet-config.json: ${err.message}`);
   }
@@ -336,7 +356,7 @@ if (fs.existsSync(vitePath)) {
   );
 }
 
-// 6. Validate configured ANDROID_SHA256_CERT_FINGERPRINTS format when provided
+// 6. Validate configured ANDROID_SHA256_CERT_FINGERPRINTS & .env.example alignment
 const envSha256Raw = (process.env.ANDROID_SHA256_CERT_FINGERPRINTS || '').trim();
 if (envSha256Raw) {
   const tokens = envSha256Raw.split(/[\s,;]+/).filter(Boolean);
@@ -345,6 +365,17 @@ if (envSha256Raw) {
     tokens.length > 0 && normalized.every(Boolean),
     `ANDROID_SHA256_CERT_FINGERPRINTS valid (${normalized.length} SHA-256 fingerprint(s))`,
     'ANDROID_SHA256_CERT_FINGERPRINTS contains an invalid SHA-256 fingerprint (must be 64 hex chars / 32 colon-hex bytes)'
+  );
+}
+const envExamplePath = path.join(rootDir, '.env.example');
+if (fs.existsSync(envExamplePath) && activeKeystoreCert?.source === 'project-debug' && activeKeystoreCert?.sha256) {
+  const envExampleSrc = fs.readFileSync(envExamplePath, 'utf8');
+  const matchDebugSha256 = /^ANDROID_DEBUG_SHA256_FINGERPRINT=(.+)$/m.exec(envExampleSrc);
+  const exampleSha256 = matchDebugSha256 ? normalizeSha256(matchDebugSha256[1].trim()) : null;
+  check(
+    exampleSha256 === activeKeystoreCert.sha256,
+    `.env.example ANDROID_DEBUG_SHA256_FINGERPRINT matches debug.keystore (${activeKeystoreCert.sha256})`,
+    `.env.example ANDROID_DEBUG_SHA256_FINGERPRINT differs from debug.keystore (${activeKeystoreCert.sha256})`
   );
 }
 

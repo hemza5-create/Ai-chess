@@ -358,12 +358,51 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
       ? 580
       : 500;
 
+    const fullscreenTopEdgeBar = expanded ? (
+      <div className="w-full px-2 py-1 rounded-t-xl border border-b-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          {fullscreenTitle && (
+            <span className="text-[11px] sm:text-xs font-bold text-white truncate max-w-[180px] sm:max-w-[260px]">
+              {fullscreenTitle}
+            </span>
+          )}
+          <span className="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-slate-800/90 text-slate-100 border border-slate-600/70 whitespace-nowrap">
+            {t.turnPrefix} {turn === 'w' ? t.whiteName : t.blackName}
+          </span>
+          {showEvalBar && (
+            <span
+              className="text-[11px] sm:text-xs font-mono font-bold text-cyan-200 tabular-nums"
+              dir="ltr"
+            >
+              {evaluationLabel}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 shrink-0">
+          {fullscreenHeaderExtra}
+          {enableFullscreen && (
+            <button
+              type="button"
+              data-board-fullscreen-toggle="true"
+              onClick={toggleFullscreen}
+              aria-pressed={true}
+              className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap transition-colors touch-manipulation cursor-pointer"
+            >
+              <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{fullscreenCopy.collapse}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    ) : undefined;
+
     return (
       <>
         <div
           className={
             expanded
-              ? 'w-full h-full min-h-0 flex flex-col items-center justify-center overflow-hidden'
+              ? 'w-full h-full min-h-0 p-0 m-0 flex flex-col items-center justify-center overflow-hidden'
               : 'w-full flex flex-col items-center gap-1.5'
           }
         >
@@ -376,8 +415,13 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
             minScale={0.25}
             maxViewportHeightRatio={boardSize === 'large' ? 0.84 : 0.78}
             padding={0}
+            topEdgeBar={fullscreenTopEdgeBar}
           >
-            <div className="w-full flex flex-col items-center gap-1 select-none">
+            <div
+              className={`w-full flex flex-col items-center select-none ${
+                expanded ? 'gap-0.5' : 'gap-1'
+              }`}
+            >
               {shouldShowBars && (
                 <div className="w-full">{renderPlayerStrip(topSide, expanded)}</div>
               )}
@@ -616,44 +660,9 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={fullscreenTitle ?? fullscreenCopy.expand}
-        className="fixed inset-0 z-[100] w-full h-full bg-[#0B0E14] flex flex-col overflow-hidden"
+        className="fixed inset-0 z-[100] w-full h-[100dvh] bg-[#0F172A]/82 backdrop-blur-xl p-0 m-0 flex flex-col overflow-hidden"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            {fullscreenTitle && (
-              <span className="text-xs sm:text-sm font-bold text-white truncate">
-                {fullscreenTitle}
-              </span>
-            )}
-            <span className="px-2 py-0.5 text-[11px] sm:text-xs font-semibold rounded bg-slate-800/90 text-slate-100 border border-slate-600/70 whitespace-nowrap">
-              {t.turnPrefix} {turn === 'w' ? t.whiteName : t.blackName}
-            </span>
-            {showEvalBar && (
-              <span
-                className="text-xs sm:text-sm font-mono font-bold text-cyan-200 tabular-nums"
-                dir="ltr"
-              >
-                {evaluationLabel}
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
-            {fullscreenHeaderExtra}
-            <button
-              type="button"
-              data-board-fullscreen-toggle="true"
-              onClick={() => setPersistedFullscreen(false)}
-              aria-pressed={true}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap transition-colors touch-manipulation cursor-pointer"
-            >
-              <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-              <span>{fullscreenCopy.collapse}</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="flex-1 min-h-0 w-full p-0 flex items-center justify-center overflow-hidden">
+        <div className="flex-1 min-h-0 w-full h-full p-0 m-0 flex items-center justify-center overflow-hidden">
           {renderBoardRow(true)}
         </div>
       </div>

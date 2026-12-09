@@ -15,6 +15,8 @@ export interface FittedBoardBoxProps {
   maxViewportHeightRatio?: number;
   /** Safety padding (px) reserved inside the outer container when measuring available space. */
   padding?: number;
+  /** Optional toolbar rendered flush directly above the top edge of the scaled board stage. */
+  topEdgeBar?: React.ReactNode;
   className?: string;
   contentClassName?: string;
 }
@@ -23,6 +25,7 @@ interface ScaleMetrics {
   scale: number;
   scaledWidth: number;
   scaledHeight: number;
+  containerWidth: number;
 }
 
 export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
@@ -33,11 +36,13 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
   minScale = 0.2,
   maxViewportHeightRatio = 0.82,
   padding = 0,
+  topEdgeBar,
   className = '',
   contentClassName = '',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const topBarRef = useRef<HTMLDivElement | null>(null);
   const [metrics, setMetrics] = useState<ScaleMetrics | null>(null);
 
   const recompute = useCallback(() => {
@@ -58,19 +63,17 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
         ? window.innerHeight * maxViewportHeightRatio
         : availW;
 
+    const topBarH = topBarRef.current ? topBarRef.current.offsetHeight : 0;
+
     const availH =
       fitMode === 'contain'
-        ? Math.max(1, container.clientHeight - padding * 2)
-        : Math.max(1, viewportBoundH - padding * 2);
+        ? Math.max(1, container.clientHeight - padding * 2 - topBarH)
+        : Math.max(1, viewportBoundH - padding * 2 - topBarH);
 
     const natW = Math.max(1, content.offsetWidth);
     const natH = Math.max(1, content.offsetHeight);
 
-    const rawScale =
-      fitMode === 'contain'
-        ? Math.min(availW / natW, availH / natH)
-        : Math.min(availW / natW, availH / natH);
-
+    const rawScale = Math.min(availW / natW, availH / natH);
     const clampedScale = Math.max(minScale, Math.min(maxScale, rawScale));
     const roundedScale = Math.round(clampedScale * 10000) / 10000;
     const scaledWidth = Math.max(1, Math.round(natW * roundedScale));
@@ -81,17 +84,23 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
         prev &&
         Math.abs(prev.scale - roundedScale) < 0.001 &&
         prev.scaledWidth === scaledWidth &&
-        prev.scaledHeight === scaledHeight
+        prev.scaledHeight === scaledHeight &&
+        prev.containerWidth === availW
       ) {
         return prev;
       }
-      return { scale: roundedScale, scaledWidth, scaledHeight };
+      return {
+        scale: roundedScale,
+        scaledWidth,
+        scaledHeight,
+        containerWidth: availW,
+      };
     });
   }, [fitMode, maxScale, maxViewportHeightRatio, minScale, padding]);
 
   useLayoutEffect(() => {
     recompute();
-  }, [recompute]);
+  }, [recompute, topEdgeBar]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -111,6 +120,9 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
     observer?.observe(container);
     observer?.observe(content);
+    if (topBarRef.current) {
+      observer?.observe(topBarRef.current);
+    }
 
     window.addEventListener('resize', schedule, { passive: true });
     window.visualViewport?.addEventListener('resize', schedule, { passive: true });
@@ -125,10 +137,16 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
 
   const outerClasses =
     fitMode === 'contain'
-      ? `w-full h-full min-w-0 min-h-0 flex items-center justify-center overflow-hidden ${className}`
-      : `w-full min-w-0 flex items-center justify-center overflow-hidden ${className}`;
+      ? `w-full h-full min-w-0 min-h-0 flex flex-col items-center justify-center overflow-hidden ${className}`
+      : `w-full min-w-0 flex flex-col items-center justify-center overflow-hidden ${className}`;
 
   const scale = metrics?.scale ?? 1;
+  const topBarWidthPx = metrics
+    ? Math.min(
+        metrics.containerWidth,
+        Math.max(metrics.scaledWidth, Math.min(metrics.containerWidth, 560))
+      )
+    : undefined;
 
   return (
     <div
@@ -136,6 +154,15 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
       data-fitted-board-box={fitMode}
       className={outerClasses}
     >
+      {topEdgeBar && (
+        <div
+          ref={topBarRef}
+          className="shrink-0 max-w-full flex justify-center"
+          style={topBarWidthPx ? { width: `${topBarWidthPx}px` } : { width: '100%' }}
+        >
+          {topEdgeBar}
+        </div>
+      )}
       <div
         className="relative shrink-0"
         style={

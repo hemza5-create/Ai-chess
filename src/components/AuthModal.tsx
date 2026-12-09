@@ -659,9 +659,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     if (code === 'auth/session-already-active') return copy.sessionAlreadyActiveError;
     if (code === 'auth/invalid-verification-code') return copy.mfaInvalidCodeError;
     if (code === 'auth/totp-challenge-timeout') return copy.mfaTimeoutError;
-    if (code === 'auth/popup-closed-by-user') return copy.popupClosedError;
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return copy.popupClosedError;
+    }
     if (code === 'auth/popup-blocked') return copy.popupBlockedError;
-    if (code === 'auth/unauthorized-domain') {
+    if (code === 'auth/unauthorized-domain' || code === 'auth/app-not-authorized') {
       return copy.unauthorizedDomainError(authErrorInfo?.hostname || 'localhost');
     }
     return authError;

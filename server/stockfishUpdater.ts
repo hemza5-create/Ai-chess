@@ -71,6 +71,7 @@ const MAX_DECOMPRESSED_TAR_BYTES = 260 * 1024 * 1024;
 const SAFE_ASSET_FILENAME_REGEX = /^stockfish[\w.-]*\.(?:js|wasm)$/;
 
 export const STOCKFISH_RUNTIME_DIR = path.resolve(process.cwd(), '.stockfish-runtime');
+export const STOCKFISH_DIST_DIR = path.resolve(process.cwd(), 'dist/stockfish');
 export const STOCKFISH_BUNDLED_BIN_DIR = path.resolve(
   process.cwd(),
   'node_modules/stockfish/bin'
@@ -118,14 +119,31 @@ function assertSafeHttpsUrl(
 function getBundledPackageVersion(): string {
   try {
     const pkgPath = path.resolve(process.cwd(), 'node_modules/stockfish/package.json');
-    const raw = fs.readFileSync(pkgPath, 'utf8');
-    const parsed = JSON.parse(raw) as { version?: string };
-    return typeof parsed.version === 'string' && parsed.version.trim()
-      ? parsed.version.trim()
-      : '19.0.1';
+    if (fs.existsSync(pkgPath)) {
+      const raw = fs.readFileSync(pkgPath, 'utf8');
+      const parsed = JSON.parse(raw) as { version?: string };
+      if (typeof parsed.version === 'string' && parsed.version.trim()) {
+        return parsed.version.trim();
+      }
+    }
   } catch {
-    return '19.0.1';
+    // Fallback to root package.json declaration
   }
+  try {
+    const rootPkgPath = path.resolve(process.cwd(), 'package.json');
+    const raw = fs.readFileSync(rootPkgPath, 'utf8');
+    const parsed = JSON.parse(raw) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const declared = parsed.dependencies?.stockfish ?? parsed.devDependencies?.stockfish;
+    if (typeof declared === 'string' && declared.trim()) {
+      return declared.trim().replace(/^[\^~>=<\s]+/, '');
+    }
+  } catch {
+    // ignore
+  }
+  return '19.0.1';
 }
 
 export function readInstalledManifest(): StockfishManifest | null {
@@ -202,16 +220,18 @@ export function resolveStockfishAssetPath(
     // ignore runtime override error
   }
 
-  try {
-    const bundledPath = assertConfinedPath(
-      STOCKFISH_BUNDLED_BIN_DIR,
-      path.join(STOCKFISH_BUNDLED_BIN_DIR, cleanName)
-    );
-    if (fs.existsSync(bundledPath) && fs.statSync(bundledPath).isFile()) {
-      return { filePath: bundledPath, cleanName, source: 'bundled' };
+  for (const candidateDir of [STOCKFISH_DIST_DIR, STOCKFISH_BUNDLED_BIN_DIR]) {
+    try {
+      const bundledPath = assertConfinedPath(
+        candidateDir,
+        path.join(candidateDir, cleanName)
+      );
+      if (fs.existsSync(bundledPath) && fs.statSync(bundledPath).isFile()) {
+        return { filePath: bundledPath, cleanName, source: 'bundled' };
+      }
+    } catch {
+      // ignore bundled error
     }
-  } catch {
-    // ignore bundled error
   }
 
   return null;
@@ -247,18 +267,25 @@ export function getActiveEngineDescriptors(): {
   }
 
   let bundledFiles: string[] = [];
-  try {
-    if (fs.existsSync(STOCKFISH_BUNDLED_BIN_DIR)) {
-      bundledFiles = fs.readdirSync(STOCKFISH_BUNDLED_BIN_DIR);
+  for (const dir of [STOCKFISH_DIST_DIR, STOCKFISH_BUNDLED_BIN_DIR]) {
+    try {
+      if (fs.existsSync(dir)) {
+        const entries = fs.readdirSync(dir);
+        if (entries.length > 0) {
+          bundledFiles = entries;
+          break;
+        }
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    bundledFiles = [];
   }
 
   const picked = selectEngineScriptsFromList(bundledFiles);
   const resolvedFallback =
     resolveStockfishAssetPath(picked.wasmScript)?.filePath ??
-    path.join(STOCKFISH_BUNDLED_BIN_DIR, 'stockfish-19-lite-single.js');
+    resolveStockfishAssetPath('stockfish-19-lite-single.js')?.filePath ??
+    path.join(STOCKFISH_DIST_DIR, 'stockfish-19-lite-single.js');
 
   return {
     installedVersion: getBundledPackageVersion(),

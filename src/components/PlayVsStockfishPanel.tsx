@@ -761,102 +761,83 @@ export const PlayVsStockfishPanel: React.FC = () => {
             <div
               role="dialog"
               aria-modal="true"
-              className="fixed inset-0 z-[100] w-full h-full bg-[#0B0E14] flex flex-col overflow-hidden"
+              className="fixed inset-0 z-[100] w-full h-[100dvh] bg-[#0F172A]/82 backdrop-blur-xl p-0 m-0 flex flex-col overflow-hidden"
             >
-          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 border-b border-slate-700/75 bg-[#0A101C] shrink-0">
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white min-w-0">
-              <Swords className="w-4 h-4 text-cyan-300 shrink-0" />
-              <span className="truncate">{t.playAiTitle}</span>
-              <span className="text-slate-400 hidden sm:inline">·</span>
-              <span className="font-mono text-cyan-200 tabular-nums hidden sm:inline" dir="ltr">
-                {t.playAiLevels[aiTier]} ({tierConfig.elo} Elo)
-              </span>
-            </div>
+              <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(0,1fr)_auto] lg:grid-rows-1 lg:grid-cols-12 gap-0 lg:gap-1.5 p-0 items-stretch overflow-hidden">
+                <div className="lg:col-span-9 w-full h-full min-w-0 min-h-0 flex items-center justify-center overflow-hidden">
+                  <TacticalBoard
+                    fen={fen}
+                    orientation={orientation}
+                    boardSize="fullscreen"
+                    fullscreenPersistKey="playAi"
+                    isFullscreen={true}
+                    onToggleFullscreen={() => setIsFullscreenBoard(false)}
+                    fullscreenTitle={`${t.playAiTitle} · ${t.playAiLevels[aiTier]} (${tierConfig.elo})`}
+                    fullscreenHeaderExtra={
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleRequestHint()}
+                          disabled={isAiThinking || isRequestingHint || Boolean(gameOverKey)}
+                          className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 disabled:opacity-45 touch-manipulation cursor-pointer"
+                        >
+                          <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t.coachHintBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleUndoTurn}
+                          disabled={isAiThinking || movesSan.length === 0}
+                          className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 touch-manipulation cursor-pointer"
+                        >
+                          <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t.playAiUndoBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
+                          className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
+                        >
+                          <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t.coachFlipBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowMobileNotes((v) => !v)}
+                          aria-pressed={showMobileNotes}
+                          className={`lg:hidden min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md border touch-manipulation cursor-pointer ${
+                            showMobileNotes
+                              ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                              : 'bg-slate-800 text-slate-200 border-slate-600'
+                          }`}
+                        >
+                          <span>{notesToggleLabel}</span>
+                        </button>
+                      </>
+                    }
+                    lastMove={lastMove}
+                    hintSquares={hintMove ? { from: hintMove.from, to: hintMove.to } : null}
+                    bestMoveArrow={
+                      showBestArrow && arrowMove
+                        ? { from: arrowMove.from, to: arrowMove.to, color: '#10B981' }
+                        : null
+                    }
+                    showHintArrow={false}
+                    evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
+                    winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
+                    whitePlayerName={resolvedWhiteName}
+                    blackPlayerName={resolvedBlackName}
+                    showEvalBar={true}
+                    disabled={isAiThinking || Boolean(gameOverKey) || currentTurn !== playerColor}
+                    onMoveAttempt={handleMoveAttempt}
+                  />
+                </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => void handleRequestHint()}
-                disabled={isAiThinking || isRequestingHint || Boolean(gameOverKey)}
-                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 disabled:opacity-45 touch-manipulation cursor-pointer"
-              >
-                <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.coachHintBtn}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleUndoTurn}
-                disabled={isAiThinking || movesSan.length === 0}
-                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 touch-manipulation cursor-pointer"
-              >
-                <Undo2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.playAiUndoBtn}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
-              >
-                <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.coachFlipBtn}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowMobileNotes((v) => !v)}
-                aria-pressed={showMobileNotes}
-                className={`lg:hidden min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border touch-manipulation cursor-pointer ${
-                  showMobileNotes
-                    ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-                    : 'bg-slate-800 text-slate-200 border-slate-600'
-                }`}
-              >
-                <span>{notesToggleLabel}</span>
-              </button>
-              <button
-                type="button"
-                data-board-fullscreen-toggle="true"
-                onClick={() => setIsFullscreenBoard(false)}
-                aria-pressed={true}
-                className="min-h-[38px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap touch-manipulation cursor-pointer"
-              >
-                <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{fullscreenExitLabel}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(0,1fr)_auto] lg:grid-rows-1 lg:grid-cols-12 gap-0 lg:gap-1.5 p-0 items-stretch overflow-hidden">
-            <div className="lg:col-span-9 w-full h-full min-w-0 min-h-0 flex items-center justify-center overflow-hidden">
-              <TacticalBoard
-                fen={fen}
-                orientation={orientation}
-                boardSize="fullscreen"
-                fullscreenPersistKey="playAi"
-                isFullscreen={true}
-                onToggleFullscreen={() => setIsFullscreenBoard(false)}
-                lastMove={lastMove}
-                hintSquares={hintMove ? { from: hintMove.from, to: hintMove.to } : null}
-                bestMoveArrow={
-                  showBestArrow && arrowMove
-                    ? { from: arrowMove.from, to: arrowMove.to, color: '#10B981' }
-                    : null
-                }
-                showHintArrow={false}
-                evaluationLabel={evalResult?.evaluationLabel ?? '0.00'}
-                winProbabilityWhite={evalResult?.winProbabilityWhite ?? 50}
-                whitePlayerName={resolvedWhiteName}
-                blackPlayerName={resolvedBlackName}
-                showEvalBar={true}
-                disabled={isAiThinking || Boolean(gameOverKey) || currentTurn !== playerColor}
-                onMoveAttempt={handleMoveAttempt}
-              />
-            </div>
-
-            <div
-              className={`${
-                showMobileNotes ? 'block max-h-[24dvh]' : 'hidden lg:block'
-              } lg:col-span-3 lg:max-h-[88dvh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0D1422]/95 p-3 space-y-2.5`}
-            >
+                <div
+                  className={`${
+                    showMobileNotes ? 'block max-h-[24dvh]' : 'hidden lg:block'
+                  } lg:col-span-3 lg:h-full overflow-y-auto border-t lg:border-t-0 lg:border-s border-slate-700/80 bg-[#0D1422]/95 p-3 space-y-2.5`}
+                >
               <div className="flex items-center justify-between border-b border-slate-700/70 pb-2">
                 <span className="text-xs sm:text-sm font-bold text-cyan-200">
                   {t.playAiCoachTipTitle}
