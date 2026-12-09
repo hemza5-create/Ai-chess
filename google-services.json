@@ -14,11 +14,11 @@
       },
       "oauth_client": [
         {
-          "client_id": "1020699466452-pst4hnsg386sokk6aspdbha6d9dhalpo.apps.googleusercontent.com",
+          "client_id": "1020699466452-rgh2vejnaf50sji723ib7k33t34hdhbv.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.hemza.aichess",
-            "certificate_hash": "b6c02bafaeba5f5169ca00b9a175275a1c2418bc"
+            "certificate_hash": "90b8f992e79a2e8c1b3e535800ccdf0bd6a136d3"
           }
         },
         {
