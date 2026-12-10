@@ -19,6 +19,8 @@ export interface FittedBoardBoxProps {
   zoomScale?: number;
   /** Optional toolbar rendered flush directly above the top edge of the scaled board stage. */
   topEdgeBar?: React.ReactNode;
+  /** Optional toolbar rendered flush directly below the bottom edge of the scaled board stage. */
+  bottomEdgeBar?: React.ReactNode;
   className?: string;
   contentClassName?: string;
 }
@@ -40,12 +42,14 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
   padding = 0,
   zoomScale = 1,
   topEdgeBar,
+  bottomEdgeBar,
   className = '',
   contentClassName = '',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const topBarRef = useRef<HTMLDivElement | null>(null);
+  const bottomBarRef = useRef<HTMLDivElement | null>(null);
   const [metrics, setMetrics] = useState<ScaleMetrics | null>(null);
 
   const recompute = useCallback(() => {
@@ -75,11 +79,13 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
         : availW;
 
     const topBarH = topBarRef.current ? topBarRef.current.offsetHeight : 0;
+    const bottomBarH = bottomBarRef.current ? bottomBarRef.current.offsetHeight : 0;
+    const edgeBarsH = topBarH + bottomBarH;
 
     const availH =
       fitMode === 'contain'
-        ? Math.max(1, container.clientHeight - padding * 2 - topBarH)
-        : Math.max(1, viewportBoundH - padding * 2 - topBarH);
+        ? Math.max(1, container.clientHeight - padding * 2 - edgeBarsH)
+        : Math.max(1, viewportBoundH - padding * 2 - edgeBarsH);
 
     const natW = Math.max(1, content.offsetWidth);
     const natH = Math.max(1, content.offsetHeight);
@@ -117,7 +123,10 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
 
   useLayoutEffect(() => {
     recompute();
-  }, [recompute, topEdgeBar]);
+  }, [recompute, topEdgeBar, bottomEdgeBar]);
+
+  const hasTopBar = Boolean(topEdgeBar);
+  const hasBottomBar = Boolean(bottomEdgeBar);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -140,6 +149,9 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
     if (topBarRef.current) {
       observer?.observe(topBarRef.current);
     }
+    if (bottomBarRef.current) {
+      observer?.observe(bottomBarRef.current);
+    }
 
     window.addEventListener('resize', schedule, { passive: true });
     window.visualViewport?.addEventListener('resize', schedule, { passive: true });
@@ -150,7 +162,7 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
       window.removeEventListener('resize', schedule);
       window.visualViewport?.removeEventListener('resize', schedule);
     };
-  }, [recompute]);
+  }, [recompute, hasTopBar, hasBottomBar]);
 
   const outerClasses =
     fitMode === 'contain'
@@ -158,10 +170,10 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
       : `w-full min-w-0 flex flex-col items-center justify-center overflow-hidden ${className}`;
 
   const scale = metrics?.scale ?? 1;
-  const topBarWidthPx = metrics
+  const edgeBarWidthPx = metrics
     ? Math.min(
         metrics.containerWidth,
-        Math.max(metrics.scaledWidth, Math.min(metrics.containerWidth, 560))
+        Math.max(metrics.scaledWidth, Math.min(metrics.containerWidth, 480))
       )
     : undefined;
 
@@ -174,8 +186,8 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
       {topEdgeBar && (
         <div
           ref={topBarRef}
-          className="shrink-0 max-w-full flex justify-center"
-          style={topBarWidthPx ? { width: `${topBarWidthPx}px` } : { width: '100%' }}
+          className="shrink-0 max-w-full min-w-0 flex justify-center"
+          style={edgeBarWidthPx ? { width: `${edgeBarWidthPx}px` } : { width: '100%' }}
         >
           {topEdgeBar}
         </div>
@@ -208,6 +220,15 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
           {children}
         </div>
       </div>
+      {bottomEdgeBar && (
+        <div
+          ref={bottomBarRef}
+          className="shrink-0 max-w-full min-w-0 flex justify-center"
+          style={edgeBarWidthPx ? { width: `${edgeBarWidthPx}px` } : { width: '100%' }}
+        >
+          {bottomEdgeBar}
+        </div>
+      )}
     </div>
   );
 };

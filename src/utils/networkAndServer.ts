@@ -1711,6 +1711,10 @@ export interface OAuthSigningAuditResponse {
     capacitorOAuthNavigationReady: boolean;
     redirectUris?: string[];
     authorizedDomainsRecommended?: string[];
+    liveAuthorizedDomains?: string[] | null;
+    activeHost?: string;
+    activeHostAuthorized?: boolean | null;
+    appHostsChecked?: Array<{ domain: string; authorized: boolean | null }>;
     googleServicesPresent: boolean;
     googleServicesProjectMatch: boolean;
     googleServicesPackageMatch: boolean;

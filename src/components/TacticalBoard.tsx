@@ -41,6 +41,7 @@ interface TacticalBoardProps {
   flipBoardLabel?: string;
   fullscreenTitle?: string;
   fullscreenHeaderExtra?: React.ReactNode;
+  fullscreenBottomExtra?: React.ReactNode;
   topBarLeftExtra?: React.ReactNode;
   bottomControls?: React.ReactNode;
   onMoveAttempt: (from: string, to: string, promotion?: string) => boolean | void;
@@ -131,6 +132,7 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   flipBoardLabel,
   fullscreenTitle,
   fullscreenHeaderExtra,
+  fullscreenBottomExtra,
   topBarLeftExtra,
   bottomControls,
   onMoveAttempt,
@@ -476,7 +478,7 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   };
 
   const renderZoomAndViewButtons = (compact: boolean) => (
-    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+    <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
       <div
         className="inline-flex items-center rounded-lg border border-slate-600/70 bg-slate-900/90 overflow-hidden"
         dir="ltr"
@@ -598,32 +600,40 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
       : 500;
 
     const fullscreenTopEdgeBar = expanded ? (
-      <div className="w-full px-2.5 py-1.5 rounded-t-xl border border-b-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-wrap items-center justify-between gap-1.5">
+      <div className="w-full px-2.5 py-1.5 rounded-t-xl border border-b-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 min-w-0">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           {fullscreenTitle && (
             <span className="text-[11px] sm:text-xs font-bold text-white truncate max-w-[180px] sm:max-w-[260px]">
               {fullscreenTitle}
             </span>
           )}
-          <span className="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-slate-800/90 text-slate-100 border border-slate-600/70 whitespace-nowrap">
+          <span className="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-slate-800/90 text-slate-100 border border-slate-600/70 whitespace-nowrap shrink-0">
             {t.turnPrefix} {turn === 'w' ? t.whiteName : t.blackName}
           </span>
           {showEvalBar && (
             <span
-              className="text-[11px] sm:text-xs font-mono font-bold text-cyan-200 tabular-nums"
+              className="text-[11px] sm:text-xs font-mono font-bold text-cyan-200 tabular-nums shrink-0"
               dir="ltr"
             >
               {evaluationLabel}
             </span>
           )}
+          {fullscreenHeaderExtra}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {fullscreenHeaderExtra}
-          {renderZoomAndViewButtons(true)}
-        </div>
+        {renderZoomAndViewButtons(true)}
       </div>
     ) : undefined;
+
+    const resolvedFullscreenBottom =
+      fullscreenBottomExtra !== undefined ? fullscreenBottomExtra : bottomControls;
+
+    const fullscreenBottomEdgeBar =
+      expanded && resolvedFullscreenBottom ? (
+        <div className="w-full px-2.5 py-1.5 rounded-b-xl border border-t-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-wrap items-center justify-center sm:justify-between gap-1.5 min-w-0">
+          {resolvedFullscreenBottom}
+        </div>
+      ) : undefined;
 
     return (
       <>
@@ -645,6 +655,7 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
             zoomScale={zoomPercent / 100}
             padding={0}
             topEdgeBar={fullscreenTopEdgeBar}
+            bottomEdgeBar={fullscreenBottomEdgeBar}
           >
             <div
               className={`w-full flex flex-col items-center select-none ${

@@ -1926,47 +1926,8 @@ export const ChessTrapsTab: React.FC = () => {
               practiceStatus === 'opponentReply'
             }
             fullscreenTitle={`${activeTrap.number}. ${resolveLocalized(activeTrap.title, language)}`}
-            fullscreenHeaderExtra={
-              <div className="flex flex-wrap items-center gap-1.5">
-                {studyMode === 'walkthrough' ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPreviewingDefense(false);
-                        setIsAutoPlaying(false);
-                        setCurrentStepCount((c) => Math.max(0, c - 1));
-                      }}
-                      className="min-h-[34px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap touch-manipulation cursor-pointer"
-                    >
-                      {copy.stepBack}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPreviewingDefense(false);
-                        setIsAutoPlaying(false);
-                        setCurrentStepCount((c) => Math.min(timelineSteps.length, c + 1));
-                      }}
-                      className="min-h-[34px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap touch-manipulation cursor-pointer"
-                    >
-                      {copy.stepForward}
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setShowPracticeHint(true)}
-                    className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-400/20 hover:bg-amber-400/35 text-amber-200 border border-amber-400/55 whitespace-nowrap touch-manipulation cursor-pointer"
-                  >
-                    <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-                    <span>{copy.hintBtn}</span>
-                  </button>
-                )}
-              </div>
-            }
             bottomControls={
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="w-full flex flex-wrap items-center justify-between gap-2">
                 {studyMode === 'walkthrough' ? (
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button

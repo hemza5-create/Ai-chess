@@ -367,15 +367,13 @@ async function startServer() {
     try {
       const parsed = new URL(clean);
       extraTrustedOrigins.add(parsed.origin);
-      // Pair Cloud Run ais-dev <-> ais-pre sibling URLs for the same applet deployment
-      if (parsed.hostname.startsWith('ais-dev-')) {
-        extraTrustedOrigins.add(
-          `${parsed.protocol}//${parsed.host.replace(/^ais-dev-/, 'ais-pre-')}`
-        );
-      } else if (parsed.hostname.startsWith('ais-pre-')) {
-        extraTrustedOrigins.add(
-          `${parsed.protocol}//${parsed.host.replace(/^ais-pre-/, 'ais-dev-')}`
-        );
+      // Pair Cloud Run ais-dev <-> ais-pre <-> ais-mob sibling URLs for the same applet deployment
+      if (/^ais-(dev|pre|mob)-/.test(parsed.hostname)) {
+        for (const prefix of ['ais-dev-', 'ais-pre-', 'ais-mob-']) {
+          extraTrustedOrigins.add(
+            `${parsed.protocol}//${parsed.host.replace(/^ais-(dev|pre|mob)-/, prefix)}`
+          );
+        }
       }
     } catch {
       // ignore invalid origin
@@ -1527,14 +1525,57 @@ async function startServer() {
     });
   });
 
+  let cachedLiveAuthorizedDomains: {
+    fetchedAt: number;
+    apiKey: string;
+    domains: string[];
+  } | null = null;
+
+  const fetchLiveFirebaseAuthorizedDomains = async (apiKey: string): Promise<string[] | null> => {
+    const cleanKey = apiKey.trim();
+    if (!cleanKey) return null;
+    const now = Date.now();
+    if (
+      cachedLiveAuthorizedDomains &&
+      cachedLiveAuthorizedDomains.apiKey === cleanKey &&
+      now - cachedLiveAuthorizedDomains.fetchedAt < 60_000
+    ) {
+      return cachedLiveAuthorizedDomains.domains;
+    }
+    try {
+      const res = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/projects?key=${encodeURIComponent(cleanKey)}`,
+        {
+          method: 'GET',
+          signal: AbortSignal.timeout(2500),
+        }
+      );
+      if (!res.ok) return null;
+      const payload = (await res.json()) as { authorizedDomains?: unknown };
+      if (!Array.isArray(payload?.authorizedDomains)) return null;
+      const domains = payload.authorizedDomains
+        .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+        .map((d) => d.trim().toLowerCase());
+      cachedLiveAuthorizedDomains = {
+        fetchedAt: now,
+        apiKey: cleanKey,
+        domains,
+      };
+      return domains;
+    } catch {
+      return null;
+    }
+  };
+
   app.get(
     SERVER_ROUTES.vaultOAuthSigningAudit,
     requireTrustedServerChannel,
-    (_req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
       let webCfg: {
         projectId?: string;
         authDomain?: string;
+        apiKey?: string;
         appId?: string;
         oAuthClientId?: string;
         firestoreDatabaseId?: string;
@@ -1663,6 +1704,32 @@ async function startServer() {
         )
       );
 
+      const liveAuthorizedDomains =
+        typeof webCfg.apiKey === 'string'
+          ? await fetchLiveFirebaseAuthorizedDomains(webCfg.apiKey)
+          : null;
+      const rawHostHeader =
+        (Array.isArray(req.headers['x-forwarded-host'])
+          ? req.headers['x-forwarded-host'][0]
+          : req.headers['x-forwarded-host']) ||
+        req.headers.host ||
+        '';
+      const activeHost = rawHostHeader.split(',')[0].trim().split(':')[0].toLowerCase();
+      const isHostInLiveDomains = (host: string) =>
+        Boolean(
+          host &&
+            liveAuthorizedDomains &&
+            (host === 'localhost' ||
+              host === '127.0.0.1' ||
+              liveAuthorizedDomains.includes(host))
+        );
+      const appHostsChecked = authorizedDomainsRecommended
+        .filter((d) => d !== 'localhost')
+        .map((domain) => ({
+          domain,
+          authorized: liveAuthorizedDomains ? isHostInLiveDomains(domain.toLowerCase()) : null,
+        }));
+
       res.json({
         ok: true,
         serverTime: Date.now(),
@@ -1677,6 +1744,10 @@ async function startServer() {
           capacitorOAuthNavigationReady,
           redirectUris,
           authorizedDomainsRecommended,
+          liveAuthorizedDomains,
+          activeHost,
+          activeHostAuthorized: liveAuthorizedDomains ? isHostInLiveDomains(activeHost) : null,
+          appHostsChecked,
           googleServicesPresent: Boolean(gsCfg),
           googleServicesProjectMatch:
             Boolean(gsCfg?.project_info?.project_id) &&

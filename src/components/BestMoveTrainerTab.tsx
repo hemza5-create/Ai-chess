@@ -1276,43 +1276,15 @@ export const BestMoveTrainerTab: React.FC = () => {
             disabled={status === 'solved' || status === 'demoApplied'}
             fullscreenTitle={pickLessonText(activeLesson.title, language)}
             fullscreenHeaderExtra={
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleToggleBestMove}
-                  aria-pressed={showBestArrows}
-                  className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer shrink-0 ${
-                    showBestArrows
-                      ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-                      : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-100 border-emerald-400/60'
-                  }`}
-                >
-                  <Navigation className="w-3.5 h-3.5 shrink-0" />
-                  <span>{copy.bestMoveBtn}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowHint((v) => !v)}
-                  disabled={status === 'solved' || status === 'demoApplied'}
-                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/60 whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer shrink-0"
-                >
-                  <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-                  <span>{copy.hintBtn}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => loadLesson(activeLesson)}
-                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap touch-manipulation cursor-pointer shrink-0"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                  <span>{copy.resetBtn}</span>
-                </button>
-              </div>
+              isCurrentSolved ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/55 whitespace-nowrap shrink-0">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{copy.solvedBadge}</span>
+                </span>
+              ) : undefined
             }
             bottomControls={
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="w-full flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"

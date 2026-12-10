@@ -2124,53 +2124,55 @@ export const ChessOpeningsPanel: React.FC = () => {
                     onFlipBoard={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
                     flipBoardLabel={t.openingsFlipBtn}
                     fullscreenTitle={`${activeOpening.eco} · ${openingCopy.name} (${stepIndex}/${activeOpening.moves.length})`}
-                    fullscreenHeaderExtra={
-                      <>
-                        {practiceMode === 'theory' && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (isAutoPlaying) setIsAutoPlaying(false);
-                                else startNonStopOpeningShowcase();
-                              }}
-                              className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer ${
-                                isAutoPlaying
-                                  ? 'bg-amber-400 text-slate-950 border-amber-300'
-                                  : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-cyan-300'
-                              }`}
-                            >
-                              {isAutoPlaying ? (
-                                <Pause className="w-3.5 h-3.5 shrink-0" />
-                              ) : (
-                                <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
-                              )}
-                              <span>{isAutoPlaying ? t.openingsPauseBtn : cCopy.nonStopShowBtn}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handlePrevTheory}
-                              disabled={stepIndex === 0}
-                              className="min-h-[34px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer"
-                            >
-                              {t.openingsPrevBtn}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleNextTheory}
-                              disabled={stepIndex >= timeline.length - 1}
-                              className="min-h-[34px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer"
-                            >
-                              {t.openingsNextBtn}
-                            </button>
-                          </>
-                        )}
+                    fullscreenBottomExtra={
+                      <div className="w-full flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center justify-center gap-1.5">
+                          {practiceMode === 'theory' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isAutoPlaying) setIsAutoPlaying(false);
+                                  else startNonStopOpeningShowcase();
+                                }}
+                                className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer shrink-0 ${
+                                  isAutoPlaying
+                                    ? 'bg-amber-400 text-slate-950 border-amber-300'
+                                    : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-cyan-300'
+                                }`}
+                              >
+                                {isAutoPlaying ? (
+                                  <Pause className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
+                                )}
+                                <span>{isAutoPlaying ? t.openingsPauseBtn : cCopy.nonStopShowBtn}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handlePrevTheory}
+                                disabled={stepIndex === 0}
+                                className="min-h-[34px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer shrink-0"
+                              >
+                                {t.openingsPrevBtn}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleNextTheory}
+                                disabled={stepIndex >= timeline.length - 1}
+                                className="min-h-[34px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer shrink-0"
+                              >
+                                {t.openingsNextBtn}
+                              </button>
+                            </>
+                          )}
+                        </div>
 
                         <button
                           type="button"
                           onClick={() => setShowMobileNotes((v) => !v)}
                           aria-pressed={showMobileNotes}
-                          className={`lg:hidden min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer ${
+                          className={`lg:hidden min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer shrink-0 ${
                             showMobileNotes
                               ? 'bg-emerald-400 text-slate-950 border-emerald-300'
                               : 'bg-slate-800 text-slate-200 border-slate-600'
@@ -2178,7 +2180,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                         >
                           <span>{notesLabel}</span>
                         </button>
-                      </>
+                      </div>
                     }
                     lastMove={
                       practiceMode === 'continueGame'

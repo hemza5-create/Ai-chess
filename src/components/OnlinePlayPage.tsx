@@ -6092,7 +6092,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                     disabled={!canMoveOnline}
                     fullscreenTitle={`${effectiveActiveRoom.white?.name ?? copy.sideWhite} · ${effectiveActiveRoom.black?.name ?? copy.sideBlack}`}
                     fullscreenHeaderExtra={
-                      <div className="flex items-center gap-2 text-xs font-mono font-bold tabular-nums" dir="ltr">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono font-bold tabular-nums shrink-0" dir="ltr">
                         <span
                           className={`px-2 py-1 rounded border ${
                             effectiveActiveRoom.status === 'playing' && effectiveActiveRoom.turn === 'w'
@@ -6351,19 +6351,21 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                       effectiveMatchmakingStatus.searching ? copy.searchingStatus : copy.warmupTitle
                     }
                     fullscreenHeaderExtra={
-                      <div className="flex items-center gap-1.5">
-                        {effectiveMatchmakingStatus.searching && (
-                          <span
-                            dir="ltr"
-                            className="px-2 py-1 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/55 text-xs font-mono font-bold tabular-nums"
-                          >
-                            {formatClock(searchElapsedMs)}
-                          </span>
-                        )}
+                      effectiveMatchmakingStatus.searching ? (
+                        <span
+                          dir="ltr"
+                          className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/55 text-[11px] font-mono font-bold tabular-nums whitespace-nowrap shrink-0"
+                        >
+                          {formatClock(searchElapsedMs)}
+                        </span>
+                      ) : undefined
+                    }
+                    fullscreenBottomExtra={
+                      <div className="w-full flex flex-wrap items-center justify-center sm:justify-end gap-1.5">
                         <button
                           type="button"
                           onClick={handleResetWarmupBoard}
-                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md whitespace-nowrap touch-manipulation cursor-pointer"
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md whitespace-nowrap touch-manipulation cursor-pointer shrink-0"
                         >
                           <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                           <span>{copy.resetBoard}</span>

@@ -926,69 +926,32 @@ export const PuzzlesTab: React.FC = () => {
             disabled={Boolean(previewState) || status === 'solved' || status === 'opponentReply'}
             fullscreenTitle={t.puzzlesNumberLabel(activePuzzle.id, TOTAL_PUZZLES_COUNT)}
             fullscreenHeaderExtra={
-              <div className="flex flex-wrap items-center gap-1.5">
-                {status === 'solved' && (
-                  <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-bold rounded-md bg-emerald-500/20 text-emerald-200 border border-emerald-400/60 whitespace-nowrap">
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t.puzzlesSolvedBadge}</span>
-                  </span>
-                )}
-                {status === 'wrong' && (
-                  <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-bold rounded-md bg-rose-500/20 text-rose-200 border border-rose-400/60 whitespace-nowrap">
-                    <XCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t.puzzlesStatusWrong}</span>
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={handleToggleBestArrow}
-                  aria-pressed={showBestArrow}
-                  className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer ${
-                    showBestArrow
-                      ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-                      : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-100 border-emerald-400/60'
-                  }`}
-                >
-                  <Navigation className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t.puzzlesEngineArrowBtn}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowHint((v) => !v)}
-                  disabled={Boolean(previewState) || status === 'solved' || status === 'opponentReply'}
-                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/60 whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer"
-                >
-                  <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t.puzzlesHintBtn}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => loadPuzzle(activePuzzle)}
-                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap touch-manipulation cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t.puzzlesResetBtn}</span>
-                </button>
-                {status === 'solved' && (
-                  <button
-                    type="button"
-                    onClick={handleNext}
-                    className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 whitespace-nowrap touch-manipulation cursor-pointer"
-                  >
-                    <span>{t.puzzlesNextBtn}</span>
-                  </button>
-                )}
-              </div>
+              status === 'solved' || status === 'wrong' ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {status === 'solved' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/60 whitespace-nowrap shrink-0">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.puzzlesSolvedBadge}</span>
+                    </span>
+                  )}
+                  {status === 'wrong' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded bg-rose-500/20 text-rose-200 border border-rose-400/60 whitespace-nowrap shrink-0">
+                      <XCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.puzzlesStatusWrong}</span>
+                    </span>
+                  )}
+                </div>
+              ) : undefined
             }
             bottomControls={
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
+              <div className="w-full space-y-2">
+                <div className="w-full flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={handleToggleBestArrow}
                       aria-pressed={showBestArrow}
-                      className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-md border whitespace-nowrap transition-colors touch-manipulation cursor-pointer ${
+                      className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md border whitespace-nowrap transition-colors touch-manipulation cursor-pointer shrink-0 ${
                         showBestArrow
                           ? 'bg-emerald-400 text-slate-950 border-emerald-300 shadow-sm'
                           : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border-emerald-400/60'
@@ -1002,7 +965,7 @@ export const PuzzlesTab: React.FC = () => {
                       type="button"
                       onClick={() => setShowHint((v) => !v)}
                       disabled={Boolean(previewState) || status === 'solved' || status === 'opponentReply'}
-                      className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md border whitespace-nowrap transition-colors disabled:opacity-50 touch-manipulation cursor-pointer ${
+                      className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md border whitespace-nowrap transition-colors disabled:opacity-50 touch-manipulation cursor-pointer shrink-0 ${
                         showHint
                           ? 'bg-amber-400 text-slate-950 border-amber-300'
                           : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/60'
@@ -1015,11 +978,21 @@ export const PuzzlesTab: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => loadPuzzle(activePuzzle)}
-                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md bg-slate-900/75 hover:bg-slate-800 text-white border border-slate-500/55 whitespace-nowrap transition-colors touch-manipulation cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-slate-900/75 hover:bg-slate-800 text-white border border-slate-500/55 whitespace-nowrap transition-colors touch-manipulation cursor-pointer shrink-0"
                     >
                       <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                       <span>{t.puzzlesResetBtn}</span>
                     </button>
+
+                    {status === 'solved' && (
+                      <button
+                        type="button"
+                        onClick={handleNext}
+                        className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 whitespace-nowrap transition-colors touch-manipulation cursor-pointer shrink-0"
+                      >
+                        <span>{t.puzzlesNextBtn}</span>
+                      </button>
+                    )}
                   </div>
 
                   {showBestArrow && arrowBundle.bestArrow && (

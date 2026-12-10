@@ -1237,6 +1237,24 @@ export const DeveloperPortalModal: React.FC<DeveloperPortalModalProps> = ({
                           Redirect URIs: {oauthSigningAudit.oauth.redirectUris.join(' · ')}
                         </div>
                       )}
+                    {oauthSigningAudit.oauth.appHostsChecked &&
+                      oauthSigningAudit.oauth.appHostsChecked.length > 0 && (
+                        <div className="text-slate-300">
+                          Authorized Domains:{' '}
+                          {oauthSigningAudit.oauth.appHostsChecked
+                            .map(
+                              (entry) =>
+                                `${entry.domain} (${
+                                  entry.authorized === true
+                                    ? 'OK'
+                                    : entry.authorized === false
+                                    ? 'MISSING'
+                                    : '?'
+                                })`
+                            )
+                            .join(' · ')}
+                        </div>
+                      )}
                     {oauthSigningAudit.oauth.configuredSha1Fingerprints &&
                       oauthSigningAudit.oauth.configuredSha1Fingerprints.length > 0 && (
                         <div className="text-slate-400">

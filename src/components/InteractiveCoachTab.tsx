@@ -652,59 +652,64 @@ export const InteractiveCoachTab: React.FC = () => {
                     onFlipBoard={handleFlipBoard}
                     flipBoardLabel={t.coachFlipBtn}
                     fullscreenTitle={copy.title}
-                    fullscreenHeaderExtra={
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setShowBestArrow((v) => !v)}
-                          aria-pressed={showBestArrow}
-                          className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer ${
-                            showBestArrow
-                              ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-                              : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-100 border-emerald-400/55'
-                          }`}
-                        >
-                          <Navigation className="w-3.5 h-3.5 shrink-0" />
-                          <span>{t.puzzlesEngineArrowBtn}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setShowHint((v) => !v)}
-                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 whitespace-nowrap touch-manipulation cursor-pointer"
-                        >
-                          <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-                          <span>{t.coachHintBtn}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handlePlayBestMove}
-                          disabled={outcome === 'correct' || outcome === 'coachSolved'}
-                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-100 border border-emerald-400/55 whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer"
-                        >
-                          <Play className="w-3.5 h-3.5 shrink-0" />
-                          <span>{t.coachPlayBestBtn}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleResetDrill}
-                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap touch-manipulation cursor-pointer"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                          <span>{t.coachResetBtn}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setShowMobileNotes((v) => !v)}
-                          aria-pressed={showMobileNotes}
-                          className={`lg:hidden min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer ${
-                            showMobileNotes
-                              ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-                              : 'bg-slate-800 text-slate-200 border-slate-600'
-                          }`}
-                        >
-                          <span>{notesLabel}</span>
-                        </button>
-                      </>
+                    fullscreenBottomExtra={
+                      <div className="w-full flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setShowBestArrow((v) => !v)}
+                            aria-pressed={showBestArrow}
+                            className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer shrink-0 ${
+                              showBestArrow
+                                ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                                : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-100 border-emerald-400/55'
+                            }`}
+                          >
+                            <Navigation className="w-3.5 h-3.5 shrink-0" />
+                            <span>{t.puzzlesEngineArrowBtn}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowHint((v) => !v)}
+                            className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 whitespace-nowrap touch-manipulation cursor-pointer shrink-0"
+                          >
+                            <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                            <span>{t.coachHintBtn}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handlePlayBestMove}
+                            disabled={outcome === 'correct' || outcome === 'coachSolved'}
+                            className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-md bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-100 border border-emerald-400/55 whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer shrink-0"
+                          >
+                            <Play className="w-3.5 h-3.5 shrink-0" />
+                            <span>{t.coachPlayBestBtn}</span>
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleResetDrill}
+                            className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap touch-manipulation cursor-pointer shrink-0"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                            <span>{t.coachResetBtn}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowMobileNotes((v) => !v)}
+                            aria-pressed={showMobileNotes}
+                            className={`lg:hidden min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer shrink-0 ${
+                              showMobileNotes
+                                ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                                : 'bg-slate-800 text-slate-200 border-slate-600'
+                            }`}
+                          >
+                            <span>{notesLabel}</span>
+                          </button>
+                        </div>
+                      </div>
                     }
                     lastMove={lastMove}
                     hintSquares={hintSquares}
