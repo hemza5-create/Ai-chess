@@ -15,6 +15,8 @@ import {
   Sparkles,
   Maximize2,
   Minimize2,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { ChessPieceSvg, type PieceCode } from './ChessPieces.tsx';
 import { DualChessClock, useSystemDualChessClock } from './DualChessClock.tsx';
@@ -126,6 +128,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
   const { language, t } = useLanguage();
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [showBestArrow, setShowBestArrow] = useState<boolean>(true);
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
   const [clockEnabled, setClockEnabled] = useState<boolean>(false);
   const [isFullscreenBoard, setIsFullscreenBoard, toggleFullscreenBoard] =
     usePersistedBoardFullscreen('analyzer');
@@ -235,20 +238,36 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
     const from = squareCenterPercent(analysis.bestMove.slice(0, 2), orientation);
     const to = squareCenterPercent(analysis.bestMove.slice(2, 4), orientation);
     if (!from || !to) return null;
-    const poly = buildArrowPolygon(from, to, 1.25, 3.1, 4.4, 2.0, 1.5);
+    const poly = buildArrowPolygon(from, to, 1.3, 3.2, 4.5, 2.0, 1.5);
     if (!poly) return null;
     return { from, to, ...poly, moveKey: analysis.bestMove, san: analysis.bestMoveSan };
   }, [showBestArrow, analysis?.bestMove, analysis?.bestMoveSan, orientation]);
 
+  const alternativeArrow = useMemo(() => {
+    if (!showBestArrow) return null;
+    const bestFour = analysis?.bestMove?.slice(0, 4) ?? '';
+    const altUci = analysis?.lines
+      ?.slice(1)
+      .map((line) => line.pvUci?.[0])
+      .find((uci) => uci && uci.length >= 4 && uci.slice(0, 4) !== bestFour);
+    if (!altUci) return null;
+    const from = squareCenterPercent(altUci.slice(0, 2), orientation);
+    const to = squareCenterPercent(altUci.slice(2, 4), orientation);
+    if (!from || !to) return null;
+    const poly = buildArrowPolygon(from, to, 1.05, 2.7, 4.0, 2.0, 1.5);
+    if (!poly) return null;
+    return { from, to, ...poly, moveKey: altUci };
+  }, [showBestArrow, analysis?.bestMove, analysis?.lines, orientation]);
+
   const ponderArrow = useMemo(() => {
-    if (!showBestArrow || !analysis?.ponder || analysis.ponder.length < 4) return null;
+    if (!showBestArrow || alternativeArrow || !analysis?.ponder || analysis.ponder.length < 4) return null;
     const from = squareCenterPercent(analysis.ponder.slice(0, 2), orientation);
     const to = squareCenterPercent(analysis.ponder.slice(2, 4), orientation);
     if (!from || !to) return null;
-    const poly = buildArrowPolygon(from, to, 0.7, 2.0, 3.2, 2.4, 2.0);
+    const poly = buildArrowPolygon(from, to, 0.75, 2.1, 3.2, 2.4, 2.0);
     if (!poly) return null;
     return { from, to, ...poly };
-  }, [showBestArrow, analysis?.ponder, orientation]);
+  }, [showBestArrow, alternativeArrow, analysis?.ponder, orientation]);
 
   const orderedFiles = useMemo(
     () => (orientation === 'white' ? FILES : [...FILES].reverse()),
@@ -440,18 +459,51 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
               chessClock.resetClock();
             }}
             title={t.resetTooltip}
-            className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-white bg-slate-800/80 hover:bg-slate-700 border border-slate-600/70 rounded-md transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
+            className="min-h-[34px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-white bg-slate-800/80 hover:bg-slate-700 border border-slate-600/70 rounded-md transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{t.resetBtn}</span>
           </button>
+          <div
+            className="inline-flex items-center rounded-md border border-slate-600/70 bg-slate-800/90 overflow-hidden"
+            dir="ltr"
+          >
+            <button
+              type="button"
+              onClick={() => setZoomPercent((p) => Math.max(70, p - 10))}
+              disabled={zoomPercent <= 70}
+              aria-label={t.boardZoomOut}
+              title={t.boardZoomOut}
+              className="min-h-[34px] px-1.5 inline-flex items-center justify-center text-white hover:bg-slate-700 disabled:opacity-35 cursor-pointer"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomPercent(100)}
+              title={t.boardZoomReset}
+              className="min-h-[34px] px-1.5 text-[11px] font-mono font-bold text-cyan-200 hover:bg-slate-700 border-x border-slate-700/70 cursor-pointer"
+            >
+              {zoomPercent}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomPercent((p) => Math.min(130, p + 10))}
+              disabled={zoomPercent >= 130}
+              aria-label={t.boardZoomIn}
+              title={t.boardZoomIn}
+              className="min-h-[34px] px-1.5 inline-flex items-center justify-center text-white hover:bg-slate-700 disabled:opacity-35 cursor-pointer"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
           <button
             type="button"
             data-board-fullscreen-toggle="true"
             onClick={toggleFullscreenBoard}
             aria-pressed={true}
             title={fullscreenLabel}
-            className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300 transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
+            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300 transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
           >
             <Minimize2 className="w-3.5 h-3.5 shrink-0" />
             <span>{fullscreenLabel}</span>
@@ -557,6 +609,39 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
             <Navigation className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             <span>{t.arrowBtn}</span>
           </button>
+          <div
+            className="inline-flex items-center rounded-md border border-slate-400/45 bg-slate-900/55 overflow-hidden shrink-0"
+            dir="ltr"
+          >
+            <button
+              type="button"
+              onClick={() => setZoomPercent((p) => Math.max(70, p - 10))}
+              disabled={zoomPercent <= 70}
+              aria-label={t.boardZoomOut}
+              title={t.boardZoomOut}
+              className="min-h-[36px] sm:min-h-[40px] px-2 inline-flex items-center justify-center text-white hover:bg-slate-800/80 disabled:opacity-35 touch-manipulation cursor-pointer"
+            >
+              <ZoomOut className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomPercent(100)}
+              title={t.boardZoomReset}
+              className="min-h-[36px] sm:min-h-[40px] px-2 text-[11px] sm:text-xs font-mono font-bold text-cyan-200 hover:bg-slate-800/80 border-x border-slate-500/40 touch-manipulation cursor-pointer"
+            >
+              {zoomPercent}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomPercent((p) => Math.min(130, p + 10))}
+              disabled={zoomPercent >= 130}
+              aria-label={t.boardZoomIn}
+              title={t.boardZoomIn}
+              className="min-h-[36px] sm:min-h-[40px] px-2 inline-flex items-center justify-center text-white hover:bg-slate-800/80 disabled:opacity-35 touch-manipulation cursor-pointer"
+            >
+              <ZoomIn className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </button>
+          </div>
           <button
             type="button"
             onClick={onFlipOrientation}
@@ -731,9 +816,10 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
         <FittedBoardBox
           fitMode={isFullscreenBoard ? 'contain' : 'bounded'}
           baseWidth={620}
-          maxScale={isFullscreenBoard ? 5 : 2}
+          maxScale={isFullscreenBoard ? 5 : 2.2}
           minScale={0.25}
-          maxViewportHeightRatio={0.84}
+          maxViewportHeightRatio={0.78}
+          zoomScale={zoomPercent / 100}
           padding={0}
           topEdgeBar={fullscreenTopEdgeBar}
         >
@@ -861,19 +947,49 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
                   })}
                 </div>
 
-                {/* Best Move & Ponder Vector Arrow Overlay (above pieces z-30) */}
-                {(bestArrow || ponderArrow) && (
+                {/* Best Move (Green) & Alternative Move (Blue) Vector Arrow Overlay (above pieces z-30) */}
+                {(bestArrow || alternativeArrow || ponderArrow) && (
                   <svg
                     viewBox="0 0 100 100"
                     className="absolute inset-0 w-full h-full pointer-events-none z-30"
                     aria-hidden="true"
                   >
+                    {alternativeArrow && (
+                      <motion.g
+                        key={`alt-${alternativeArrow.moveKey}`}
+                        initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.94 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                        style={{
+                          transformOrigin: `${alternativeArrow.from.x}% ${alternativeArrow.from.y}%`,
+                        }}
+                      >
+                        <circle
+                          cx={alternativeArrow.to.x}
+                          cy={alternativeArrow.to.y}
+                          r="4.4"
+                          fill="none"
+                          stroke="#60A5FA"
+                          strokeOpacity="0.6"
+                          strokeWidth="0.65"
+                        />
+                        <polygon
+                          points={alternativeArrow.points}
+                          fill="#3B82F6"
+                          fillOpacity="0.82"
+                          stroke="#0F172A"
+                          strokeWidth="0.4"
+                          strokeLinejoin="round"
+                        />
+                      </motion.g>
+                    )}
+
                     {ponderArrow && (
                       <polygon
                         points={ponderArrow.points}
-                        fill="#06B6D4"
-                        fillOpacity="0.35"
-                        stroke="#67E8F9"
+                        fill="#3B82F6"
+                        fillOpacity="0.45"
+                        stroke="#93C5FD"
                         strokeOpacity="0.65"
                         strokeWidth="0.35"
                       />
@@ -893,16 +1009,16 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
                           r="4.8"
                           fill="none"
                           stroke="#34D399"
-                          strokeOpacity="0.5"
+                          strokeOpacity="0.55"
                           strokeWidth="0.7"
                         />
                         <polygon
                           points={bestArrow.points}
                           fill="#10B981"
-                          fillOpacity="0.58"
-                          stroke="#6EE7B7"
+                          fillOpacity="0.9"
+                          stroke="#022C22"
                           strokeOpacity="0.9"
-                          strokeWidth="0.5"
+                          strokeWidth="0.45"
                           strokeLinejoin="round"
                         />
                       </motion.g>

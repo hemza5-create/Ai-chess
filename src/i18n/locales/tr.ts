@@ -314,6 +314,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'Koç',
   tabPuzzles: 'Bulmacalar',
   tabTraps: 'Satranç Tuzakları',
+  tabBestMove: 'En İyi Hamle',
   tabKeyVault: 'Anahtar Kasası',
 
   coachTitle: 'Etkileşimli Taktik Koçu',
@@ -393,7 +394,7 @@ def analyze_and_explain(uci_move):
   puzzlesEngineAnalyzing: 'Varyantlar hesaplanıyor...',
   puzzlesEngineDepthLabel: 'Derinlik:',
   puzzlesEngineLinesLabel: 'Varyantlar:',
-  puzzlesEngineArrowBtn: 'En İyi Hamle Oku',
+  puzzlesEngineArrowBtn: 'En İyi Hamle',
   puzzlesExplanationTitle: 'Detaylı Stratejik ve Taktik Açıklama',
   puzzlesStrategicIdeaLabel: 'Stratejik Fikir',
   puzzlesCounterplayLabel: 'Pasif Seçenekler Neden Başarısız Olur',
@@ -524,4 +525,9 @@ def analyze_and_explain(uci_move):
   keyVaultStatusGrace: 'Ek Süre',
   keyVaultStatusRetired: 'Emekli ve Silindi',
   keyVaultAuditTitle: 'Anahtar Rotasyonu Soy Kütüğü ve Denetim Günlüğü',
+  boardZoomIn: 'Yakınlaştır',
+  boardZoomOut: 'Uzaklaştır',
+  boardZoomReset: 'Yakınlaştırmayı sıfırla',
+  bestMoveArrowLegend: 'Yeşil: En İyi Hamle',
+  alternativeMoveArrowLegend: 'Mavi: Alternatif Hamle',
 };

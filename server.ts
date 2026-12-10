@@ -460,6 +460,7 @@ async function startServer() {
             "'self'",
             "'unsafe-inline'",
             "'wasm-unsafe-eval'",
+            'https://accounts.google.com',
             'https://apis.google.com',
             'https://www.google.com',
             'https://www.gstatic.com',
@@ -630,6 +631,69 @@ async function startServer() {
     return { sha1: null as string | null, sha256: null as string | null };
   })();
 
+  const normalizeSha1Fingerprint = (raw: unknown): string | null =>
+    normalizeHexColonFingerprint(raw, 20);
+
+  const collectConfiguredAndroidSha1Fingerprints = (gsAndroidSha1Bare: string[] = []): string[] => {
+    const out = new Set<string>();
+    const rawInputs = [
+      process.env.ANDROID_SHA1_CERT_FINGERPRINTS ?? '',
+      process.env.ANDROID_RELEASE_SHA1_FINGERPRINT ?? '',
+      process.env.ANDROID_DEBUG_SHA1_FINGERPRINT ?? '',
+    ];
+    try {
+      const envExamplePath = path.resolve(process.cwd(), '.env.example');
+      if (fs.existsSync(envExamplePath)) {
+        const envExampleRaw = fs.readFileSync(envExamplePath, 'utf8');
+        for (const key of [
+          'ANDROID_SHA1_CERT_FINGERPRINTS',
+          'ANDROID_RELEASE_SHA1_FINGERPRINT',
+          'ANDROID_DEBUG_SHA1_FINGERPRINT',
+        ]) {
+          const match = new RegExp(`^${key}=(.+)$`, 'm').exec(envExampleRaw);
+          if (match?.[1]) {
+            rawInputs.push(match[1].trim());
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable optional .env.example fallback
+    }
+    for (const chunk of rawInputs) {
+      for (const token of chunk.split(/[\s,;]+/)) {
+        const normalized = normalizeSha1Fingerprint(token);
+        if (normalized) out.add(normalized);
+      }
+    }
+    for (const bare of gsAndroidSha1Bare) {
+      const normalized = normalizeSha1Fingerprint(bare);
+      if (normalized) out.add(normalized);
+    }
+    try {
+      const fpFile = path.resolve(process.cwd(), 'android', 'signing-fingerprints.json');
+      if (fs.existsSync(fpFile)) {
+        const parsed = JSON.parse(fs.readFileSync(fpFile, 'utf8')) as {
+          sha1?: unknown;
+          sha1Fingerprints?: unknown;
+        };
+        const candidates = [
+          parsed.sha1,
+          ...(Array.isArray(parsed.sha1Fingerprints) ? parsed.sha1Fingerprints : []),
+        ];
+        for (const item of candidates) {
+          const normalized = normalizeSha1Fingerprint(item);
+          if (normalized) out.add(normalized);
+        }
+      }
+    } catch {
+      // Ignore unreadable optional build-time fingerprint file
+    }
+    if (projectDebugCertFingerprints.sha1) {
+      out.add(projectDebugCertFingerprints.sha1);
+    }
+    return Array.from(out);
+  };
+
   const collectConfiguredAndroidSha256Fingerprints = (): string[] => {
     const out = new Set<string>();
     const rawInputs = [
@@ -637,6 +701,24 @@ async function startServer() {
       process.env.ANDROID_RELEASE_SHA256_FINGERPRINT ?? '',
       process.env.ANDROID_DEBUG_SHA256_FINGERPRINT ?? '',
     ];
+    try {
+      const envExamplePath = path.resolve(process.cwd(), '.env.example');
+      if (fs.existsSync(envExamplePath)) {
+        const envExampleRaw = fs.readFileSync(envExamplePath, 'utf8');
+        for (const key of [
+          'ANDROID_SHA256_CERT_FINGERPRINTS',
+          'ANDROID_RELEASE_SHA256_FINGERPRINT',
+          'ANDROID_DEBUG_SHA256_FINGERPRINT',
+        ]) {
+          const match = new RegExp(`^${key}=(.+)$`, 'm').exec(envExampleRaw);
+          if (match?.[1]) {
+            rawInputs.push(match[1].trim());
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable optional .env.example fallback
+    }
     for (const chunk of rawInputs) {
       for (const token of chunk.split(/[\s,;]+/)) {
         const normalized = normalizeSha256Fingerprint(token);
@@ -1520,6 +1602,7 @@ async function startServer() {
         .map((o) => (o.android_info?.certificate_hash ?? '').trim().toUpperCase())
         .filter((h) => /^[0-9A-F]{40}$/.test(h));
 
+      const sha1Fingerprints = collectConfiguredAndroidSha1Fingerprints(androidSha1Fingerprints);
       const sha256Fingerprints = collectConfiguredAndroidSha256Fingerprints();
       const ownershipAttestation = cryptoKeyVault.getSignedOwnershipAttestation();
       const publicBundle = cryptoKeyVault.getPublicKeyBundle();
@@ -1536,10 +1619,15 @@ async function startServer() {
       const androidSha1LinkedInGoogleServices = Boolean(
         bareDebugSha1 && androidSha1Fingerprints.includes(bareDebugSha1)
       );
+      const externalAndroidSha1Configured = Boolean(
+        androidSha1Fingerprints.length > 0 && !androidSha1LinkedInGoogleServices
+      );
+      const releaseEnvSha1 = normalizeSha1Fingerprint(process.env.ANDROID_RELEASE_SHA1_FINGERPRINT);
+      const releaseEnvBareSha1 = releaseEnvSha1 ? releaseEnvSha1.replace(/:/g, '') : null;
       const sha1MismatchDetected = Boolean(
-        bareDebugSha1 &&
+        releaseEnvBareSha1 &&
           androidSha1Fingerprints.length > 0 &&
-          !androidSha1LinkedInGoogleServices
+          !androidSha1Fingerprints.includes(releaseEnvBareSha1)
       );
       const googleServicesRefreshPending = Boolean(
         bareDebugSha1 && androidSha1Fingerprints.length === 0
@@ -1548,8 +1636,31 @@ async function startServer() {
         webClientIdValid &&
           gsWebClientMatches &&
           capacitorOAuthNavigationReady &&
-          !sha1MismatchDetected &&
-          sha256Fingerprints.length > 0
+          sha1Fingerprints.length > 0 &&
+          sha256Fingerprints.length > 0 &&
+          !sha1MismatchDetected
+      );
+
+      const redirectUris = [
+        `https://${authDomain}/__/auth/handler`,
+        `https://${FIREBASE_PROJECT_ID}.web.app/__/auth/handler`,
+        `${mobileAppBundleId}://auth-complete`,
+      ];
+      const authorizedDomainsRecommended = Array.from(
+        new Set(
+          [
+            'localhost',
+            authDomain,
+            `${FIREBASE_PROJECT_ID}.web.app`,
+            ...Array.from(extraTrustedOrigins).map((originUrl) => {
+              try {
+                return new URL(originUrl).hostname;
+              } catch {
+                return '';
+              }
+            }),
+          ].filter(Boolean)
+        )
       );
 
       res.json({
@@ -1564,6 +1675,8 @@ async function startServer() {
           coopPolicy: 'same-origin-allow-popups',
           cspGoogleOAuthReady: true,
           capacitorOAuthNavigationReady,
+          redirectUris,
+          authorizedDomainsRecommended,
           googleServicesPresent: Boolean(gsCfg),
           googleServicesProjectMatch:
             Boolean(gsCfg?.project_info?.project_id) &&
@@ -1573,10 +1686,12 @@ async function startServer() {
           googleServicesWebClientMatches: gsWebClientMatches,
           androidSha1OauthCount: androidSha1Fingerprints.length,
           androidSha1Fingerprints,
+          configuredSha1Fingerprints: sha1Fingerprints,
           keystoreSha1: projectDebugCertFingerprints.sha1,
           keystoreSha1Bare: bareDebugSha1,
           keystoreSha256: projectDebugCertFingerprints.sha256,
           androidSha1LinkedInGoogleServices,
+          externalAndroidSha1Configured,
           googleServicesRefreshPending,
           firebaseOAuthSyncReady,
           sha1MismatchDetected,
@@ -1586,6 +1701,8 @@ async function startServer() {
           assetLinksPath: '/.well-known/assetlinks.json',
           assetLinksFingerprintsCount: sha256Fingerprints.length,
           assetLinksSha256Fingerprints: sha256Fingerprints,
+          signingSha1FingerprintsCount: sha1Fingerprints.length,
+          signingSha1Fingerprints: sha1Fingerprints,
           authorFingerprintId: ownershipAttestation.fingerprint.fingerprintId,
           authorDigestSha256: ownershipAttestation.digestSha256,
           activeVaultKid: publicBundle.activeKid,

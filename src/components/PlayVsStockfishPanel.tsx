@@ -4,11 +4,8 @@ import { Chess } from 'chess.js';
 import {
   Bot,
   Crown,
-  FlipVertical2,
   Lightbulb,
   Loader2,
-  Maximize2,
-  Minimize2,
   Navigation,
   PlusSquare,
   RotateCcw,
@@ -187,7 +184,12 @@ export const PlayVsStockfishPanel: React.FC = () => {
       return;
     }
 
-    if (evalResult?.fen === fen && evalResult.bestMove && evalResult.bestMove.length >= 4) {
+    if (
+      evalResult?.fen === fen &&
+      evalResult.bestMove &&
+      evalResult.bestMove.length >= 4 &&
+      evalResult.lines.length >= 2
+    ) {
       setArrowMove({
         from: evalResult.bestMove.slice(0, 2),
         to: evalResult.bestMove.slice(2, 4),
@@ -195,10 +197,17 @@ export const PlayVsStockfishPanel: React.FC = () => {
       return;
     }
 
+    if (evalResult?.fen === fen && evalResult.bestMove && evalResult.bestMove.length >= 4) {
+      setArrowMove({
+        from: evalResult.bestMove.slice(0, 2),
+        to: evalResult.bestMove.slice(2, 4),
+      });
+    }
+
     let cancelled = false;
     const sessionId = gameSessionRef.current;
     void localStockfishEngine
-      .analyze(fen, 10, 1, 2000, false)
+      .analyze(fen, 10, 2, 2000, false)
       .then((res) => {
         if (cancelled || gameSessionRef.current !== sessionId) return;
         setEvalResult(res);
@@ -215,6 +224,30 @@ export const PlayVsStockfishPanel: React.FC = () => {
       cancelled = true;
     };
   }, [evalResult, fen, gameOverKey, isAiThinking, showBestArrow]);
+
+  const altArrowMove = useMemo(() => {
+    if (
+      !showBestArrow ||
+      gameOverKey ||
+      isAiThinking ||
+      !arrowMove ||
+      !evalResult ||
+      evalResult.fen !== fen
+    ) {
+      return null;
+    }
+    const primaryKey = `${arrowMove.from}${arrowMove.to}`;
+    const altLine = evalResult.lines?.slice(1).find((line) => {
+      const uci = line.pvUci?.[0];
+      return Boolean(uci && uci.length >= 4 && uci.slice(0, 4) !== primaryKey);
+    });
+    const altUci = altLine?.pvUci?.[0];
+    if (!altUci || altUci.length < 4) return null;
+    return {
+      from: altUci.slice(0, 2),
+      to: altUci.slice(2, 4),
+    };
+  }, [arrowMove, evalResult, fen, gameOverKey, isAiThinking, showBestArrow]);
 
   const triggerAiTurn = useCallback(
     (targetFen: string, sessionId: number, activeTier: AiTierConfig) => {
@@ -268,7 +301,7 @@ export const PlayVsStockfishPanel: React.FC = () => {
             const evalAfter = await localStockfishEngine.analyze(
               afterFen,
               Math.max(8, Math.min(11, activeTier.depth + 2)),
-              1,
+              2,
               activeTier.elo,
               false
             );
@@ -595,11 +628,18 @@ export const PlayVsStockfishPanel: React.FC = () => {
             fullscreenPersistKey="playAi"
             isFullscreen={false}
             onToggleFullscreen={toggleFullscreenBoard}
+            onFlipBoard={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
+            flipBoardLabel={t.coachFlipBtn}
             lastMove={lastMove}
             hintSquares={hintMove ? { from: hintMove.from, to: hintMove.to } : null}
             bestMoveArrow={
               showBestArrow && arrowMove
                 ? { from: arrowMove.from, to: arrowMove.to, color: '#10B981' }
+                : null
+            }
+            alternativeMoveArrow={
+              showBestArrow && altArrowMove
+                ? { from: altArrowMove.from, to: altArrowMove.to, color: '#3B82F6' }
                 : null
             }
             showHintArrow={false}
@@ -609,70 +649,63 @@ export const PlayVsStockfishPanel: React.FC = () => {
             blackPlayerName={resolvedBlackName}
             showEvalBar={true}
             disabled={isAiThinking || Boolean(gameOverKey) || currentTurn !== playerColor}
+            bottomControls={
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBestArrow((v) => !v)}
+                  disabled={Boolean(gameOverKey)}
+                  aria-pressed={showBestArrow}
+                  className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md border whitespace-nowrap transition-colors disabled:opacity-50 touch-manipulation cursor-pointer ${
+                    showBestArrow
+                      ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                      : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border-emerald-400/60'
+                  }`}
+                >
+                  <Navigation className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t.puzzlesEngineArrowBtn}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleRequestHint()}
+                  disabled={isAiThinking || isRequestingHint || Boolean(gameOverKey)}
+                  className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md border whitespace-nowrap transition-colors disabled:opacity-50 touch-manipulation cursor-pointer ${
+                    hintMove
+                      ? 'bg-amber-400 text-slate-950 border-amber-300'
+                      : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/60'
+                  }`}
+                >
+                  {isRequestingHint ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{t.coachHintBtn}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleUndoTurn}
+                  disabled={isAiThinking || movesSan.length === 0}
+                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md bg-slate-900/55 hover:bg-slate-800 text-white border border-slate-400/50 whitespace-nowrap transition-colors disabled:opacity-45 touch-manipulation cursor-pointer"
+                >
+                  <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t.playAiUndoBtn}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => startNewBoard(playerColor, aiTier)}
+                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md bg-slate-900/55 hover:bg-slate-800 text-white border border-slate-400/50 whitespace-nowrap transition-colors touch-manipulation cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t.coachResetBtn}</span>
+                </button>
+              </div>
+            }
             onMoveAttempt={handleMoveAttempt}
           />
-
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setShowBestArrow((v) => !v)}
-              disabled={Boolean(gameOverKey)}
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md border transition-colors disabled:opacity-50 ${
-                showBestArrow
-                  ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-                  : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border-emerald-400/60'
-              }`}
-            >
-              <Navigation className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t.coachBestArrowBtn}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleRequestHint()}
-              disabled={isAiThinking || isRequestingHint || Boolean(gameOverKey)}
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md border transition-colors disabled:opacity-50 ${
-                hintMove
-                  ? 'bg-amber-400 text-slate-950 border-amber-300'
-                  : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/60'
-              }`}
-            >
-              {isRequestingHint ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              ) : (
-                <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span className="truncate">{t.coachHintBtn}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleUndoTurn}
-              disabled={isAiThinking || movesSan.length === 0}
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/50 transition-colors disabled:opacity-45"
-            >
-              <Undo2 className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t.playAiUndoBtn}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => startNewBoard(playerColor, aiTier)}
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/50 transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t.coachResetBtn}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-              className="col-span-2 sm:col-span-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/50 transition-colors touch-manipulation"
-            >
-              <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t.coachFlipBtn}</span>
-            </button>
-          </div>
         </div>
 
         {/* Right: Game Over Summary, Live Eval & Move List */}
@@ -772,14 +805,30 @@ export const PlayVsStockfishPanel: React.FC = () => {
                     fullscreenPersistKey="playAi"
                     isFullscreen={true}
                     onToggleFullscreen={() => setIsFullscreenBoard(false)}
+                    onFlipBoard={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
+                    flipBoardLabel={t.coachFlipBtn}
                     fullscreenTitle={`${t.playAiTitle} · ${t.playAiLevels[aiTier]} (${tierConfig.elo})`}
                     fullscreenHeaderExtra={
                       <>
                         <button
                           type="button"
+                          onClick={() => setShowBestArrow((v) => !v)}
+                          disabled={Boolean(gameOverKey)}
+                          aria-pressed={showBestArrow}
+                          className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer ${
+                            showBestArrow
+                              ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                              : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-100 border-emerald-400/55'
+                          }`}
+                        >
+                          <Navigation className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t.puzzlesEngineArrowBtn}</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => void handleRequestHint()}
                           disabled={isAiThinking || isRequestingHint || Boolean(gameOverKey)}
-                          className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 disabled:opacity-45 touch-manipulation cursor-pointer"
+                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/55 whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer"
                         >
                           <Lightbulb className="w-3.5 h-3.5 shrink-0" />
                           <span>{t.coachHintBtn}</span>
@@ -788,24 +837,24 @@ export const PlayVsStockfishPanel: React.FC = () => {
                           type="button"
                           onClick={handleUndoTurn}
                           disabled={isAiThinking || movesSan.length === 0}
-                          className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 touch-manipulation cursor-pointer"
+                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer"
                         >
                           <Undo2 className="w-3.5 h-3.5 shrink-0" />
                           <span>{t.playAiUndoBtn}</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-                          className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
+                          onClick={() => startNewBoard(playerColor, aiTier)}
+                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap touch-manipulation cursor-pointer"
                         >
-                          <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>{t.coachFlipBtn}</span>
+                          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t.coachResetBtn}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setShowMobileNotes((v) => !v)}
                           aria-pressed={showMobileNotes}
-                          className={`lg:hidden min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md border touch-manipulation cursor-pointer ${
+                          className={`lg:hidden min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer ${
                             showMobileNotes
                               ? 'bg-emerald-400 text-slate-950 border-emerald-300'
                               : 'bg-slate-800 text-slate-200 border-slate-600'
@@ -820,6 +869,11 @@ export const PlayVsStockfishPanel: React.FC = () => {
                     bestMoveArrow={
                       showBestArrow && arrowMove
                         ? { from: arrowMove.from, to: arrowMove.to, color: '#10B981' }
+                        : null
+                    }
+                    alternativeMoveArrow={
+                      showBestArrow && altArrowMove
+                        ? { from: altArrowMove.from, to: altArrowMove.to, color: '#3B82F6' }
                         : null
                     }
                     showHintArrow={false}

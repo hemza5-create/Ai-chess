@@ -315,6 +315,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'Treinador',
   tabPuzzles: 'Resolver Quebra-Cabeças',
   tabTraps: 'Armadilhas',
+  tabBestMove: 'Melhor Lance',
   tabKeyVault: 'Cofre de Chaves',
 
   coachTitle: 'Treinador Interativo de Táticas',
@@ -396,7 +397,7 @@ def analyze_and_explain(uci_move):
   puzzlesEngineAnalyzing: 'Calculando variantes...',
   puzzlesEngineDepthLabel: 'Profundidade:',
   puzzlesEngineLinesLabel: 'Linhas:',
-  puzzlesEngineArrowBtn: 'Seta do Melhor Lance',
+  puzzlesEngineArrowBtn: 'Melhor Lance',
   puzzlesExplanationTitle: 'Explicação Estratégica e Tática Detalhada',
   puzzlesStrategicIdeaLabel: 'Ideia Estratégica',
   puzzlesCounterplayLabel: 'Por que Alternativas Passivas Falham',
@@ -536,4 +537,9 @@ def analyze_and_explain(uci_move):
   keyVaultStatusGrace: 'Janela de Tolerância',
   keyVaultStatusRetired: 'Aposentada e Apagada',
   keyVaultAuditTitle: 'Registro de Auditoria e Cadeia de Rotação',
+  boardZoomIn: 'Ampliar',
+  boardZoomOut: 'Reduzir',
+  boardZoomReset: 'Redefinir zoom',
+  bestMoveArrowLegend: 'Verde: Melhor lance',
+  alternativeMoveArrowLegend: 'Azul: Lance alternativo',
 };

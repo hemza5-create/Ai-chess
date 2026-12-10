@@ -424,6 +424,7 @@ export interface TranslationDictionary {
   tabCoach: string;
   tabPuzzles: string;
   tabTraps: string;
+  tabBestMove: string;
   tabKeyVault: string;
 
   // Interactive Coach
@@ -601,6 +602,11 @@ export interface TranslationDictionary {
   keyVaultStatusGrace: string;
   keyVaultStatusRetired: string;
   keyVaultAuditTitle: string;
+  boardZoomIn: string;
+  boardZoomOut: string;
+  boardZoomReset: string;
+  bestMoveArrowLegend: string;
+  alternativeMoveArrowLegend: string;
 }
 
 export const TRANSLATIONS: Record<SupportedLanguage, TranslationDictionary> = {
@@ -919,6 +925,7 @@ def analyze_and_explain(uci_move):
     tabCoach: 'المدرب',
     tabPuzzles: 'حل الألغاز',
     tabTraps: 'أفخاخ الشطرنج',
+    tabBestMove: 'أفضل نقلة',
     tabKeyVault: 'مفاتيح التشفير',
 
     coachTitle: 'المدرب التفاعلي للتكتيكات',
@@ -998,7 +1005,7 @@ def analyze_and_explain(uci_move):
     puzzlesEngineAnalyzing: 'جاري تحليل جميع التفريعات...',
     puzzlesEngineDepthLabel: 'العمق:',
     puzzlesEngineLinesLabel: 'التفريعات:',
-    puzzlesEngineArrowBtn: 'سهم أفضل نقلة',
+    puzzlesEngineArrowBtn: 'أفضل نقلة',
     puzzlesExplanationTitle: 'الشرح الاستراتيجي والتكتيكي المفصل',
     puzzlesStrategicIdeaLabel: 'الفكرة الاستراتيجية للوضعية',
     puzzlesCounterplayLabel: 'لماذا تفشل المحاولات البديلة للخصم؟',
@@ -1136,6 +1143,11 @@ def analyze_and_explain(uci_move):
     keyVaultStatusGrace: 'فترة سماح',
     keyVaultStatusRetired: 'متقاعد وممسوح',
     keyVaultAuditTitle: 'سجل حقب المفاتيح وسلسلة التدوير',
+    boardZoomIn: 'تكبير الرقعة',
+    boardZoomOut: 'تصغير الرقعة',
+    boardZoomReset: 'إعادة ضبط الحجم',
+    bestMoveArrowLegend: 'أخضر: أفضل نقلة',
+    alternativeMoveArrowLegend: 'أزرق: النقلة البديلة',
   },
 
   en: {
@@ -1456,6 +1468,7 @@ def analyze_and_explain(uci_move):
     tabCoach: 'Coach',
     tabPuzzles: 'Solve Puzzles',
     tabTraps: 'Chess Traps',
+    tabBestMove: 'Best Move',
     tabKeyVault: 'Key Vault',
 
     coachTitle: 'Interactive Tactics Coach',
@@ -1535,7 +1548,7 @@ def analyze_and_explain(uci_move):
     puzzlesEngineAnalyzing: 'Calculating variations...',
     puzzlesEngineDepthLabel: 'Depth:',
     puzzlesEngineLinesLabel: 'Lines:',
-    puzzlesEngineArrowBtn: 'Best Move Arrow',
+    puzzlesEngineArrowBtn: 'Best Move',
     puzzlesExplanationTitle: 'Detailed Strategic & Tactical Explanation',
     puzzlesStrategicIdeaLabel: 'Strategic Idea',
     puzzlesCounterplayLabel: 'Why Passive Alternatives Fail',
@@ -1673,6 +1686,11 @@ def analyze_and_explain(uci_move):
     keyVaultStatusGrace: 'Grace Window',
     keyVaultStatusRetired: 'Retired & Wiped',
     keyVaultAuditTitle: 'Key Rotation Lineage & Epoch Audit Log',
+    boardZoomIn: 'Zoom In',
+    boardZoomOut: 'Zoom Out',
+    boardZoomReset: 'Reset Zoom',
+    bestMoveArrowLegend: 'Green: Best Move',
+    alternativeMoveArrowLegend: 'Blue: Alternative Move',
   },
 
   ru: {
@@ -1993,6 +2011,7 @@ def analyze_and_explain(uci_move):
     tabCoach: 'Тренер',
     tabPuzzles: 'Задачи',
     tabTraps: 'Ловушки',
+    tabBestMove: 'Лучший ход',
     tabKeyVault: 'Крипто-ключи',
 
     coachTitle: 'Интерактивный тактический тренер',
@@ -2072,7 +2091,7 @@ def analyze_and_explain(uci_move):
     puzzlesEngineAnalyzing: 'Расчёт вариантов...',
     puzzlesEngineDepthLabel: 'Глубина:',
     puzzlesEngineLinesLabel: 'Линии:',
-    puzzlesEngineArrowBtn: 'Стрелка лучшего хода',
+    puzzlesEngineArrowBtn: 'Лучший ход',
     puzzlesExplanationTitle: 'Подробный стратегический и тактический разбор',
     puzzlesStrategicIdeaLabel: 'Стратегическая идея',
     puzzlesCounterplayLabel: 'Почему проигрывают альтернативы',
@@ -2210,6 +2229,11 @@ def analyze_and_explain(uci_move):
     keyVaultStatusGrace: 'Переходный период',
     keyVaultStatusRetired: 'Уничтожен',
     keyVaultAuditTitle: 'Журнал эпох и цепочка ротации ключей',
+    boardZoomIn: 'Увеличить',
+    boardZoomOut: 'Уменьшить',
+    boardZoomReset: 'Сброс масштаба',
+    bestMoveArrowLegend: 'Зелёная: лучший ход',
+    alternativeMoveArrowLegend: 'Синяя: альтернативный ход',
   },
 
   zh: {
@@ -2520,6 +2544,7 @@ def analyze_and_explain(uci_move):
     tabCoach: '战术教练',
     tabPuzzles: '谜题训练',
     tabTraps: '战术陷阱',
+    tabBestMove: '最佳着法',
     tabKeyVault: '密钥保险库',
 
     coachTitle: '交互式战术教练',
@@ -2599,7 +2624,7 @@ def analyze_and_explain(uci_move):
     puzzlesEngineAnalyzing: '正在计算全部分支...',
     puzzlesEngineDepthLabel: '深度：',
     puzzlesEngineLinesLabel: '分支数：',
-    puzzlesEngineArrowBtn: '最佳着法箭头',
+    puzzlesEngineArrowBtn: '最佳着法',
     puzzlesExplanationTitle: '详细战术与战略文字解析',
     puzzlesStrategicIdeaLabel: '核心战略构想',
     puzzlesCounterplayLabel: '为何其他缓着会失败',
@@ -2731,6 +2756,11 @@ def analyze_and_explain(uci_move):
     keyVaultStatusGrace: '宽限期',
     keyVaultStatusRetired: '已退役清零',
     keyVaultAuditTitle: '密钥纪元与轮换链审计记录',
+    boardZoomIn: '放大棋盘',
+    boardZoomOut: '缩小棋盘',
+    boardZoomReset: '重置缩放',
+    bestMoveArrowLegend: '绿色：最佳着法',
+    alternativeMoveArrowLegend: '蓝色：备选着法',
   },
 
   fr: {
@@ -3051,6 +3081,7 @@ def analyze_and_explain(uci_move):
     tabCoach: 'Coach',
     tabPuzzles: 'Problèmes',
     tabTraps: 'Pièges d’échecs',
+    tabBestMove: 'Meilleur Coup',
     tabKeyVault: 'Clés Crypto',
 
     coachTitle: 'Coach Tactique Interactif',
@@ -3130,7 +3161,7 @@ def analyze_and_explain(uci_move):
     puzzlesEngineAnalyzing: 'Calcul des variantes...',
     puzzlesEngineDepthLabel: 'Prof. :',
     puzzlesEngineLinesLabel: 'Lignes :',
-    puzzlesEngineArrowBtn: 'Flèche meilleur coup',
+    puzzlesEngineArrowBtn: 'Meilleur coup',
     puzzlesExplanationTitle: 'Explication stratégique et tactique détaillée',
     puzzlesStrategicIdeaLabel: 'Idée stratégique',
     puzzlesCounterplayLabel: 'Pourquoi les coups passifs échouent',
@@ -3268,6 +3299,11 @@ def analyze_and_explain(uci_move):
     keyVaultStatusGrace: 'Période de grâce',
     keyVaultStatusRetired: 'Retirée et effacée',
     keyVaultAuditTitle: 'Journal des époques et chaîne de rotation',
+    boardZoomIn: 'Zoom +',
+    boardZoomOut: 'Zoom -',
+    boardZoomReset: 'Réinitialiser le zoom',
+    bestMoveArrowLegend: 'Vert : meilleur coup',
+    alternativeMoveArrowLegend: 'Bleu : coup alternatif',
   },
   pt: PT_TRANSLATIONS,
   hi: HI_TRANSLATIONS,

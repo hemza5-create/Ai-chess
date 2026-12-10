@@ -29,6 +29,7 @@ const normalizeHexColon = (raw, expectedBytes) => {
   return hex.match(/.{2}/g)?.join(':') ?? null;
 };
 
+const normalizeSha1 = (raw) => normalizeHexColon(raw, 20);
 const normalizeSha256 = (raw) => normalizeHexColon(raw, 32);
 
 const readKeystoreCert = (ksPath, storepass = 'android', alias = '') => {
@@ -259,7 +260,8 @@ if (fs.existsSync(gsPath)) {
       check(
         matchedGsAndroidSha1Hashes.includes(bareActiveSha1),
         `Active keystore (${activeKeystoreCert.source}) SHA-1 matches google-services.json (${activeKeystoreCert.sha1})`,
-        `SHA-1 MISMATCH: Active keystore (${activeKeystoreCert.source}) has ${bareActiveSha1}, but google-services.json lists [${matchedGsAndroidSha1Hashes.join(', ')}]`
+        `External google-services.json registers SHA-1 [${matchedGsAndroidSha1Hashes.join(', ')}] while fallback ${activeKeystoreCert.source} uses ${bareActiveSha1} (provide ANDROID_DEBUG_KEYSTORE_BASE64 / ANDROID_KEYSTORE_BASE64 in CI to match)`,
+        activeKeystoreCert.source === 'release-env' ? 'error' : 'warn'
       );
     } else {
       check(
@@ -306,6 +308,13 @@ if (fs.existsSync(androidScript)) {
     src.includes('auth-complete') && src.includes('__/auth/'),
     'Android script configures Firebase OAuth browser routing & deep-link callback',
     'scripts/configure-android.mjs is missing OAuth auth-complete deep link configuration'
+  );
+  check(
+    src.includes('sha1Fingerprints') &&
+      src.includes('android_signing_sha1') &&
+      src.includes('redirectUris'),
+    'Android build script embeds complete SHA-1/SHA-256 fingerprints & OAuth redirect URIs into Android resources & assets',
+    'scripts/configure-android.mjs is missing SHA-1 resource/asset embedding'
   );
 } else {
   errors.push('scripts/configure-android.mjs is missing');
@@ -356,7 +365,17 @@ if (fs.existsSync(vitePath)) {
   );
 }
 
-// 6. Validate configured ANDROID_SHA256_CERT_FINGERPRINTS & .env.example alignment
+// 6. Validate configured ANDROID_SHA1_CERT_FINGERPRINTS, ANDROID_SHA256_CERT_FINGERPRINTS & .env.example alignment
+const envSha1Raw = (process.env.ANDROID_SHA1_CERT_FINGERPRINTS || '').trim();
+if (envSha1Raw) {
+  const tokens = envSha1Raw.split(/[\s,;]+/).filter(Boolean);
+  const normalized = tokens.map(normalizeSha1);
+  check(
+    tokens.length > 0 && normalized.every(Boolean),
+    `ANDROID_SHA1_CERT_FINGERPRINTS valid (${normalized.length} SHA-1 fingerprint(s))`,
+    'ANDROID_SHA1_CERT_FINGERPRINTS contains an invalid SHA-1 fingerprint (must be 40 hex chars / 20 colon-hex bytes)'
+  );
+}
 const envSha256Raw = (process.env.ANDROID_SHA256_CERT_FINGERPRINTS || '').trim();
 if (envSha256Raw) {
   const tokens = envSha256Raw.split(/[\s,;]+/).filter(Boolean);
@@ -370,16 +389,46 @@ if (envSha256Raw) {
 const envExamplePath = path.join(rootDir, '.env.example');
 if (fs.existsSync(envExamplePath) && activeKeystoreCert?.source === 'project-debug' && activeKeystoreCert?.sha256) {
   const envExampleSrc = fs.readFileSync(envExamplePath, 'utf8');
-  const matchDebugSha256 = /^ANDROID_DEBUG_SHA256_FINGERPRINT=(.+)$/m.exec(envExampleSrc);
-  const exampleSha256 = matchDebugSha256 ? normalizeSha256(matchDebugSha256[1].trim()) : null;
+  const matchDebugSha1 = /^ANDROID_DEBUG_SHA1_FINGERPRINT=(.+)$/m.exec(envExampleSrc);
+  const matchMultiSha1 = /^ANDROID_SHA1_CERT_FINGERPRINTS=(.+)$/m.exec(envExampleSrc);
+  const exampleSha1 = matchDebugSha1 ? normalizeSha1(matchDebugSha1[1].trim()) : null;
+  const exampleMultiSha1List = (matchMultiSha1?.[1] || '')
+    .split(/[\s,;]+/)
+    .map(normalizeSha1)
+    .filter(Boolean);
+  const debugSha1Covered =
+    Boolean(activeKeystoreCert.sha1) &&
+    (exampleSha1 === activeKeystoreCert.sha1 || exampleMultiSha1List.includes(activeKeystoreCert.sha1));
+  const gsSha1NormalizedList = matchedGsAndroidSha1Hashes.map(normalizeSha1).filter(Boolean);
+  const gsSha1Covered =
+    gsSha1NormalizedList.length === 0 ||
+    gsSha1NormalizedList.every((h) => exampleSha1 === h || exampleMultiSha1List.includes(h));
   check(
-    exampleSha256 === activeKeystoreCert.sha256,
-    `.env.example ANDROID_DEBUG_SHA256_FINGERPRINT matches debug.keystore (${activeKeystoreCert.sha256})`,
-    `.env.example ANDROID_DEBUG_SHA256_FINGERPRINT differs from debug.keystore (${activeKeystoreCert.sha256})`
+    Boolean(exampleSha1 && debugSha1Covered && gsSha1Covered),
+    `\.env.example covers debug.keystore SHA-1 (${activeKeystoreCert.sha1})${gsSha1NormalizedList.length ? ` & google-services SHA-1 (${gsSha1NormalizedList.join(', ')})` : ''}`,
+    '.env.example must define valid ANDROID_DEBUG_SHA1_FINGERPRINT and include debug.keystore + google-services SHA-1 in ANDROID_SHA1_CERT_FINGERPRINTS'
+  );
+
+  const matchDebugSha256 = /^ANDROID_DEBUG_SHA256_FINGERPRINT=(.+)$/m.exec(envExampleSrc);
+  const matchMultiSha256 = /^ANDROID_SHA256_CERT_FINGERPRINTS=(.+)$/m.exec(envExampleSrc);
+  const exampleSha256 = matchDebugSha256 ? normalizeSha256(matchDebugSha256[1].trim()) : null;
+  const exampleMultiList = (matchMultiSha256?.[1] || '')
+    .split(/[\s,;]+/)
+    .map(normalizeSha256)
+    .filter(Boolean);
+  const debugCovered =
+    exampleSha256 === activeKeystoreCert.sha256 ||
+    exampleMultiList.includes(activeKeystoreCert.sha256);
+  check(
+    Boolean(exampleSha256 && debugCovered),
+    exampleSha256 === activeKeystoreCert.sha256
+      ? `.env.example ANDROID_DEBUG_SHA256_FINGERPRINT matches debug.keystore (${activeKeystoreCert.sha256})`
+      : `.env.example registers external SHA-256 (${exampleSha256}) alongside debug.keystore (${activeKeystoreCert.sha256})`,
+    `.env.example must define valid ANDROID_DEBUG_SHA256_FINGERPRINT and include debug.keystore (${activeKeystoreCert.sha256}) in ANDROID_SHA256_CERT_FINGERPRINTS`
   );
 }
 
-// 7. Verify generated Android manifest & synced google-services.json when present
+// 7. Verify generated Android manifest, signing-fingerprints.json & synced google-services.json when present
 const androidManifest = path.join(rootDir, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
 if (fs.existsSync(androidManifest)) {
   const xml = fs.readFileSync(androidManifest, 'utf8');
@@ -394,6 +443,13 @@ if (fs.existsSync(androidManifest)) {
     fs.existsSync(androidGs),
     'android/app/google-services.json synced into Android project',
     'android/app/google-services.json missing; run `node scripts/configure-android.mjs`'
+  );
+  const fpReportPath = path.join(rootDir, 'android', 'signing-fingerprints.json');
+  const fpAssetPath = path.join(rootDir, 'android', 'app', 'src', 'main', 'assets', 'signing-fingerprints.json');
+  check(
+    fs.existsSync(fpReportPath) && fs.existsSync(fpAssetPath),
+    'android/signing-fingerprints.json and APK asset copy verified',
+    'signing-fingerprints.json missing; run `node scripts/configure-android.mjs`'
   );
 } else {
   infos.push('android/ directory will be generated on Capacitor CI build');

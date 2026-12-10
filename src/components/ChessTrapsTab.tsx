@@ -11,7 +11,6 @@ import {
   Copy,
   Cpu,
   Eye,
-  FlipVertical2,
   Lightbulb,
   Pause,
   Play,
@@ -1909,7 +1908,10 @@ export const ChessTrapsTab: React.FC = () => {
           <TacticalBoard
             fen={displayedState.fen}
             orientation={orientation}
+            boardSize="large"
             fullscreenPersistKey="traps"
+            onFlipBoard={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))}
+            flipBoardLabel={copy.flipBoard}
             lastMove={displayedState.lastMove}
             hintSquares={hintSquares}
             bestMoveArrow={highlightArrow}
@@ -1935,7 +1937,7 @@ export const ChessTrapsTab: React.FC = () => {
                         setIsAutoPlaying(false);
                         setCurrentStepCount((c) => Math.max(0, c - 1));
                       }}
-                      className="min-h-[38px] px-2.5 py-1 text-xs font-bold rounded bg-slate-800 text-white border border-slate-600 cursor-pointer"
+                      className="min-h-[34px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap touch-manipulation cursor-pointer"
                     >
                       {copy.stepBack}
                     </button>
@@ -1946,7 +1948,7 @@ export const ChessTrapsTab: React.FC = () => {
                         setIsAutoPlaying(false);
                         setCurrentStepCount((c) => Math.min(timelineSteps.length, c + 1));
                       }}
-                      className="min-h-[38px] px-2.5 py-1 text-xs font-bold rounded bg-slate-800 text-white border border-slate-600 cursor-pointer"
+                      className="min-h-[34px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap touch-manipulation cursor-pointer"
                     >
                       {copy.stepForward}
                     </button>
@@ -1955,12 +1957,112 @@ export const ChessTrapsTab: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setShowPracticeHint(true)}
-                    className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded bg-amber-400/20 text-amber-200 border border-amber-400/55 cursor-pointer"
+                    className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-amber-400/20 hover:bg-amber-400/35 text-amber-200 border border-amber-400/55 whitespace-nowrap touch-manipulation cursor-pointer"
                   >
-                    <Lightbulb className="w-3.5 h-3.5" />
+                    <Lightbulb className="w-3.5 h-3.5 shrink-0" />
                     <span>{copy.hintBtn}</span>
                   </button>
                 )}
+              </div>
+            }
+            bottomControls={
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {studyMode === 'walkthrough' ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewingDefense(false);
+                        setIsAutoPlaying(false);
+                        setCurrentStepCount(0);
+                      }}
+                      title={copy.resetStart}
+                      className="min-h-[40px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-900/80 hover:bg-slate-800 text-white border border-slate-600/65 whitespace-nowrap cursor-pointer"
+                    >
+                      <SkipBack className="w-3.5 h-3.5 shrink-0" />
+                      <span>{copy.resetStart}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewingDefense(false);
+                        setIsAutoPlaying(false);
+                        setCurrentStepCount((c) => Math.max(0, c - 1));
+                      }}
+                      className="min-h-[40px] px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-900/80 hover:bg-slate-800 text-white border border-slate-600/65 whitespace-nowrap cursor-pointer"
+                    >
+                      {copy.stepBack}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewingDefense(false);
+                        if (!isAutoPlaying && currentStepCount >= timelineSteps.length) {
+                          setCurrentStepCount(0);
+                        }
+                        setIsAutoPlaying((v) => !v);
+                      }}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap cursor-pointer"
+                    >
+                      {isAutoPlaying ? <Pause className="w-3.5 h-3.5 shrink-0" /> : <Play className="w-3.5 h-3.5 shrink-0" />}
+                      <span>{isAutoPlaying ? copy.pausePlay : copy.autoPlay}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewingDefense(false);
+                        setIsAutoPlaying(false);
+                        setCurrentStepCount((c) => Math.min(timelineSteps.length, c + 1));
+                      }}
+                      className="min-h-[40px] px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-900/80 hover:bg-slate-800 text-white border border-slate-600/65 whitespace-nowrap cursor-pointer"
+                    >
+                      {copy.stepForward}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewingDefense(false);
+                        setIsAutoPlaying(false);
+                        setCurrentStepCount(activeTrap.punishStartIndex);
+                      }}
+                      className="min-h-[40px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 border border-amber-400/55 whitespace-nowrap cursor-pointer"
+                    >
+                      <SkipForward className="w-3.5 h-3.5 shrink-0" />
+                      <span>{copy.jumpToTrap}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowPracticeHint(true)}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-amber-400/20 hover:bg-amber-400/30 text-amber-100 border border-amber-400/60 whitespace-nowrap cursor-pointer"
+                    >
+                      <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                      <span>{copy.hintBtn}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => initPracticeAtTrigger(activeTrap, timelineSteps)}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-slate-900/80 hover:bg-slate-800 text-white border border-slate-600/65 whitespace-nowrap cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span>{copy.retryPractice}</span>
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleAnalyzeCurrentPosition()}
+                    disabled={isAnalyzing}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border border-emerald-400/55 whitespace-nowrap disabled:opacity-60 cursor-pointer"
+                  >
+                    <Cpu className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isAnalyzing ? copy.analyzingLabel : copy.analyzePosBtn}</span>
+                  </button>
+                </div>
               </div>
             }
             onMoveAttempt={handlePracticeMoveAttempt}
@@ -2003,114 +2105,6 @@ export const ChessTrapsTab: React.FC = () => {
               {copy.hintActive(hintSquares.from, hintSquares.to)}
             </div>
           )}
-
-          {/* Playback / Practice Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            {studyMode === 'walkthrough' ? (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPreviewingDefense(false);
-                    setIsAutoPlaying(false);
-                    setCurrentStepCount(0);
-                  }}
-                  title={copy.resetStart}
-                  className="min-h-[40px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-900/80 hover:bg-slate-800 text-white border border-slate-600/65 cursor-pointer"
-                >
-                  <SkipBack className="w-3.5 h-3.5" />
-                  <span>{copy.resetStart}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPreviewingDefense(false);
-                    setIsAutoPlaying(false);
-                    setCurrentStepCount((c) => Math.max(0, c - 1));
-                  }}
-                  className="min-h-[40px] px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-900/80 hover:bg-slate-800 text-white border border-slate-600/65 cursor-pointer"
-                >
-                  {copy.stepBack}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPreviewingDefense(false);
-                    if (!isAutoPlaying && currentStepCount >= timelineSteps.length) {
-                      setCurrentStepCount(0);
-                    }
-                    setIsAutoPlaying((v) => !v);
-                  }}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap cursor-pointer"
-                >
-                  {isAutoPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                  <span>{isAutoPlaying ? copy.pausePlay : copy.autoPlay}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPreviewingDefense(false);
-                    setIsAutoPlaying(false);
-                    setCurrentStepCount((c) => Math.min(timelineSteps.length, c + 1));
-                  }}
-                  className="min-h-[40px] px-2.5 py-1.5 text-xs font-bold rounded-md bg-slate-900/80 hover:bg-slate-800 text-white border border-slate-600/65 cursor-pointer"
-                >
-                  {copy.stepForward}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPreviewingDefense(false);
-                    setIsAutoPlaying(false);
-                    setCurrentStepCount(activeTrap.punishStartIndex);
-                  }}
-                  className="min-h-[40px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 border border-amber-400/55 whitespace-nowrap cursor-pointer"
-                >
-                  <SkipForward className="w-3.5 h-3.5" />
-                  <span>{copy.jumpToTrap}</span>
-                </button>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setShowPracticeHint(true)}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-amber-400/20 hover:bg-amber-400/30 text-amber-100 border border-amber-400/60 cursor-pointer"
-                >
-                  <Lightbulb className="w-3.5 h-3.5" />
-                  <span>{copy.hintBtn}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => initPracticeAtTrigger(activeTrap, timelineSteps)}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-slate-900/80 hover:bg-slate-800 text-white border border-slate-600/65 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{copy.retryPractice}</span>
-                </button>
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-slate-900/80 hover:bg-slate-800 text-white border border-slate-600/65 cursor-pointer"
-              >
-                <FlipVertical2 className="w-3.5 h-3.5" />
-                <span>{copy.flipBoard}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleAnalyzeCurrentPosition()}
-                disabled={isAnalyzing}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border border-emerald-400/55 disabled:opacity-60 cursor-pointer"
-              >
-                <Cpu className="w-3.5 h-3.5" />
-                <span>{isAnalyzing ? copy.analyzingLabel : copy.analyzePosBtn}</span>
-              </button>
-            </div>
-          </div>
 
           {/* Prev / Next Trap Switcher */}
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-700/60">

@@ -83,7 +83,11 @@ import {
   sendKeepaliveRoomLeave,
   type OnlineWsServerFrame,
 } from '../utils/onlineWsClient.ts';
-import { auth, getLastAnonymousAuthErrorCode } from '../firebase/firebaseApp.ts';
+import {
+  auth,
+  getFirebaseRedirectDiagnostics,
+  getLastAnonymousAuthErrorCode,
+} from '../firebase/firebaseApp.ts';
 import { useFirebase } from '../firebase/FirebaseContext.tsx';
 import {
   getClientTabSessionId,
@@ -135,7 +139,7 @@ import {
   resolveBoardWinPercentages,
 } from '../engine/localStockfishEngine.ts';
 
-export type OnlineWorkspaceTabTarget = 'analyzer' | 'coach' | 'puzzles' | 'traps' | 'keyVault';
+export type OnlineWorkspaceTabTarget = 'analyzer' | 'coach' | 'puzzles' | 'traps' | 'bestMove' | 'keyVault';
 
 interface OnlinePlayPageProps {
   externalServerUrl: string;
@@ -3866,6 +3870,24 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     };
   }, [activeCloudMatchId, externalServerId, externalServerUrl, isCloudMode]);
 
+  // Immediately reconcile active cloud match if global Firestore reachability recovers from a transient drop
+  const prevCloudReachableSyncRef = useRef<boolean>(cloudReachable);
+  useEffect(() => {
+    const wasReachable = prevCloudReachableSyncRef.current;
+    prevCloudReachableSyncRef.current = cloudReachable;
+    if (!wasReachable && cloudReachable && isCloudMode && activeCloudMatchId) {
+      void fetchCloudMatchSnapshot(activeCloudMatchId)
+        .then((latest) => {
+          if (latest && isCloudMatchSnapshotNewerOrEqual(lastObservedMatchRef.current, latest)) {
+            lastObservedMatchRef.current = latest;
+            setActiveCloudMatchDoc(latest);
+            setConnStatus('connected');
+          }
+        })
+        .catch(() => undefined);
+    }
+  }, [activeCloudMatchId, cloudReachable, isCloudMode]);
+
   // Active Cloud Match Chat listener (participants only per security rules)
   const isCloudMatchParticipant = Boolean(
     isCloudMode &&
@@ -5895,6 +5917,12 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                   <span>{inlineLabels.copyDomain}</span>
                 </button>
               </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300" dir="ltr">
+                <span>Redirect URI:</span>
+                <code className="px-2 py-0.5 rounded bg-slate-950/80 border border-slate-700 font-mono text-cyan-200">
+                  {getFirebaseRedirectDiagnostics().handlerUrl}
+                </code>
+              </div>
             </div>
           )}
         </div>
@@ -6246,32 +6274,23 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                       type="button"
                       onClick={() => setWarmupClockEnabled((v) => !v)}
                       aria-pressed={warmupClockEnabled}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-lg border transition-all duration-150 cursor-pointer ${
+                      className={`min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-lg border whitespace-nowrap transition-all duration-150 cursor-pointer ${
                         warmupClockEnabled
                           ? 'bg-cyan-500/25 text-cyan-100 border-cyan-400/60'
                           : 'text-slate-200 bg-slate-800/80 hover:bg-slate-700 border-slate-700/80'
                       }`}
                     >
-                      <Clock className="w-3.5 h-3.5" />
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
                       <span>
                         {inlineLabels.timerLabel}
                       </span>
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setWarmupOrientation((o) => (o === 'white' ? 'black' : 'white'))
-                      }
-                      className="px-2.5 py-1.5 text-xs font-bold text-slate-200 bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 rounded-lg transition-all duration-150 cursor-pointer"
-                    >
-                      {copy.flipBoard}
-                    </button>
-                    <button
-                      type="button"
                       onClick={handleResetWarmupBoard}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-slate-200 bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 rounded-lg transition-all duration-150 cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-slate-200 bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 rounded-lg whitespace-nowrap transition-all duration-150 cursor-pointer"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" />
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                       <span>{copy.resetBoard}</span>
                     </button>
                   </div>
@@ -6318,6 +6337,10 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                     orientation={warmupOrientation}
                     boardSize="large"
                     fullscreenPersistKey="online"
+                    onFlipBoard={() =>
+                      setWarmupOrientation((o) => (o === 'white' ? 'black' : 'white'))
+                    }
+                    flipBoardLabel={copy.flipBoard}
                     lastMove={warmupLastMove}
                     winProbabilityWhite={warmupWinProbWhite}
                     whitePlayerName={copy.sideWhite}
@@ -6339,17 +6362,8 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={() =>
-                            setWarmupOrientation((o) => (o === 'white' ? 'black' : 'white'))
-                          }
-                          className="min-h-[36px] px-2.5 py-1 text-xs font-bold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md touch-manipulation cursor-pointer"
-                        >
-                          {copy.flipBoard}
-                        </button>
-                        <button
-                          type="button"
                           onClick={handleResetWarmupBoard}
-                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md touch-manipulation cursor-pointer"
+                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md whitespace-nowrap touch-manipulation cursor-pointer"
                         >
                           <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                           <span>{copy.resetBoard}</span>

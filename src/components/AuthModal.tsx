@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
+  Copy,
+  ExternalLink,
   KeyRound,
   Loader2,
   Lock,
@@ -13,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { SupportedLanguage } from '../i18n/translations.ts';
+import { getFirebaseRedirectDiagnostics } from '../firebase/firebaseApp.ts';
 import { useFirebase } from '../firebase/FirebaseContext.tsx';
 
 interface AuthModalProps {
@@ -634,6 +638,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [mfaCodeInput, setMfaCodeInput] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const [copiedOauthField, setCopiedOauthField] = useState<'host' | 'redirect' | null>(null);
+  const redirectDiagnostics = getFirebaseRedirectDiagnostics();
 
   useEffect(() => {
     if (user && !user.isAnonymous && !mandatory) {
@@ -967,9 +973,77 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
 
             {resolvedError && (
-              <div className="flex items-start gap-2 p-2.5 rounded-xl border border-rose-400/50 bg-rose-950/60 text-rose-200 text-xs">
-                <ShieldAlert className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
-                <span>{resolvedError}</span>
+              <div className="space-y-2 p-2.5 rounded-xl border border-rose-400/50 bg-rose-950/60 text-rose-200 text-xs">
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                  <span>{resolvedError}</span>
+                </div>
+                {(authErrorInfo?.code === 'auth/unauthorized-domain' ||
+                  authErrorInfo?.code === 'auth/app-not-authorized' ||
+                  authErrorInfo?.code === 'auth/operation-not-allowed' ||
+                  authErrorInfo?.code === 'auth/popup-blocked') && (
+                  <div className="pt-2 border-t border-rose-400/25 space-y-1.5 text-[11px] text-amber-100">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5" dir="ltr">
+                      <span className="text-slate-300 font-semibold">Domain:</span>
+                      <div className="flex items-center gap-1.5 max-w-full">
+                        <code className="px-1.5 py-0.5 rounded bg-slate-950/80 border border-slate-700 font-mono text-cyan-200 truncate max-w-[205px]">
+                          {redirectDiagnostics.activeHostname}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(redirectDiagnostics.activeHostname);
+                            setCopiedOauthField('host');
+                            globalThis.setTimeout(() => setCopiedOauthField(null), 1500);
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 cursor-pointer"
+                        >
+                          {copiedOauthField === 'host' ? (
+                            <Check className="w-3 h-3 text-emerald-300" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5" dir="ltr">
+                      <span className="text-slate-300 font-semibold">Redirect URI:</span>
+                      <div className="flex items-center gap-1.5 max-w-full">
+                        <code className="px-1.5 py-0.5 rounded bg-slate-950/80 border border-slate-700 font-mono text-cyan-200 truncate max-w-[185px]">
+                          {redirectDiagnostics.handlerUrl}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(redirectDiagnostics.handlerUrl);
+                            setCopiedOauthField('redirect');
+                            globalThis.setTimeout(() => setCopiedOauthField(null), 1500);
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 cursor-pointer"
+                        >
+                          {copiedOauthField === 'redirect' ? (
+                            <Check className="w-3 h-3 text-emerald-300" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <a
+                      href={
+                        authErrorInfo?.code === 'auth/operation-not-allowed'
+                          ? redirectDiagnostics.consoleProvidersUrl
+                          : redirectDiagnostics.consoleDomainsUrl
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-cyan-300 hover:text-cyan-200 font-semibold underline underline-offset-2"
+                    >
+                      <span>Firebase Authentication Console</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                )}
               </div>
             )}
 

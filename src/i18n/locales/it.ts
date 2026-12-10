@@ -315,6 +315,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'Coach',
   tabPuzzles: 'Risolvi Problemi',
   tabTraps: 'Trappole',
+  tabBestMove: 'Mossa Migliore',
   tabKeyVault: 'Cassaforte Chiavi',
 
   coachTitle: 'Coach Tattico Interattivo',
@@ -396,7 +397,7 @@ def analyze_and_explain(uci_move):
   puzzlesEngineAnalyzing: 'Calcolo varianti...',
   puzzlesEngineDepthLabel: 'Profondità:',
   puzzlesEngineLinesLabel: 'Linee:',
-  puzzlesEngineArrowBtn: 'Freccia Miglior Mossa',
+  puzzlesEngineArrowBtn: 'Miglior Mossa',
   puzzlesExplanationTitle: 'Spiegazione Strategica e Tattica Dettagliata',
   puzzlesStrategicIdeaLabel: 'Idea Strategica',
   puzzlesCounterplayLabel: 'Perché Falliscono le Alternative Passive',
@@ -536,4 +537,9 @@ def analyze_and_explain(uci_move):
   keyVaultStatusGrace: 'Finestra Tolleranza',
   keyVaultStatusRetired: 'Ritirata e Cancellata',
   keyVaultAuditTitle: 'Registro Audit e Catena delle Epoche',
+  boardZoomIn: 'Ingrandisci',
+  boardZoomOut: 'Riduci',
+  boardZoomReset: 'Ripristina zoom',
+  bestMoveArrowLegend: 'Verde: Miglior mossa',
+  alternativeMoveArrowLegend: 'Blu: Mossa alternativa',
 };

@@ -308,6 +308,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'कोच',
   tabPuzzles: 'पहेलियाँ हल करें',
   tabTraps: 'शतरंज के जाल',
+  tabBestMove: 'सर्वश्रेष्ठ चाल',
   tabKeyVault: 'कुंजी तिजोरी',
 
   coachTitle: 'इंटरैक्टिव रणनीति कोच',
@@ -387,7 +388,7 @@ def analyze_and_explain(uci_move):
   puzzlesEngineAnalyzing: 'वेरिएशन गणना जारी...',
   puzzlesEngineDepthLabel: 'गहराई:',
   puzzlesEngineLinesLabel: 'पंक्तियाँ:',
-  puzzlesEngineArrowBtn: 'सर्वश्रेष्ठ चाल तीर',
+  puzzlesEngineArrowBtn: 'सर्वश्रेष्ठ चाल',
   puzzlesExplanationTitle: 'विस्तृत रणनीतिक और सामरिक व्याख्या',
   puzzlesStrategicIdeaLabel: 'रणनीतिक विचार',
   puzzlesCounterplayLabel: 'निष्क्रिय विकल्प क्यों विफल होते हैं',
@@ -518,4 +519,9 @@ def analyze_and_explain(uci_move):
   keyVaultStatusGrace: 'ग्रेस अवधि',
   keyVaultStatusRetired: 'सेवानिवृत्त और मिटाया गया',
   keyVaultAuditTitle: 'कुंजी रोटेशन वंशावली और ऑडिट लॉग',
+  boardZoomIn: 'ज़ूम इन',
+  boardZoomOut: 'ज़ूम आउट',
+  boardZoomReset: 'रीसेट ज़ूम',
+  bestMoveArrowLegend: 'हरा: सर्वश्रेष्ठ चाल',
+  alternativeMoveArrowLegend: 'नीला: वैकल्पिक चाल',
 };

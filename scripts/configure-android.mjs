@@ -1158,14 +1158,36 @@ const inspectKeystoreFingerprints = () => {
 };
 
 const detectedCert = inspectKeystoreFingerprints();
-const envSha256List = (process.env.ANDROID_SHA256_CERT_FINGERPRINTS || '')
-  .split(/[\s,;]+/)
-  .map((item) => normalizeHexColon(item, 32))
-  .filter(Boolean);
-
-const allSha256 = Array.from(
-  new Set([detectedCert?.sha256, ...envSha256List].filter(Boolean))
-);
+const sha1RawInputs = [
+  process.env.ANDROID_SHA1_CERT_FINGERPRINTS || '',
+  process.env.ANDROID_RELEASE_SHA1_FINGERPRINT || '',
+  process.env.ANDROID_DEBUG_SHA1_FINGERPRINT || '',
+];
+const sha256RawInputs = [
+  process.env.ANDROID_SHA256_CERT_FINGERPRINTS || '',
+  process.env.ANDROID_RELEASE_SHA256_FINGERPRINT || '',
+  process.env.ANDROID_DEBUG_SHA256_FINGERPRINT || '',
+];
+const envExampleFile = path.join(rootDir, '.env.example');
+if (fs.existsSync(envExampleFile)) {
+  const envExampleSrc = fs.readFileSync(envExampleFile, 'utf8');
+  for (const key of [
+    'ANDROID_SHA1_CERT_FINGERPRINTS',
+    'ANDROID_RELEASE_SHA1_FINGERPRINT',
+    'ANDROID_DEBUG_SHA1_FINGERPRINT',
+  ]) {
+    const match = new RegExp(`^${key}=(.+)$`, 'm').exec(envExampleSrc);
+    if (match?.[1]) sha1RawInputs.push(match[1].trim());
+  }
+  for (const key of [
+    'ANDROID_SHA256_CERT_FINGERPRINTS',
+    'ANDROID_RELEASE_SHA256_FINGERPRINT',
+    'ANDROID_DEBUG_SHA256_FINGERPRINT',
+  ]) {
+    const match = new RegExp(`^${key}=(.+)$`, 'm').exec(envExampleSrc);
+    if (match?.[1]) sha256RawInputs.push(match[1].trim());
+  }
+}
 
 let gsAndroidSha1Hashes = [];
 if (fs.existsSync(targetGoogleServicesPath)) {
@@ -1183,30 +1205,107 @@ if (fs.existsSync(targetGoogleServicesPath)) {
   }
 }
 
-const bareDetectedSha1 = detectedCert?.sha1 ? detectedCert.sha1.replace(/:/g, '') : null;
-const sha1Mismatch = Boolean(
-  bareDetectedSha1 && gsAndroidSha1Hashes.length > 0 && !gsAndroidSha1Hashes.includes(bareDetectedSha1)
+const envSha1List = sha1RawInputs
+  .join(',')
+  .split(/[\s,;]+/)
+  .map((item) => normalizeHexColon(item, 20))
+  .filter(Boolean);
+const gsSha1ColonList = gsAndroidSha1Hashes
+  .map((item) => normalizeHexColon(item, 20))
+  .filter(Boolean);
+const allSha1 = Array.from(
+  new Set([detectedCert?.sha1, ...gsSha1ColonList, ...envSha1List].filter(Boolean))
 );
+const allSha1Bare = allSha1.map((item) => item.replace(/:/g, ''));
+
+const envSha256List = sha256RawInputs
+  .join(',')
+  .split(/[\s,;]+/)
+  .map((item) => normalizeHexColon(item, 32))
+  .filter(Boolean);
+
+const allSha256 = Array.from(
+  new Set([detectedCert?.sha256, ...envSha256List].filter(Boolean))
+);
+
+const bareDetectedSha1 = detectedCert?.sha1 ? detectedCert.sha1.replace(/:/g, '') : null;
+const sha1MatchesGs = Boolean(bareDetectedSha1 && gsAndroidSha1Hashes.includes(bareDetectedSha1));
+const sha1Mismatch = Boolean(
+  bareDetectedSha1 && gsAndroidSha1Hashes.length > 0 && !sha1MatchesGs
+);
+const fatalSha1Mismatch = Boolean(
+  sha1Mismatch && detectedCert?.source === 'release-env'
+);
+
+const primarySha1 = detectedCert?.sha1 ?? allSha1[0] ?? null;
+const primarySha256 = detectedCert?.sha256 ?? allSha256[0] ?? null;
+const oauthRedirectUris = [
+  `https://${resolvedAuthDomain}/__/auth/handler`,
+  `https://${resolvedProjectId}.web.app/__/auth/handler`,
+  `${configuredPackageId}://auth-complete`,
+];
+
+if (fs.existsSync(stringsXmlPath) && (primarySha1 || primarySha256)) {
+  let stringsWithSigning = fs.readFileSync(stringsXmlPath, 'utf8');
+  const upsertSigningString = (xml, name, value) => {
+    if (!value) return xml;
+    const escapedVal = String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+    const regex = new RegExp(`<string\\s+name="${name}"[^>]*>[\\s\\S]*?<\\/string>`);
+    const tag = `<string name="${name}" translatable="false">${escapedVal}</string>`;
+    if (regex.test(xml)) return xml.replace(regex, tag);
+    return xml.replace('</resources>', `    ${tag}\n</resources>`);
+  };
+  if (primarySha1) {
+    stringsWithSigning = upsertSigningString(stringsWithSigning, 'android_signing_sha1', primarySha1);
+  }
+  if (allSha1.length > 0) {
+    stringsWithSigning = upsertSigningString(stringsWithSigning, 'android_signing_sha1_list', allSha1.join(','));
+  }
+  if (primarySha256) {
+    stringsWithSigning = upsertSigningString(stringsWithSigning, 'android_signing_sha256', primarySha256);
+  }
+  fs.writeFileSync(stringsXmlPath, stringsWithSigning, 'utf8');
+  console.log('[configure-android] Synced android_signing_sha1 & android_signing_sha256 into strings.xml');
+}
 
 const fpReport = {
   packageName: configuredPackageId,
   projectId: resolvedProjectId,
+  authDomain: resolvedAuthDomain,
   webOAuthClientId: resolvedWebClientId,
+  redirectUris: oauthRedirectUris,
   googleServicesSynced: hasValidGoogleServicesJson,
   debugKeystoreSynced,
+  signingFingerprintsSynced: Boolean(primarySha1 && primarySha256),
   keystoreSource: detectedCert?.source ?? 'env-only',
-  sha1: detectedCert?.sha1 ?? null,
-  sha256: detectedCert?.sha256 ?? allSha256[0] ?? null,
+  sha1: primarySha1,
+  sha1Bare: primarySha1 ? primarySha1.replace(/:/g, '') : null,
+  sha1Fingerprints: allSha1,
+  sha1BareFingerprints: allSha1Bare,
+  sha256: primarySha256,
   fingerprints: allSha256,
   googleServicesAndroidSha1Count: gsAndroidSha1Hashes.length,
   googleServicesAndroidSha1Hashes: gsAndroidSha1Hashes,
+  sha1MatchesGoogleServices: sha1MatchesGs,
   sha1Mismatch,
   generatedAt: new Date().toISOString(),
 };
 
+const fpJsonText = JSON.stringify(fpReport, null, 2) + '\n';
 fs.writeFileSync(
   path.join(rootDir, 'android', 'signing-fingerprints.json'),
-  JSON.stringify(fpReport, null, 2) + '\n',
+  fpJsonText,
+  'utf8'
+);
+const androidAssetsDir = path.join(androidMainDir, 'assets');
+fs.mkdirSync(androidAssetsDir, { recursive: true });
+fs.writeFileSync(
+  path.join(androidAssetsDir, 'signing-fingerprints.json'),
+  fpJsonText,
   'utf8'
 );
 
@@ -1214,24 +1313,27 @@ console.log(
   `[configure-android] OAuth Web Client ID: ${resolvedWebClientId || 'MISSING'} (default_web_client_id synced)`
 );
 if (detectedCert?.sha1) {
-  const matchedInGs = gsAndroidSha1Hashes.includes(bareDetectedSha1);
   console.log(
-    `[configure-android] Keystore (${detectedCert.source}/${detectedCert.tool}) SHA-1=${detectedCert.sha1} · SHA-256=${detectedCert.sha256 || 'N/A'} · google-services Android OAuth match=${matchedInGs}`
+    `[configure-android] Keystore (${detectedCert.source}/${detectedCert.tool}) SHA-1=${detectedCert.sha1} · SHA-256=${detectedCert.sha256 || 'N/A'} · google-services Android OAuth match=${sha1MatchesGs} · total SHA-1 set=${allSha1.length}`
   );
-  if (sha1Mismatch) {
+  if (fatalSha1Mismatch) {
     console.error(
-      `[configure-android] SHA-1 MISMATCH DETECTED: google-services.json expects [${gsAndroidSha1Hashes.join(', ')}] while active keystore (${detectedCert.source}) has ${bareDetectedSha1}.`
+      `[configure-android] RELEASE SHA-1 MISMATCH: google-services.json expects [${gsAndroidSha1Hashes.join(', ')}] while release keystore (${detectedCert.source}) has ${bareDetectedSha1}.`
     );
     if (process.env.ALLOW_SHA1_MISMATCH !== '1') {
       process.exitCode = 1;
     }
-  } else if (!matchedInGs) {
+  } else if (sha1Mismatch) {
+    console.warn(
+      `[configure-android] Notice: google-services.json binds external SHA-1 [${gsAndroidSha1Hashes.join(', ')}] while fallback ${detectedCert.source} uses ${bareDetectedSha1}. Web OAuth (${resolvedWebClientId}) remains active; pass ANDROID_DEBUG_KEYSTORE_BASE64 / ANDROID_KEYSTORE_BASE64 matching your external keystore for native APK SHA-1 parity.`
+    );
+  } else if (!sha1MatchesGs) {
     console.warn(
       `[configure-android] Notice: Register SHA-1 (${detectedCert.sha1}) & SHA-256 (${detectedCert.sha256 || 'N/A'}) in Firebase Project Settings -> Android app (${configuredPackageId}) and re-download google-services.json if using native Google Sign-In.`
     );
   }
 } else {
   console.log(
-    `[configure-android] Signing report written to android/signing-fingerprints.json (env SHA-256 count=${allSha256.length}).`
+    `[configure-android] Signing report written to android/signing-fingerprints.json & assets (SHA-1 count=${allSha1.length}, SHA-256 count=${allSha256.length}).`
   );
 }

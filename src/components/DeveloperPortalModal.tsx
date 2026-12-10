@@ -1202,8 +1202,11 @@ export const DeveloperPortalModal: React.FC<DeveloperPortalModalProps> = ({
                       >
                         {oauthSigningAudit.oauth.sha1MismatchDetected
                           ? 'SHA-1 MISMATCH'
-                          : oauthSigningAudit.oauth.androidSha1LinkedInGoogleServices ||
-                            oauthSigningAudit.oauth.androidSha1OauthCount > 0
+                          : oauthSigningAudit.oauth.androidSha1LinkedInGoogleServices
+                          ? `${oauthSigningAudit.oauth.androidSha1OauthCount} LINKED`
+                          : oauthSigningAudit.oauth.externalAndroidSha1Configured
+                          ? `${oauthSigningAudit.oauth.androidSha1OauthCount} LINKED (EXT)`
+                          : oauthSigningAudit.oauth.androidSha1OauthCount > 0
                           ? `${oauthSigningAudit.oauth.androidSha1OauthCount} LINKED`
                           : 'WEB SYNCED'}
                       </strong>
@@ -1228,6 +1231,18 @@ export const DeveloperPortalModal: React.FC<DeveloperPortalModalProps> = ({
                       Web OAuth: {oauthSigningAudit.oauth.webClientId || '—'} · AuthDomain:{' '}
                       {oauthSigningAudit.oauth.authDomain}
                     </div>
+                    {oauthSigningAudit.oauth.redirectUris &&
+                      oauthSigningAudit.oauth.redirectUris.length > 0 && (
+                        <div className="text-cyan-300/90">
+                          Redirect URIs: {oauthSigningAudit.oauth.redirectUris.join(' · ')}
+                        </div>
+                      )}
+                    {oauthSigningAudit.oauth.configuredSha1Fingerprints &&
+                      oauthSigningAudit.oauth.configuredSha1Fingerprints.length > 0 && (
+                        <div className="text-slate-400">
+                          Build SHA-1: {oauthSigningAudit.oauth.configuredSha1Fingerprints.join(', ')}
+                        </div>
+                      )}
                     {oauthSigningAudit.oauth.keystoreSha1 && (
                       <div className="text-slate-400">
                         Keystore SHA-1: {oauthSigningAudit.oauth.keystoreSha1}

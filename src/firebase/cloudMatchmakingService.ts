@@ -810,6 +810,10 @@ function subscribeResilientSnapshot(
       return;
     }
 
+    if (wasReconnecting) {
+      void enableNetwork(currentDb).catch(() => undefined);
+    }
+
     attachedDb = currentDb;
     const onErrorCb = (error: unknown) => {
       if (disposed) return;
@@ -882,14 +886,22 @@ function subscribeResilientSnapshot(
         return;
       }
 
-      // Retries exhausted or non-retryable failure -> report structured error AND auto-reattach on online/visible
+      // Retries exhausted or non-retryable failure -> report structured error AND auto-reattach cleanly
       reportSnapshotError(error, operationType, path, onError);
       if (details.isRetryable || isAssertion) {
-        registerWakeListeners(() => {
+        const triggerFinalRecovery = () => {
           if (disposed) return;
+          clearRecoveryHooks();
           retryAttempt = 0;
           subscribeOnce();
-        });
+        };
+        registerWakeListeners(triggerFinalRecovery);
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          retryTimer = globalThis.setTimeout(
+            triggerFinalRecovery,
+            14_000 + Math.round(Math.random() * 1500)
+          );
+        }
       }
     };
 
@@ -1514,8 +1526,14 @@ export async function startCloudQueueSearch(
 
   // 1. Check active queue entries on server for compatible cross-platform players
   try {
-    const queueSnap = await getDocsPreferServer(
-      query(collection(getDb(), 'matchmakingQueue'), where('status', '==', 'searching'), limit(120))
+    const queueSnap = await withFirestoreRetry(
+      OperationType.LIST,
+      'matchmakingQueue',
+      () =>
+        getDocsPreferServer(
+          query(collection(getDb(), 'matchmakingQueue'), where('status', '==', 'searching'), limit(120))
+        ),
+      3
     );
     const tickets: CloudQueueTicket[] = queueSnap.docs.map((d) =>
       mapQueueTicketDoc(d.id, d.data() as Record<string, unknown>)
@@ -1544,8 +1562,14 @@ export async function startCloudQueueSearch(
 
   // 2. Check open public waiting matches on server
   try {
-    const openSnap = await getDocsPreferServer(
-      query(collection(getDb(), 'matches'), where('isPrivate', '==', false), limit(120))
+    const openSnap = await withFirestoreRetry(
+      OperationType.LIST,
+      'matches',
+      () =>
+        getDocsPreferServer(
+          query(collection(getDb(), 'matches'), where('isPrivate', '==', false), limit(120))
+        ),
+      3
     );
     const summaries = openSnap.docs.map((d) => mapMatchDocToSummary(d.data() as FirestoreMatchDoc));
     const waitingMatch = findBestWaitingCloudRoom(

@@ -439,6 +439,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     const handleVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (auth.currentUser) {
+        void refreshFirebaseAuthToken(false);
+      }
       void recheckCloudConnection(!cloudReachableRef.current);
     };
 
@@ -491,28 +494,46 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       document.addEventListener('visibilitychange', handleVisible);
     }
 
-    // Capture any pending OAuth redirect sign-in (mobile/PWA fallback when popups are blocked)
-    void consumeGoogleRedirectResult()
-      .then((redirectUser) => {
+    let redirectSettled = false;
+    let unmounted = false;
+
+    // Capture any pending OAuth redirect sign-in BEFORE triggering anonymous guest fallback
+    const redirectPromise = consumeGoogleRedirectResult()
+      .then(async (redirectUser) => {
+        if (unmounted) return null;
         if (redirectUser && !redirectUser.isAnonymous) {
           explicitAuthInProgressRef.current = true;
-          void verifyAndActivateSession(redirectUser, true).finally(() => {
+          try {
+            const claimed = await verifyAndActivateSession(redirectUser, true);
+            if (claimed) {
+              await refreshFirebaseAuthToken(true);
+              void recheckCloudConnection(true);
+            }
+          } finally {
             explicitAuthInProgressRef.current = false;
             setAuthReady(true);
-          });
+          }
+          return redirectUser;
         }
+        return null;
       })
       .catch((err) => {
+        if (unmounted) return null;
         const resolver = extractMultiFactorResolver(err);
         if (resolver) {
+          suppressAutoAnonymousRef.current = true;
           setPendingMfaResolver(resolver);
-          return;
+          return null;
         }
         const parsed = parseFirebaseAuthError(err);
         if (parsed.code !== 'auth/no-current-user' && parsed.code !== 'auth/null-user') {
           setAuthError(parsed.message);
           setAuthErrorInfo(parsed);
         }
+        return null;
+      })
+      .finally(() => {
+        redirectSettled = true;
       });
 
     const unsub = onAuthStateChanged(
@@ -522,18 +543,34 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           activeVerifiedUidRef.current = null;
           blockedSameBrowserUidRef.current = null;
           setUser(null);
-          setAuthReady(true);
-          if (
-            !explicitAuthInProgressRef.current &&
-            !suppressAutoAnonymousRef.current &&
-            !anonymousDisabledRef.current
-          ) {
-            void signInAsGuest();
+
+          const maybeStartGuest = () => {
+            if (unmounted) return;
+            setAuthReady(true);
+            if (
+              !auth.currentUser &&
+              !explicitAuthInProgressRef.current &&
+              !suppressAutoAnonymousRef.current &&
+              !anonymousDisabledRef.current
+            ) {
+              void signInAsGuest();
+            }
+          };
+
+          if (!redirectSettled) {
+            void redirectPromise.then((resolvedRedirectUser) => {
+              if (!resolvedRedirectUser) {
+                maybeStartGuest();
+              }
+            });
+            return;
           }
+
+          maybeStartGuest();
           return;
         }
 
-        // Skip duplicate verification while signInWithEmail / registerWithEmail owns the claim
+        // Skip duplicate verification while signInWithEmail / signInWithGoogle / redirect owns the claim
         if (explicitAuthInProgressRef.current) {
           return;
         }
@@ -563,6 +600,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
 
     return () => {
+      unmounted = true;
       unsubActivity();
       unsub();
       if (typeof window !== 'undefined') {
@@ -708,6 +746,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return null;
       }
       const claimed = await verifyAndActivateSession(outcome.user, true);
+      if (claimed) {
+        await refreshFirebaseAuthToken(true);
+        void recheckCloudConnection(true);
+      }
       setAuthReady(true);
       return claimed ? outcome.user : null;
     } catch (err) {
@@ -724,7 +766,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       explicitAuthInProgressRef.current = false;
       setAuthBusy(false);
     }
-  }, [verifyAndActivateSession]);
+  }, [recheckCloudConnection, verifyAndActivateSession]);
 
   const resolveMfaSignIn = useCallback(
     async (verificationCode: string): Promise<User | null> => {

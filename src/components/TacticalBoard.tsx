@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Chess } from 'chess.js';
 import type { Square } from 'chess.js';
 import { motion, useReducedMotion } from 'motion/react';
-import { Maximize2, Minimize2 } from 'lucide-react';
+import { Maximize2, Minimize2, ZoomIn, ZoomOut, FlipVertical2 } from 'lucide-react';
 import { ChessPieceSvg, type PieceCode } from './ChessPieces.tsx';
 import { FittedBoardBox } from './FittedBoardBox.tsx';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
@@ -22,6 +22,7 @@ interface TacticalBoardProps {
   lastMove?: { from: string; to: string } | null;
   hintSquares?: { from: string; to: string } | null;
   bestMoveArrow?: { from: string; to: string; color?: string } | null;
+  alternativeMoveArrow?: { from: string; to: string; color?: string } | null;
   evaluationLabel?: string;
   winProbabilityWhite?: number;
   whitePlayerName?: string;
@@ -36,8 +37,12 @@ interface TacticalBoardProps {
   fullscreenPersistKey?: string;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  onFlipBoard?: () => void;
+  flipBoardLabel?: string;
   fullscreenTitle?: string;
   fullscreenHeaderExtra?: React.ReactNode;
+  topBarLeftExtra?: React.ReactNode;
+  bottomControls?: React.ReactNode;
   onMoveAttempt: (from: string, to: string, promotion?: string) => boolean | void;
 }
 
@@ -62,7 +67,10 @@ function squareCenterPercent(
 
 function buildArrowPolygon(
   from: { x: number; y: number },
-  to: { x: number; y: number }
+  to: { x: number; y: number },
+  shaftHalfWidth = 1.25,
+  headHalfWidth = 3.1,
+  headLength = 4.4
 ): { points: string; tip: { x: number; y: number } } | null {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -74,9 +82,6 @@ function buildArrowPolygon(
   const nx = -uy;
   const ny = ux;
 
-  const shaftHalfWidth = 1.25;
-  const headHalfWidth = 3.1;
-  const headLength = 4.4;
   const startTrim = 2.0;
   const endTrim = 1.5;
 
@@ -107,6 +112,7 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   lastMove = null,
   hintSquares = null,
   bestMoveArrow = null,
+  alternativeMoveArrow = null,
   evaluationLabel = '0.00',
   winProbabilityWhite = 50,
   whitePlayerName,
@@ -121,12 +127,17 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   fullscreenPersistKey = 'default',
   isFullscreen,
   onToggleFullscreen,
+  onFlipBoard,
+  flipBoardLabel,
   fullscreenTitle,
   fullscreenHeaderExtra,
+  topBarLeftExtra,
+  bottomControls,
   onMoveAttempt,
 }) => {
   const { language, t } = useLanguage();
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
   const [persistedFullscreen, setPersistedFullscreen, togglePersistedFullscreen] =
     usePersistedBoardFullscreen(fullscreenPersistKey);
   const prefersReducedMotion = useReducedMotion();
@@ -147,23 +158,136 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   useFullscreenBodyScrollLock(activeInternalFullscreen);
 
   const fullscreenCopy = useMemo(() => {
-    const map: Record<SupportedLanguage, { expand: string; collapse: string }> = {
-      ar: { expand: 'تكبير الرقعة', collapse: 'تصغير الرقعة' },
-      en: { expand: 'Expand Board', collapse: 'Exit Fullscreen' },
-      fr: { expand: 'Agrandir', collapse: 'Réduire' },
-      ru: { expand: 'На весь экран', collapse: 'Свернуть' },
-      zh: { expand: '全屏棋盘', collapse: '退出全屏' },
-      pt: { expand: 'Expandir Tabuleiro', collapse: 'Sair da Tela Cheia' },
-      hi: { expand: 'बिसात बड़ा करें', collapse: 'पूर्ण स्क्रीन बंद करें' },
-      id: { expand: 'Perbesar Papan', collapse: 'Keluar Layar Penuh' },
-      es: { expand: 'Ampliar Tablero', collapse: 'Salir de Pantalla Completa' },
-      tr: { expand: 'Tahtayı Büyüt', collapse: 'Tam Ekrandan Çık' },
-      de: { expand: 'Brett vergrößern', collapse: 'Vollbild beenden' },
-      it: { expand: 'Espandi Scacchiera', collapse: 'Esci da Schermo Intero' },
-      fa: { expand: 'بزرگ‌نمایی صفحه', collapse: 'خروج از تمام‌صفحه' },
+    const map: Record<
+      SupportedLanguage,
+      {
+        expand: string;
+        collapse: string;
+        zoomIn: string;
+        zoomOut: string;
+        zoomReset: string;
+        flip: string;
+      }
+    > = {
+      ar: {
+        expand: 'ملء الشاشة',
+        collapse: 'تصغير الرقعة',
+        zoomIn: 'تكبير',
+        zoomOut: 'تصغير',
+        zoomReset: 'إعادة ضبط الحجم',
+        flip: 'قلب الرقعة',
+      },
+      en: {
+        expand: 'Expand Board',
+        collapse: 'Exit Fullscreen',
+        zoomIn: 'Zoom In',
+        zoomOut: 'Zoom Out',
+        zoomReset: 'Reset Zoom',
+        flip: 'Flip Board',
+      },
+      fr: {
+        expand: 'Agrandir',
+        collapse: 'Réduire',
+        zoomIn: 'Zoom +',
+        zoomOut: 'Zoom -',
+        zoomReset: 'Réinitialiser',
+        flip: 'Inverser',
+      },
+      ru: {
+        expand: 'На весь экран',
+        collapse: 'Свернуть',
+        zoomIn: 'Увеличить',
+        zoomOut: 'Уменьшить',
+        zoomReset: 'Сброс масштаба',
+        flip: 'Перевернуть',
+      },
+      zh: {
+        expand: '全屏棋盘',
+        collapse: '退出全屏',
+        zoomIn: '放大',
+        zoomOut: '缩小',
+        zoomReset: '重置缩放',
+        flip: '翻转棋盘',
+      },
+      pt: {
+        expand: 'Expandir Tabuleiro',
+        collapse: 'Sair da Tela Cheia',
+        zoomIn: 'Ampliar',
+        zoomOut: 'Reduzir',
+        zoomReset: 'Redefinir zoom',
+        flip: 'Inverter',
+      },
+      hi: {
+        expand: 'बिसात बड़ा करें',
+        collapse: 'पूर्ण स्क्रीन बंद करें',
+        zoomIn: 'ज़ूम इन',
+        zoomOut: 'ज़ूम आउट',
+        zoomReset: 'रीसेट ज़ूम',
+        flip: 'बिसात पलटें',
+      },
+      id: {
+        expand: 'Perbesar Papan',
+        collapse: 'Keluar Layar Penuh',
+        zoomIn: 'Perbesar',
+        zoomOut: 'Perkecil',
+        zoomReset: 'Reset Zoom',
+        flip: 'Balik Papan',
+      },
+      es: {
+        expand: 'Ampliar Tablero',
+        collapse: 'Salir de Pantalla Completa',
+        zoomIn: 'Acercar',
+        zoomOut: 'Alejar',
+        zoomReset: 'Restablecer zoom',
+        flip: 'Girar Tablero',
+      },
+      tr: {
+        expand: 'Tahtayı Büyüt',
+        collapse: 'Tam Ekrandan Çık',
+        zoomIn: 'Yakınlaştır',
+        zoomOut: 'Uzaklaştır',
+        zoomReset: 'Yakınlaştırmayı sıfırla',
+        flip: 'Tahtayı Çevir',
+      },
+      de: {
+        expand: 'Brett vergrößern',
+        collapse: 'Vollbild beenden',
+        zoomIn: 'Vergrößern',
+        zoomOut: 'Verkleinern',
+        zoomReset: 'Zoom zurücksetzen',
+        flip: 'Brett drehen',
+      },
+      it: {
+        expand: 'Espandi Scacchiera',
+        collapse: 'Esci da Schermo Intero',
+        zoomIn: 'Ingrandisci',
+        zoomOut: 'Riduci',
+        zoomReset: 'Ripristina zoom',
+        flip: 'Ruota Scacchiera',
+      },
+      fa: {
+        expand: 'تمام‌صفحه',
+        collapse: 'خروج از تمام‌صفحه',
+        zoomIn: 'بزرگ‌نمایی',
+        zoomOut: 'کوچک‌نمایی',
+        zoomReset: 'بازنشانی اندازه',
+        flip: 'چرخاندن صفحه',
+      },
     };
     return map[language] ?? map.en;
   }, [language]);
+
+  const handleZoomOut = useCallback(() => {
+    setZoomPercent((prev) => Math.max(70, prev - 10));
+  }, []);
+
+  const handleZoomIn = useCallback(() => {
+    setZoomPercent((prev) => Math.min(130, prev + 10));
+  }, []);
+
+  const handleZoomReset = useCallback(() => {
+    setZoomPercent(100);
+  }, []);
 
   const toggleFullscreen = useCallback(() => {
     if (!enableFullscreen) return;
@@ -256,9 +380,11 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
     const from = squareCenterPercent(target.from, orientation);
     const to = squareCenterPercent(target.to, orientation);
     if (!from || !to) return null;
-    const poly = buildArrowPolygon(from, to);
+    const poly = buildArrowPolygon(from, to, 1.3, 3.2, 4.5);
     if (!poly) return null;
     return {
+      fromSq: target.from,
+      toSq: target.to,
       from,
       to,
       ...poly,
@@ -266,6 +392,29 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
       key: `${target.from}-${target.to}-${target.color ?? 'default'}`,
     };
   }, [bestMoveArrow, hintSquares, orientation, showHintArrow]);
+
+  const altArrowGeom = useMemo(() => {
+    if (!alternativeMoveArrow) return null;
+    if (
+      arrowGeom &&
+      alternativeMoveArrow.from === arrowGeom.fromSq &&
+      alternativeMoveArrow.to === arrowGeom.toSq
+    ) {
+      return null;
+    }
+    const from = squareCenterPercent(alternativeMoveArrow.from, orientation);
+    const to = squareCenterPercent(alternativeMoveArrow.to, orientation);
+    if (!from || !to) return null;
+    const poly = buildArrowPolygon(from, to, 1.05, 2.7, 4.0);
+    if (!poly) return null;
+    return {
+      from,
+      to,
+      ...poly,
+      color: alternativeMoveArrow.color ?? '#3B82F6',
+      key: `alt-${alternativeMoveArrow.from}-${alternativeMoveArrow.to}-${alternativeMoveArrow.color ?? 'blue'}`,
+    };
+  }, [alternativeMoveArrow, arrowGeom, orientation]);
 
   const orderedFiles = useMemo(
     () => (orientation === 'white' ? FILES : [...FILES].reverse()),
@@ -326,21 +475,111 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
     );
   };
 
-  const renderDedicatedToggleBar = (expanded: boolean) => {
-    if (!enableFullscreen || expanded) return null;
-    return (
-      <div className="w-full flex items-center justify-end pb-1">
+  const renderZoomAndViewButtons = (compact: boolean) => (
+    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+      <div
+        className="inline-flex items-center rounded-lg border border-slate-600/70 bg-slate-900/90 overflow-hidden"
+        dir="ltr"
+      >
+        <button
+          type="button"
+          onClick={handleZoomOut}
+          disabled={zoomPercent <= 70}
+          title={fullscreenCopy.zoomOut}
+          aria-label={fullscreenCopy.zoomOut}
+          className={`${
+            compact ? 'min-h-[34px] px-2' : 'min-h-[38px] px-2.5'
+          } inline-flex items-center justify-center text-slate-100 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors touch-manipulation cursor-pointer`}
+        >
+          <ZoomOut className="w-3.5 h-3.5 shrink-0" />
+        </button>
+        <button
+          type="button"
+          onClick={handleZoomReset}
+          title={fullscreenCopy.zoomReset}
+          className={`${
+            compact ? 'min-h-[34px] px-2 text-[11px]' : 'min-h-[38px] px-2.5 text-xs'
+          } font-mono font-bold tabular-nums text-cyan-200 hover:text-white hover:bg-slate-800 border-x border-slate-700/70 transition-colors whitespace-nowrap touch-manipulation cursor-pointer`}
+        >
+          {zoomPercent}%
+        </button>
+        <button
+          type="button"
+          onClick={handleZoomIn}
+          disabled={zoomPercent >= 130}
+          title={fullscreenCopy.zoomIn}
+          aria-label={fullscreenCopy.zoomIn}
+          className={`${
+            compact ? 'min-h-[34px] px-2' : 'min-h-[38px] px-2.5'
+          } inline-flex items-center justify-center text-slate-100 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors touch-manipulation cursor-pointer`}
+        >
+          <ZoomIn className="w-3.5 h-3.5 shrink-0" />
+        </button>
+      </div>
+
+      {onFlipBoard && (
+        <button
+          type="button"
+          onClick={onFlipBoard}
+          title={flipBoardLabel ?? fullscreenCopy.flip}
+          className={`${
+            compact ? 'min-h-[34px] px-2.5 text-[11px]' : 'min-h-[38px] px-3 text-xs'
+          } inline-flex items-center gap-1.5 font-bold rounded-lg bg-slate-900/90 hover:bg-slate-800 text-white border border-slate-600/70 whitespace-nowrap transition-colors touch-manipulation cursor-pointer`}
+        >
+          <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
+          <span>{flipBoardLabel ?? fullscreenCopy.flip}</span>
+        </button>
+      )}
+
+      {enableFullscreen && (
         <button
           type="button"
           data-board-fullscreen-toggle="true"
           onClick={toggleFullscreen}
-          aria-pressed={expanded}
-          title={expanded ? fullscreenCopy.collapse : fullscreenCopy.expand}
-          className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/60 whitespace-nowrap transition-colors touch-manipulation cursor-pointer"
+          aria-pressed={compact}
+          title={compact ? fullscreenCopy.collapse : fullscreenCopy.expand}
+          className={`${
+            compact
+              ? 'min-h-[34px] px-2.5 text-[11px] bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300'
+              : 'min-h-[38px] px-3 text-xs bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/60'
+          } inline-flex items-center gap-1.5 font-bold rounded-lg whitespace-nowrap transition-colors touch-manipulation cursor-pointer`}
         >
-          <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-          <span>{fullscreenCopy.expand}</span>
+          {compact ? (
+            <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span>{compact ? fullscreenCopy.collapse : fullscreenCopy.expand}</span>
         </button>
+      )}
+    </div>
+  );
+
+  const renderDedicatedToggleBar = (expanded: boolean) => {
+    if (expanded) return null;
+    if (!enableFullscreen && !onFlipBoard && !topBarLeftExtra) return null;
+    return (
+      <div className="w-full px-2.5 py-2 rounded-xl border border-slate-700/75 bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          {topBarLeftExtra ? (
+            topBarLeftExtra
+          ) : (
+            <span className="text-xs font-semibold text-slate-200 whitespace-nowrap">
+              {t.turnPrefix}{' '}
+              <strong className="text-white">{turn === 'w' ? t.whiteName : t.blackName}</strong>
+            </span>
+          )}
+          {showEvalBar && (
+            <span
+              className="text-xs font-mono font-bold text-cyan-200 tabular-nums"
+              dir="ltr"
+            >
+              {evaluationLabel}
+            </span>
+          )}
+        </div>
+
+        {renderZoomAndViewButtons(false)}
       </div>
     );
   };
@@ -352,14 +591,14 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
     const bottomSide: 'w' | 'b' = orientation === 'white' ? 'w' : 'b';
     const stageBaseWidth = showEvalBar
       ? isOversized
-        ? 620
+        ? 640
         : 540
       : isOversized
-      ? 580
+      ? 600
       : 500;
 
     const fullscreenTopEdgeBar = expanded ? (
-      <div className="w-full px-2 py-1 rounded-t-xl border border-b-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-wrap items-center justify-between gap-1.5">
+      <div className="w-full px-2.5 py-1.5 rounded-t-xl border border-b-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           {fullscreenTitle && (
             <span className="text-[11px] sm:text-xs font-bold text-white truncate max-w-[180px] sm:max-w-[260px]">
@@ -379,20 +618,9 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           {fullscreenHeaderExtra}
-          {enableFullscreen && (
-            <button
-              type="button"
-              data-board-fullscreen-toggle="true"
-              onClick={toggleFullscreen}
-              aria-pressed={true}
-              className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 whitespace-nowrap transition-colors touch-manipulation cursor-pointer"
-            >
-              <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-              <span>{fullscreenCopy.collapse}</span>
-            </button>
-          )}
+          {renderZoomAndViewButtons(true)}
         </div>
       </div>
     ) : undefined;
@@ -403,7 +631,7 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
           className={
             expanded
               ? 'w-full h-full min-h-0 p-0 m-0 flex flex-col items-center justify-center overflow-hidden'
-              : 'w-full flex flex-col items-center gap-1.5'
+              : 'w-full flex flex-col items-center gap-2'
           }
         >
           {renderDedicatedToggleBar(expanded)}
@@ -411,9 +639,10 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
           <FittedBoardBox
             fitMode={expanded ? 'contain' : 'bounded'}
             baseWidth={stageBaseWidth}
-            maxScale={expanded ? 5 : boardSize === 'large' ? 2.2 : 1.5}
+            maxScale={expanded ? 5 : boardSize === 'large' ? 2.4 : 1.6}
             minScale={0.25}
-            maxViewportHeightRatio={boardSize === 'large' ? 0.84 : 0.78}
+            maxViewportHeightRatio={boardSize === 'large' ? 0.78 : 0.74}
+            zoomScale={zoomPercent / 100}
             padding={0}
             topEdgeBar={fullscreenTopEdgeBar}
           >
@@ -566,37 +795,67 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
                   })}
                 </div>
 
-                {arrowGeom && (
+                {(arrowGeom || altArrowGeom) && (
                   <svg
                     viewBox="0 0 100 100"
                     className="absolute inset-0 w-full h-full pointer-events-none z-30"
                     aria-hidden="true"
                   >
-                    <motion.g
-                      key={arrowGeom.key}
-                      initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.94 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                      style={{ transformOrigin: `${arrowGeom.from.x}% ${arrowGeom.from.y}%` }}
-                    >
-                      <circle
-                        cx={arrowGeom.to.x}
-                        cy={arrowGeom.to.y}
-                        r="4.8"
-                        fill="none"
-                        stroke={arrowGeom.color}
-                        strokeOpacity="0.55"
-                        strokeWidth="0.7"
-                      />
-                      <polygon
-                        points={arrowGeom.points}
-                        fill={arrowGeom.color}
-                        fillOpacity="0.88"
-                        stroke="#022C22"
-                        strokeWidth="0.45"
-                        strokeLinejoin="round"
-                      />
-                    </motion.g>
+                    {altArrowGeom && (
+                      <motion.g
+                        key={altArrowGeom.key}
+                        initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.94 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                        style={{ transformOrigin: `${altArrowGeom.from.x}% ${altArrowGeom.from.y}%` }}
+                      >
+                        <circle
+                          cx={altArrowGeom.to.x}
+                          cy={altArrowGeom.to.y}
+                          r="4.4"
+                          fill="none"
+                          stroke="#60A5FA"
+                          strokeOpacity="0.65"
+                          strokeWidth="0.65"
+                        />
+                        <polygon
+                          points={altArrowGeom.points}
+                          fill={altArrowGeom.color}
+                          fillOpacity="0.82"
+                          stroke="#0F172A"
+                          strokeWidth="0.45"
+                          strokeLinejoin="round"
+                        />
+                      </motion.g>
+                    )}
+
+                    {arrowGeom && (
+                      <motion.g
+                        key={arrowGeom.key}
+                        initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.94 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                        style={{ transformOrigin: `${arrowGeom.from.x}% ${arrowGeom.from.y}%` }}
+                      >
+                        <circle
+                          cx={arrowGeom.to.x}
+                          cy={arrowGeom.to.y}
+                          r="4.8"
+                          fill="none"
+                          stroke={arrowGeom.color}
+                          strokeOpacity="0.6"
+                          strokeWidth="0.7"
+                        />
+                        <polygon
+                          points={arrowGeom.points}
+                          fill={arrowGeom.color}
+                          fillOpacity="0.9"
+                          stroke="#022C22"
+                          strokeWidth="0.45"
+                          strokeLinejoin="round"
+                        />
+                      </motion.g>
+                    )}
                   </svg>
                 )}
               </div>
@@ -632,6 +891,12 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
               )}
             </div>
           </FittedBoardBox>
+
+          {!expanded && bottomControls && (
+            <div className="w-full pt-1.5 border-t border-slate-700/50">
+              {bottomControls}
+            </div>
+          )}
         </div>
 
         {/* Floating dragged piece overlay rendered outside FittedBoardBox CSS transform for exact fixed viewport coordinates */}

@@ -9,11 +9,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Crown,
-  FlipVertical2,
   Lightbulb,
   Loader2,
   MessageSquareText,
-  Minimize2,
   Navigation,
   Pause,
   Play,
@@ -1455,6 +1453,8 @@ export const ChessOpeningsPanel: React.FC = () => {
             fullscreenPersistKey="openings"
             isFullscreen={false}
             onToggleFullscreen={toggleFullscreenBoard}
+            onFlipBoard={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
+            flipBoardLabel={t.openingsFlipBtn}
             lastMove={
               practiceMode === 'continueGame'
                 ? contLastMove
@@ -1485,242 +1485,223 @@ export const ChessOpeningsPanel: React.FC = () => {
               practiceMode === 'continueGame' &&
               (isCoachThinking || Boolean(contGameOverKey) || contTurn !== playerSide)
             }
+            bottomControls={
+              practiceMode === 'theory' ? (
+                <div className="space-y-2.5">
+                  {/* Progress Bar + Speed Selector */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs">
+                    <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                      <div className="h-1.5 flex-1 rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-cyan-400 transition-all duration-300"
+                          style={{ width: `${playbackProgressPct}%` }}
+                        />
+                      </div>
+                      <span className="font-mono text-cyan-200 tabular-nums shrink-0" dir="ltr">
+                        {playbackProgressPct}%
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <span className="text-slate-300 font-semibold">{cCopy.playbackSpeedLabel}:</span>
+                      {(
+                        [
+                          [1050, '1.0s'],
+                          [1750, '1.8s'],
+                          [2600, '2.6s'],
+                        ] as const
+                      ).map(([ms, label]) => (
+                        <button
+                          key={ms}
+                          type="button"
+                          onClick={() => setPlaybackSpeedMs(ms)}
+                          className={`px-2 py-0.5 text-[11px] font-mono font-bold rounded border transition-colors cursor-pointer ${
+                            playbackSpeedMs === ms
+                              ? 'bg-cyan-400 text-slate-950 border-cyan-300'
+                              : 'bg-slate-900/50 text-slate-200 border-slate-600/60 hover:bg-slate-800'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {(isAutoPlaying || autoPlayCompleted) && (
+                    <div
+                      className={`px-3 py-1.5 rounded-md border text-[11px] sm:text-xs font-semibold flex items-center gap-2 ${
+                        isAutoPlaying
+                          ? 'bg-cyan-500/15 border-cyan-400/55 text-cyan-100'
+                          : 'bg-emerald-500/15 border-emerald-400/55 text-emerald-100'
+                      }`}
+                    >
+                      {isAutoPlaying ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                      )}
+                      <span>
+                        {isAutoPlaying ? cCopy.playbackStatusRunning : cCopy.playbackStatusCompleted}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoPlayCompleted(false);
+                        handleResetTheory();
+                      }}
+                      disabled={stepIndex === 0}
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md bg-slate-900/55 hover:bg-slate-800 text-white border border-slate-400/45 whitespace-nowrap transition-colors disabled:opacity-45 touch-manipulation cursor-pointer"
+                    >
+                      <SkipBack className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.openingsResetBtn}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handlePrevTheory}
+                      disabled={stepIndex === 0}
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md bg-slate-900/55 hover:bg-slate-800 text-white border border-slate-400/45 whitespace-nowrap transition-colors disabled:opacity-45 touch-manipulation cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.openingsPrevBtn}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleNextTheory}
+                      disabled={stepIndex >= timeline.length - 1}
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300 whitespace-nowrap transition-colors disabled:opacity-45 touch-manipulation cursor-pointer"
+                    >
+                      <span>{t.openingsNextBtn}</span>
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isAutoPlaying) {
+                          setIsAutoPlaying(false);
+                        } else {
+                          startNonStopOpeningShowcase();
+                        }
+                      }}
+                      aria-pressed={isAutoPlaying}
+                      className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md border whitespace-nowrap transition-colors touch-manipulation cursor-pointer ${
+                        isAutoPlaying
+                          ? 'bg-amber-400 text-slate-950 border-amber-300'
+                          : 'bg-slate-900/55 hover:bg-slate-800 text-white border-slate-400/45'
+                      }`}
+                    >
+                      {isAutoPlaying ? (
+                        <Pause className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Play className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{isAutoPlaying ? t.openingsPauseBtn : t.openingsAutoPlayBtn}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowNextArrow((v) => !v)}
+                      aria-pressed={showNextArrow}
+                      className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md border whitespace-nowrap transition-colors touch-manipulation cursor-pointer ${
+                        showNextArrow
+                          ? 'bg-emerald-400 text-slate-950 border-emerald-300 shadow-sm'
+                          : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border-emerald-400/55'
+                      }`}
+                    >
+                      <Navigation className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.openingsArrowBtn}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-200">{cCopy.coachLevelLabel}:</span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {COACH_ELO_LEVELS.map((eloVal) => (
+                        <button
+                          key={eloVal}
+                          type="button"
+                          onClick={() => setCoachElo(eloVal)}
+                          className={`px-2 py-1 text-[11px] font-mono font-bold rounded border transition-colors cursor-pointer ${
+                            coachElo === eloVal
+                              ? 'bg-cyan-400 text-slate-950 border-cyan-300'
+                              : 'bg-slate-900/50 text-slate-200 border-slate-500/50 hover:bg-slate-800'
+                          }`}
+                        >
+                          {eloVal}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleUndoContinuation}
+                      disabled={contLog.length === 0 || isCoachThinking}
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md bg-slate-900/55 hover:bg-slate-800 text-white border border-slate-400/50 whitespace-nowrap transition-colors disabled:opacity-45 touch-manipulation cursor-pointer"
+                    >
+                      <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{cCopy.undoMoveBtn}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleHintInContinuation}
+                      disabled={Boolean(contGameOverKey) || isCoachThinking}
+                      className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md border whitespace-nowrap transition-colors disabled:opacity-45 touch-manipulation cursor-pointer ${
+                        showCoachHintNote
+                          ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                          : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border-emerald-400/60'
+                      }`}
+                    >
+                      <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                      <span>{cCopy.hintExplainBtn}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleSwitchPlayerSide}
+                      disabled={isCoachThinking || Boolean(contGameOverKey)}
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md bg-slate-900/55 hover:bg-slate-800 text-cyan-200 border border-slate-400/50 whitespace-nowrap transition-colors disabled:opacity-45 touch-manipulation cursor-pointer"
+                    >
+                      <Swords className="w-3.5 h-3.5 shrink-0" />
+                      <span>{cCopy.switchSideBtn}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        startContinuationFromStep(
+                          contStartFen,
+                          contStartPly,
+                          playerSide,
+                          null,
+                          null
+                        )
+                      }
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md bg-slate-900/55 hover:bg-slate-800 text-white border border-slate-400/50 whitespace-nowrap transition-colors touch-manipulation cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span>{cCopy.restartGameBtn}</span>
+                    </button>
+                  </div>
+                </div>
+              )
+            }
             onMoveAttempt={(f, to, promo) =>
               practiceMode === 'continueGame'
                 ? handleContinuationMoveAttempt(f, to, promo)
                 : handleTheoryMoveAttempt(f, to, promo)
             }
           />
-
-          {practiceMode === 'theory' ? (
-            /* Theory Stepper & Non-Stop Opening Playback Controls */
-            <div className="space-y-2.5 pt-1">
-              {/* Progress Bar + Speed Selector */}
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs">
-                <div className="flex items-center gap-2 flex-1 min-w-[180px]">
-                  <div className="h-1.5 flex-1 rounded-full bg-slate-800 overflow-hidden">
-                    <div
-                      className="h-full bg-cyan-400 transition-all duration-300"
-                      style={{ width: `${playbackProgressPct}%` }}
-                    />
-                  </div>
-                  <span className="font-mono text-cyan-200 tabular-nums shrink-0" dir="ltr">
-                    {playbackProgressPct}%
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1">
-                  <span className="text-slate-300 font-semibold">{cCopy.playbackSpeedLabel}:</span>
-                  {(
-                    [
-                      [1050, '1.0s'],
-                      [1750, '1.8s'],
-                      [2600, '2.6s'],
-                    ] as const
-                  ).map(([ms, label]) => (
-                    <button
-                      key={ms}
-                      type="button"
-                      onClick={() => setPlaybackSpeedMs(ms)}
-                      className={`px-2 py-0.5 text-[11px] font-mono font-bold rounded border transition-colors cursor-pointer ${
-                        playbackSpeedMs === ms
-                          ? 'bg-cyan-400 text-slate-950 border-cyan-300'
-                          : 'bg-slate-900/50 text-slate-200 border-slate-600/60 hover:bg-slate-800'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {(isAutoPlaying || autoPlayCompleted) && (
-                <div
-                  className={`px-3 py-1.5 rounded-md border text-[11px] sm:text-xs font-semibold flex items-center gap-2 ${
-                    isAutoPlaying
-                      ? 'bg-cyan-500/15 border-cyan-400/55 text-cyan-100'
-                      : 'bg-emerald-500/15 border-emerald-400/55 text-emerald-100'
-                  }`}
-                >
-                  {isAutoPlaying ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300 shrink-0" />
-                  ) : (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                  )}
-                  <span>
-                    {isAutoPlaying ? cCopy.playbackStatusRunning : cCopy.playbackStatusCompleted}
-                  </span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 sm:gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAutoPlayCompleted(false);
-                    handleResetTheory();
-                  }}
-                  disabled={stepIndex === 0}
-                  className="min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/45 transition-colors disabled:opacity-45 touch-manipulation"
-                >
-                  <SkipBack className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t.openingsResetBtn}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handlePrevTheory}
-                  disabled={stepIndex === 0}
-                  className="min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/45 transition-colors disabled:opacity-45 touch-manipulation"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t.openingsPrevBtn}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleNextTheory}
-                  disabled={stepIndex >= timeline.length - 1}
-                  className="min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300 transition-colors disabled:opacity-45 touch-manipulation"
-                >
-                  <span>{t.openingsNextBtn}</span>
-                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isAutoPlaying) {
-                      setIsAutoPlaying(false);
-                    } else {
-                      startNonStopOpeningShowcase();
-                    }
-                  }}
-                  aria-pressed={isAutoPlaying}
-                  className={`min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md border transition-colors touch-manipulation ${
-                    isAutoPlaying
-                      ? 'bg-amber-400 text-slate-950 border-amber-300'
-                      : 'bg-slate-900/35 hover:bg-slate-800/65 text-white border-slate-400/45'
-                  }`}
-                >
-                  {isAutoPlaying ? (
-                    <Pause className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <Play className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>{isAutoPlaying ? t.openingsPauseBtn : t.openingsAutoPlayBtn}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowNextArrow((v) => !v)}
-                  aria-pressed={showNextArrow}
-                  className={`min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md border transition-colors touch-manipulation ${
-                    showNextArrow
-                      ? 'bg-emerald-400 text-slate-950 border-emerald-300 shadow-sm'
-                      : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-100 border-emerald-400/55'
-                  }`}
-                >
-                  <Navigation className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t.openingsArrowBtn}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-                  className="min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/35 hover:bg-slate-800/65 text-white border border-slate-400/45 transition-colors touch-manipulation"
-                >
-                  <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t.openingsFlipBtn}</span>
-                </button>
-              </div>
-            </div>
-          ) : (
-            /* Continuation Mode Controls (Complete the Match vs Coach + Written Notes) */
-            <div className="space-y-2.5 pt-1">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-slate-200">{cCopy.coachLevelLabel}:</span>
-                <div className="flex flex-wrap items-center gap-1">
-                  {COACH_ELO_LEVELS.map((eloVal) => (
-                    <button
-                      key={eloVal}
-                      type="button"
-                      onClick={() => setCoachElo(eloVal)}
-                      className={`px-2 py-1 text-[11px] font-mono font-bold rounded border transition-colors ${
-                        coachElo === eloVal
-                          ? 'bg-cyan-400 text-slate-950 border-cyan-300'
-                          : 'bg-slate-900/50 text-slate-200 border-slate-500/50 hover:bg-slate-800'
-                      }`}
-                    >
-                      {eloVal}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2">
-                <button
-                  type="button"
-                  onClick={handleUndoContinuation}
-                  disabled={contLog.length === 0 || isCoachThinking}
-                  className="inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/45 hover:bg-slate-800 text-white border border-slate-400/50 transition-colors disabled:opacity-45"
-                >
-                  <Undo2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>{cCopy.undoMoveBtn}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleToggleHintInContinuation}
-                  disabled={Boolean(contGameOverKey) || isCoachThinking}
-                  className={`inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md border transition-colors disabled:opacity-45 ${
-                    showCoachHintNote
-                      ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-                      : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border-emerald-400/60'
-                  }`}
-                >
-                  <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-                  <span>{cCopy.hintExplainBtn}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleSwitchPlayerSide}
-                  disabled={isCoachThinking || Boolean(contGameOverKey)}
-                  className="inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/45 hover:bg-slate-800 text-cyan-200 border border-slate-400/50 transition-colors disabled:opacity-45"
-                >
-                  <Swords className="w-3.5 h-3.5 shrink-0" />
-                  <span>{cCopy.switchSideBtn}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    startContinuationFromStep(
-                      contStartFen,
-                      contStartPly,
-                      playerSide,
-                      null,
-                      null
-                    )
-                  }
-                  className="inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/45 hover:bg-slate-800 text-white border border-slate-400/50 transition-colors"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                  <span>{cCopy.restartGameBtn}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-                  className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-md bg-slate-900/45 hover:bg-slate-800 text-white border border-slate-400/50 transition-colors"
-                >
-                  <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t.openingsFlipBtn}</span>
-                </button>
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Right: Detailed Written Position Explanation + Full Opening Walkthrough + Strategic Plans */}
@@ -2140,6 +2121,8 @@ export const ChessOpeningsPanel: React.FC = () => {
                     fullscreenPersistKey="openings"
                     isFullscreen={true}
                     onToggleFullscreen={() => setIsFullscreenBoard(false)}
+                    onFlipBoard={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
+                    flipBoardLabel={t.openingsFlipBtn}
                     fullscreenTitle={`${activeOpening.eco} · ${openingCopy.name} (${stepIndex}/${activeOpening.moves.length})`}
                     fullscreenHeaderExtra={
                       <>
@@ -2151,7 +2134,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                                 if (isAutoPlaying) setIsAutoPlaying(false);
                                 else startNonStopOpeningShowcase();
                               }}
-                              className={`min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md border touch-manipulation cursor-pointer ${
+                              className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer ${
                                 isAutoPlaying
                                   ? 'bg-amber-400 text-slate-950 border-amber-300'
                                   : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-cyan-300'
@@ -2168,7 +2151,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                               type="button"
                               onClick={handlePrevTheory}
                               disabled={stepIndex === 0}
-                              className="min-h-[32px] px-2 py-0.5 text-[11px] font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 touch-manipulation cursor-pointer"
+                              className="min-h-[34px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer"
                             >
                               {t.openingsPrevBtn}
                             </button>
@@ -2176,7 +2159,7 @@ export const ChessOpeningsPanel: React.FC = () => {
                               type="button"
                               onClick={handleNextTheory}
                               disabled={stepIndex >= timeline.length - 1}
-                              className="min-h-[32px] px-2 py-0.5 text-[11px] font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 disabled:opacity-45 touch-manipulation cursor-pointer"
+                              className="min-h-[34px] px-2.5 py-1 text-xs font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 whitespace-nowrap disabled:opacity-45 touch-manipulation cursor-pointer"
                             >
                               {t.openingsNextBtn}
                             </button>
@@ -2185,18 +2168,9 @@ export const ChessOpeningsPanel: React.FC = () => {
 
                         <button
                           type="button"
-                          onClick={() => setOrientation((prev) => (prev === 'white' ? 'black' : 'white'))}
-                          className="min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 touch-manipulation cursor-pointer"
-                        >
-                          <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>{t.openingsFlipBtn}</span>
-                        </button>
-
-                        <button
-                          type="button"
                           onClick={() => setShowMobileNotes((v) => !v)}
                           aria-pressed={showMobileNotes}
-                          className={`lg:hidden min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md border touch-manipulation cursor-pointer ${
+                          className={`lg:hidden min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md border whitespace-nowrap touch-manipulation cursor-pointer ${
                             showMobileNotes
                               ? 'bg-emerald-400 text-slate-950 border-emerald-300'
                               : 'bg-slate-800 text-slate-200 border-slate-600'

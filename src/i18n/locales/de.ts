@@ -315,6 +315,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'Trainer',
   tabPuzzles: 'Aufgaben Lösen',
   tabTraps: 'Schachfallen',
+  tabBestMove: 'Bester Zug',
   tabKeyVault: 'Schlüsseltresor',
 
   coachTitle: 'Interaktiver Taktik-Trainer',
@@ -396,7 +397,7 @@ def analyze_and_explain(uci_move):
   puzzlesEngineAnalyzing: 'Berechne Varianten...',
   puzzlesEngineDepthLabel: 'Tiefe:',
   puzzlesEngineLinesLabel: 'Varianten:',
-  puzzlesEngineArrowBtn: 'Pfeil Bester Zug',
+  puzzlesEngineArrowBtn: 'Bester Zug',
   puzzlesExplanationTitle: 'Ausführliche Strategische & Taktische Erklärung',
   puzzlesStrategicIdeaLabel: 'Strategische Idee',
   puzzlesCounterplayLabel: 'Warum Passive Züge Scheitern',
@@ -536,4 +537,9 @@ def analyze_and_explain(uci_move):
   keyVaultStatusGrace: 'Übergangsfrist',
   keyVaultStatusRetired: 'Ausgemustert & Gelöscht',
   keyVaultAuditTitle: 'Schlüsselrotations- & Epochen-Prüfprotokoll',
+  boardZoomIn: 'Vergrößern',
+  boardZoomOut: 'Verkleinern',
+  boardZoomReset: 'Zoom zurücksetzen',
+  bestMoveArrowLegend: 'Grün: Bester Zug',
+  alternativeMoveArrowLegend: 'Blau: Alternativer Zug',
 };

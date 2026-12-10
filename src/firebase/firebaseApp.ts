@@ -130,8 +130,11 @@ function isEmbeddedIframeContext(): boolean {
   }
 }
 
+let forceLongPollingOverride = false;
+
 function createResilientFirestore(forceLongPolling = false): Firestore {
-  const useForceLongPolling = forceLongPolling || isEmbeddedIframeContext();
+  const useForceLongPolling =
+    forceLongPolling || forceLongPollingOverride || isEmbeddedIframeContext();
   try {
     return initializeFirestore(
       app,
@@ -518,19 +521,30 @@ export async function refreshFirestoreConnection(force = true): Promise<boolean>
 
   const task = (async (): Promise<boolean> => {
     try {
+      if (force && !poisonedDbInstances.has(db)) {
+        await enableNetwork(db).catch(() => undefined);
+      }
       const firstProbe = await measureFirestoreConnection(force);
       if (firstProbe.reachable) {
         void flushFirestorePendingWrites();
         return true;
       }
-      if (firstProbe.errorReason === 'firestore-internal-assertion' || poisonedDbInstances.has(db)) {
+      const reason = firstProbe.errorReason || '';
+      const lowerReason = reason.toLowerCase();
+      if (reason === 'firestore-internal-assertion' || poisonedDbInstances.has(db)) {
         await resetFirestoreInstance();
       } else if (
-        firstProbe.errorReason === 'unavailable' ||
-        firstProbe.errorReason === 'failed-precondition' ||
-        firstProbe.errorReason?.toLowerCase().includes('offline')
+        reason === 'unavailable' ||
+        reason === 'failed-precondition' ||
+        lowerReason.startsWith('timeout-') ||
+        lowerReason.includes('offline')
       ) {
         await enableNetwork(db).catch(() => undefined);
+        if (lowerReason.startsWith('timeout-') && !forceLongPollingOverride && !isEmbeddedIframeContext()) {
+          // Fallback to explicit long-polling if top-level WebChannel transport stalls
+          forceLongPollingOverride = true;
+          await resetFirestoreInstance();
+        }
       }
       const retryProbe = await measureFirestoreConnection(true);
       if (retryProbe.reachable) {
@@ -859,6 +873,44 @@ export const FIREBASE_FIRESTORE_REGION = (
 export const FIREBASE_AUTH_DOMAIN = firebaseConfig.authDomain;
 export const FIREBASE_OAUTH_CLIENT_ID = firebaseConfig.oAuthClientId;
 export const ANDROID_PACKAGE_ID = 'com.hemza.aichess';
+
+export function getFirebaseRedirectDiagnostics(): {
+  projectId: string;
+  authDomain: string;
+  handlerUrl: string;
+  webAppHandlerUrl: string;
+  androidCallbackUri: string;
+  oAuthClientId: string;
+  activeHostname: string;
+  activeOrigin: string;
+  consoleProvidersUrl: string;
+  consoleDomainsUrl: string;
+} {
+  const cleanDomain = (FIREBASE_AUTH_DOMAIN || `${FIREBASE_PROJECT_ID}.firebaseapp.com`)
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
+  const activeHostname =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : 'localhost';
+  const activeOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : `https://${activeHostname}`;
+  return {
+    projectId: FIREBASE_PROJECT_ID,
+    authDomain: cleanDomain,
+    handlerUrl: `https://${cleanDomain}/__/auth/handler`,
+    webAppHandlerUrl: `https://${FIREBASE_PROJECT_ID}.web.app/__/auth/handler`,
+    androidCallbackUri: `${ANDROID_PACKAGE_ID}://auth-complete`,
+    oAuthClientId: (FIREBASE_OAUTH_CLIENT_ID || '').trim(),
+    activeHostname,
+    activeOrigin,
+    consoleProvidersUrl: `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`,
+    consoleDomainsUrl: `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`,
+  };
+}
 
 export function getOAuthConfigurationStatus(): {
   projectId: string;

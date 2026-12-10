@@ -315,6 +315,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'Entrenador',
   tabPuzzles: 'Resolver Problemas',
   tabTraps: 'Trampas',
+  tabBestMove: 'Mejor Jugada',
   tabKeyVault: 'Bóveda de Claves',
 
   coachTitle: 'Entrenador Interactivo de Tácticas',
@@ -396,7 +397,7 @@ def analyze_and_explain(uci_move):
   puzzlesEngineAnalyzing: 'Calculando variantes...',
   puzzlesEngineDepthLabel: 'Profundidad:',
   puzzlesEngineLinesLabel: 'Líneas:',
-  puzzlesEngineArrowBtn: 'Flecha Mejor Jugada',
+  puzzlesEngineArrowBtn: 'Mejor Jugada',
   puzzlesExplanationTitle: 'Explicación Estratégica y Táctica Detallada',
   puzzlesStrategicIdeaLabel: 'Idea Estratégica',
   puzzlesCounterplayLabel: 'Por qué Fallan Alternativas Pasivas',
@@ -536,4 +537,9 @@ def analyze_and_explain(uci_move):
   keyVaultStatusGrace: 'Ventana de Gracia',
   keyVaultStatusRetired: 'Retirada y Borrada',
   keyVaultAuditTitle: 'Registro de Auditoría y Linaje de Claves',
+  boardZoomIn: 'Acercar',
+  boardZoomOut: 'Alejar',
+  boardZoomReset: 'Restablecer zoom',
+  bestMoveArrowLegend: 'Verde: Mejor jugada',
+  alternativeMoveArrowLegend: 'Azul: Jugada alternativa',
 };

@@ -15,6 +15,8 @@ export interface FittedBoardBoxProps {
   maxViewportHeightRatio?: number;
   /** Safety padding (px) reserved inside the outer container when measuring available space. */
   padding?: number;
+  /** Optional multiplier (e.g. 0.7..1.35) for user-controlled zoom without horizontal overflow. */
+  zoomScale?: number;
   /** Optional toolbar rendered flush directly above the top edge of the scaled board stage. */
   topEdgeBar?: React.ReactNode;
   className?: string;
@@ -36,6 +38,7 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
   minScale = 0.2,
   maxViewportHeightRatio = 0.82,
   padding = 0,
+  zoomScale = 1,
   topEdgeBar,
   className = '',
   contentClassName = '',
@@ -57,10 +60,18 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
       return;
     }
 
+    const normalizedZoom = Number.isFinite(zoomScale)
+      ? Math.max(0.65, Math.min(1.4, zoomScale))
+      : 1;
+
     const availW = Math.max(1, container.clientWidth - padding * 2);
+    const effectiveHeightRatio =
+      fitMode === 'bounded' && normalizedZoom > 1
+        ? Math.min(1.12, maxViewportHeightRatio * normalizedZoom)
+        : maxViewportHeightRatio;
     const viewportBoundH =
       typeof window !== 'undefined' && window.innerHeight > 0
-        ? window.innerHeight * maxViewportHeightRatio
+        ? window.innerHeight * effectiveHeightRatio
         : availW;
 
     const topBarH = topBarRef.current ? topBarRef.current.offsetHeight : 0;
@@ -73,8 +84,14 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
     const natW = Math.max(1, content.offsetWidth);
     const natH = Math.max(1, content.offsetHeight);
 
-    const rawScale = Math.min(availW / natW, availH / natH);
-    const clampedScale = Math.max(minScale, Math.min(maxScale, rawScale));
+    const rawFitScale = Math.min(availW / natW, availH / natH);
+    const zoomedScale =
+      normalizedZoom < 1
+        ? rawFitScale * normalizedZoom
+        : fitMode === 'contain'
+        ? rawFitScale
+        : Math.min(availW / natW, rawFitScale * (normalizedZoom > 1 ? 1 + (normalizedZoom - 1) * 0.65 : 1));
+    const clampedScale = Math.max(minScale, Math.min(maxScale, zoomedScale));
     const roundedScale = Math.round(clampedScale * 10000) / 10000;
     const scaledWidth = Math.max(1, Math.round(natW * roundedScale));
     const scaledHeight = Math.max(1, Math.round(natH * roundedScale));
@@ -96,7 +113,7 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
         containerWidth: availW,
       };
     });
-  }, [fitMode, maxScale, maxViewportHeightRatio, minScale, padding]);
+  }, [fitMode, maxScale, maxViewportHeightRatio, minScale, padding, zoomScale]);
 
   useLayoutEffect(() => {
     recompute();

@@ -314,6 +314,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'مربی',
   tabPuzzles: 'حل معما',
   tabTraps: 'تله‌های شطرنج',
+  tabBestMove: 'بهترین حرکت',
   tabKeyVault: 'گاوصندوق کلید',
 
   coachTitle: 'مربی تعاملی تاکتیک‌ها',
@@ -393,7 +394,7 @@ def analyze_and_explain(uci_move):
   puzzlesEngineAnalyzing: 'در حال محاسبه شاخه‌ها...',
   puzzlesEngineDepthLabel: 'عمق:',
   puzzlesEngineLinesLabel: 'شاخه‌ها:',
-  puzzlesEngineArrowBtn: 'فلش بهترین حرکت',
+  puzzlesEngineArrowBtn: 'بهترین حرکت',
   puzzlesExplanationTitle: 'توضیح دقیق راهبردی و تاکتیکی',
   puzzlesStrategicIdeaLabel: 'ایده راهبردی',
   puzzlesCounterplayLabel: 'چرا گزینه‌های منفعل شکست می‌خورند',
@@ -524,4 +525,9 @@ def analyze_and_explain(uci_move):
   keyVaultStatusGrace: 'بازه ارفاق',
   keyVaultStatusRetired: 'بازنشسته و پاک‌شده',
   keyVaultAuditTitle: 'گزارش ممیزی دوره‌ها و زنجیره چرخش کلید',
+  boardZoomIn: 'بزرگ‌نمایی',
+  boardZoomOut: 'کوچک‌نمایی',
+  boardZoomReset: 'بازنشانی اندازه',
+  bestMoveArrowLegend: 'سبز: بهترین حرکت',
+  alternativeMoveArrowLegend: 'آبی: حرکت جایگزین',
 };

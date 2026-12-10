@@ -314,6 +314,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'Pelatih',
   tabPuzzles: 'Pecahkan Teka-teki',
   tabTraps: 'Jebakan Catur',
+  tabBestMove: 'Langkah Terbaik',
   tabKeyVault: 'Brankas Kunci',
 
   coachTitle: 'Pelatih Taktik Interaktif',
@@ -393,7 +394,7 @@ def analyze_and_explain(uci_move):
   puzzlesEngineAnalyzing: 'Menghitung variasi...',
   puzzlesEngineDepthLabel: 'Kedalaman:',
   puzzlesEngineLinesLabel: 'Variasi:',
-  puzzlesEngineArrowBtn: 'Panah Langkah Terbaik',
+  puzzlesEngineArrowBtn: 'Langkah Terbaik',
   puzzlesExplanationTitle: 'Penjelasan Strategis & Taktis Mendalam',
   puzzlesStrategicIdeaLabel: 'Ide Strategis',
   puzzlesCounterplayLabel: 'Mengapa Alternatif Pasif Gagal',
@@ -524,4 +525,9 @@ def analyze_and_explain(uci_move):
   keyVaultStatusGrace: 'Masa Tenggang',
   keyVaultStatusRetired: 'Pensiun & Dihapus',
   keyVaultAuditTitle: 'Log Audit Epoch & Silsilah Rotasi Kunci',
+  boardZoomIn: 'Perbesar',
+  boardZoomOut: 'Perkecil',
+  boardZoomReset: 'Reset Zoom',
+  bestMoveArrowLegend: 'Hijau: Langkah Terbaik',
+  alternativeMoveArrowLegend: 'Biru: Langkah Alternatif',
 };
