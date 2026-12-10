@@ -77,6 +77,7 @@ import {
   useOnlineStatus,
   type MultiCloudConfig,
 } from '../utils/networkAndServer.ts';
+import { resolveLiveAppHostname } from '../firebase/firebaseApp.ts';
 import type { User } from 'firebase/auth';
 import {
   OnlineChessWsClient,
@@ -3159,7 +3160,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     if (!authError) return;
     const code = authErrorInfo?.code;
     if (code === 'auth/unauthorized-domain') {
-      setErrorBanner(inlineLabels.authErrors.unauthorizedDomain(authErrorInfo?.hostname || 'localhost'));
+      setErrorBanner(
+        inlineLabels.authErrors.unauthorizedDomain(authErrorInfo?.hostname || resolveLiveAppHostname())
+      );
     } else if (code === 'auth/mobile-bridge-unconfigured') {
       setErrorBanner(inlineLabels.authErrors.mobileBridgeUnconfigured);
     } else if (code === 'auth/mobile-bridge-unreachable') {

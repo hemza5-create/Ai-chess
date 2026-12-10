@@ -23,6 +23,7 @@ import {
   signInWithRedirect,
   signOut,
   updateProfile,
+  type ActionCodeSettings,
   type MultiFactorError,
   type MultiFactorInfo,
   type MultiFactorResolver,
@@ -699,7 +700,7 @@ export async function sendAccountEmailVerification(): Promise<void> {
   if (!current || current.isAnonymous) {
     throw new Error('Sign in with a registered account first.');
   }
-  await sendEmailVerification(current);
+  await sendEmailVerification(current, buildLiveAuthActionCodeSettings());
 }
 
 export async function reauthenticateCurrentUserWithPassword(password: string): Promise<void> {
@@ -796,7 +797,7 @@ export async function updateFirebaseDisplayName(displayName: string): Promise<st
 }
 
 export async function sendPasswordReset(email: string): Promise<void> {
-  await sendPasswordResetEmail(auth, email.trim());
+  await sendPasswordResetEmail(auth, email.trim(), buildLiveAuthActionCodeSettings());
 }
 
 export interface ParsedFirebaseAuthError {
@@ -812,10 +813,10 @@ export function parseFirebaseAuthError(err: unknown): ParsedFirebaseAuthError {
     err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
       ? (err as { code: string }).code
       : '';
+  const windowHost =
+    typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '';
   const hostname =
-    typeof window !== 'undefined' && window.location?.hostname
-      ? window.location.hostname
-      : 'localhost';
+    windowHost && !isLoopbackHostname(windowHost) ? windowHost : resolveLiveAppHostname();
   const consoleUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
   const knownCodes = [
@@ -873,12 +874,75 @@ export const FIREBASE_FIRESTORE_REGION = (
 export const FIREBASE_AUTH_DOMAIN = firebaseConfig.authDomain;
 export const FIREBASE_OAUTH_CLIENT_ID = firebaseConfig.oAuthClientId;
 export const ANDROID_PACKAGE_ID = 'com.hemza.aichess';
+export const LIVE_SHARED_APP_URL =
+  'https://ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
+export const LIVE_DEV_APP_URL =
+  'https://ais-dev-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
+export const LIVE_SHARED_APP_HOSTNAME =
+  'ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
+
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  return (
+    !lower ||
+    lower === 'localhost' ||
+    lower === '127.0.0.1' ||
+    lower === '::1' ||
+    lower === '[::1]' ||
+    lower === '0.0.0.0'
+  );
+}
+
+export function resolveLiveAppOrigin(): string {
+  const envPublic = (
+    (typeof import.meta !== 'undefined'
+      ? (import.meta.env?.VITE_PUBLIC_APP_URL as string | undefined) ||
+        (import.meta.env?.VITE_EXTERNAL_SERVER_URL as string | undefined)
+      : undefined) || ''
+  ).trim();
+  if (envPublic) {
+    try {
+      const parsed = new URL(envPublic);
+      if (parsed.protocol === 'https:' && !isLoopbackHostname(parsed.hostname)) {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore malformed env URL
+    }
+  }
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    const { protocol, hostname, origin } = window.location;
+    if (protocol === 'https:' && hostname && !isLoopbackHostname(hostname)) {
+      return origin;
+    }
+  }
+  return LIVE_SHARED_APP_URL;
+}
+
+export function resolveLiveAppHostname(): string {
+  try {
+    return new URL(resolveLiveAppOrigin()).hostname;
+  } catch {
+    return LIVE_SHARED_APP_HOSTNAME;
+  }
+}
+
+export function buildLiveAuthActionCodeSettings(): ActionCodeSettings {
+  return {
+    url: `${resolveLiveAppOrigin()}/`,
+    handleCodeInApp: false,
+  };
+}
 
 export function getFirebaseRedirectDiagnostics(): {
   projectId: string;
   authDomain: string;
   handlerUrl: string;
   webAppHandlerUrl: string;
+  liveOrigin: string;
+  liveDomain: string;
+  liveRedirectUrl: string;
+  devOrigin: string;
   androidCallbackUri: string;
   oAuthClientId: string;
   activeHostname: string;
@@ -890,19 +954,30 @@ export function getFirebaseRedirectDiagnostics(): {
     .trim()
     .replace(/^https?:\/\//i, '')
     .replace(/\/+$/, '');
+  const liveOrigin = resolveLiveAppOrigin();
+  const liveDomain = resolveLiveAppHostname();
+  const windowHost =
+    typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '';
+  const windowOrigin =
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
   const activeHostname =
-    typeof window !== 'undefined' && window.location?.hostname
-      ? window.location.hostname
-      : 'localhost';
+    windowHost && !isLoopbackHostname(windowHost) ? windowHost : liveDomain;
   const activeOrigin =
-    typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : `https://${activeHostname}`;
+    windowOrigin &&
+    windowOrigin.startsWith('https://') &&
+    windowHost &&
+    !isLoopbackHostname(windowHost)
+      ? windowOrigin
+      : liveOrigin;
   return {
     projectId: FIREBASE_PROJECT_ID,
     authDomain: cleanDomain,
     handlerUrl: `https://${cleanDomain}/__/auth/handler`,
     webAppHandlerUrl: `https://${FIREBASE_PROJECT_ID}.web.app/__/auth/handler`,
+    liveOrigin,
+    liveDomain,
+    liveRedirectUrl: `${liveOrigin}/`,
+    devOrigin: LIVE_DEV_APP_URL,
     androidCallbackUri: `${ANDROID_PACKAGE_ID}://auth-complete`,
     oAuthClientId: (FIREBASE_OAUTH_CLIENT_ID || '').trim(),
     activeHostname,

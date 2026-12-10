@@ -670,7 +670,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
     if (code === 'auth/popup-blocked') return copy.popupBlockedError;
     if (code === 'auth/unauthorized-domain' || code === 'auth/app-not-authorized') {
-      return copy.unauthorizedDomainError(authErrorInfo?.hostname || 'localhost');
+      return copy.unauthorizedDomainError(
+        authErrorInfo?.hostname || redirectDiagnostics.activeHostname
+      );
     }
     return authError;
   })();
@@ -1005,6 +1007,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           )}
                         </button>
                       </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5" dir="ltr">
+                      <span className="text-slate-300 font-semibold">Live Redirect:</span>
+                      <code className="px-1.5 py-0.5 rounded bg-slate-950/80 border border-slate-700 font-mono text-emerald-200 truncate max-w-[205px]">
+                        {redirectDiagnostics.liveRedirectUrl}
+                      </code>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-1.5" dir="ltr">
                       <span className="text-slate-300 font-semibold">Redirect URI:</span>

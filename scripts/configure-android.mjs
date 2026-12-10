@@ -1239,9 +1239,17 @@ const fatalSha1Mismatch = Boolean(
 
 const primarySha1 = detectedCert?.sha1 ?? allSha1[0] ?? null;
 const primarySha256 = detectedCert?.sha256 ?? allSha256[0] ?? null;
+const liveSharedAppUrl =
+  (process.env.SHARED_APP_URL || process.env.VITE_PUBLIC_APP_URL || '').trim() ||
+  'https://ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
+const liveDevAppUrl =
+  (process.env.APP_URL || '').trim() ||
+  'https://ais-dev-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
 const oauthRedirectUris = [
   `https://${resolvedAuthDomain}/__/auth/handler`,
   `https://${resolvedProjectId}.web.app/__/auth/handler`,
+  `${liveSharedAppUrl.replace(/\/+$/, '')}/`,
+  `${liveDevAppUrl.replace(/\/+$/, '')}/`,
   `${configuredPackageId}://auth-complete`,
 ];
 
@@ -1276,6 +1284,8 @@ const fpReport = {
   packageName: configuredPackageId,
   projectId: resolvedProjectId,
   authDomain: resolvedAuthDomain,
+  liveAppUrl: liveSharedAppUrl,
+  liveDevUrl: liveDevAppUrl,
   webOAuthClientId: resolvedWebClientId,
   redirectUris: oauthRedirectUris,
   googleServicesSynced: hasValidGoogleServicesJson,

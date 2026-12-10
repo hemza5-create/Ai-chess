@@ -24,6 +24,10 @@ const CLIENT_FIRST_BOOT_KEY = 'chess_vision_first_boot_v1';
 
 export const APP_VERSION = '1.2.0';
 export const DEFAULT_EXTERNAL_SERVER_ID = 'cvsu-uci-core-v2';
+export const LIVE_SHARED_APP_URL =
+  'https://ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
+export const LIVE_DEV_APP_URL =
+  'https://ais-dev-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
 export const DEFAULT_FIREBASE_PROJECT_ID = firebaseConfig.projectId || 'sage-catbird-jg33w';
 export const DEFAULT_FIREBASE_PROJECT_URL = `https://${
   (firebaseConfig.authDomain || `${DEFAULT_FIREBASE_PROJECT_ID}.firebaseapp.com`)
@@ -138,8 +142,15 @@ export function getStoredExternalServerUrl(): string {
     // Ignore storage access errors
   }
   const envUrl =
-    (import.meta.env?.VITE_EXTERNAL_SERVER_URL as string | undefined) ?? '';
-  return normalizeServerBaseUrl(envUrl);
+    ((import.meta.env?.VITE_EXTERNAL_SERVER_URL as string | undefined) ||
+      (import.meta.env?.VITE_PUBLIC_APP_URL as string | undefined) ||
+      '').trim();
+  const normalizedEnv = normalizeServerBaseUrl(envUrl);
+  if (normalizedEnv) return normalizedEnv;
+  if (isCapacitorNativeRuntime()) {
+    return LIVE_SHARED_APP_URL;
+  }
+  return '';
 }
 
 export function saveExternalServerUrl(rawUrl: string): string {

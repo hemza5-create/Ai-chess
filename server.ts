@@ -360,6 +360,10 @@ async function startServer() {
   };
 
   const onlineChessHub = new OnlineChessHub(getExpectedServerId, verifyFirebaseIdToken);
+  const DEFAULT_LIVE_DEV_URL =
+    'https://ais-dev-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
+  const DEFAULT_LIVE_SHARED_URL =
+    'https://ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
   const extraTrustedOrigins = new Set<string>();
   const addTrustedOrigin = (rawUrl: string | undefined) => {
     const clean = sanitizePublicCloudUrl(rawUrl);
@@ -379,8 +383,10 @@ async function startServer() {
       // ignore invalid origin
     }
   };
-  addTrustedOrigin(process.env.APP_URL);
-  addTrustedOrigin(process.env.SHARED_APP_URL);
+  addTrustedOrigin(process.env.APP_URL || DEFAULT_LIVE_DEV_URL);
+  addTrustedOrigin(process.env.SHARED_APP_URL || DEFAULT_LIVE_SHARED_URL);
+  addTrustedOrigin(DEFAULT_LIVE_DEV_URL);
+  addTrustedOrigin(DEFAULT_LIVE_SHARED_URL);
   addTrustedOrigin(process.env.GCP_CLOUD_ENDPOINT_URL);
   addTrustedOrigin(`https://${FIREBASE_PROJECT_ID}.web.app`);
   addTrustedOrigin(`https://${FIREBASE_PROJECT_ID}.firebaseapp.com`);
@@ -1682,15 +1688,22 @@ async function startServer() {
           !sha1MismatchDetected
       );
 
+      const liveSharedUrl =
+        sanitizePublicCloudUrl(process.env.SHARED_APP_URL) || DEFAULT_LIVE_SHARED_URL;
+      const liveDevUrl =
+        sanitizePublicCloudUrl(process.env.APP_URL) || DEFAULT_LIVE_DEV_URL;
+      const liveSharedHost = new URL(liveSharedUrl).hostname.toLowerCase();
+
       const redirectUris = [
         `https://${authDomain}/__/auth/handler`,
         `https://${FIREBASE_PROJECT_ID}.web.app/__/auth/handler`,
+        `${liveSharedUrl}/`,
+        `${liveDevUrl}/`,
         `${mobileAppBundleId}://auth-complete`,
       ];
       const authorizedDomainsRecommended = Array.from(
         new Set(
           [
-            'localhost',
             authDomain,
             `${FIREBASE_PROJECT_ID}.web.app`,
             ...Array.from(extraTrustedOrigins).map((originUrl) => {
@@ -1714,21 +1727,21 @@ async function startServer() {
           : req.headers['x-forwarded-host']) ||
         req.headers.host ||
         '';
-      const activeHost = rawHostHeader.split(',')[0].trim().split(':')[0].toLowerCase();
+      const parsedHeaderHost = rawHostHeader.split(',')[0].trim().split(':')[0].toLowerCase();
+      const activeHost =
+        !parsedHeaderHost || parsedHeaderHost === 'localhost' || parsedHeaderHost === '127.0.0.1'
+          ? liveSharedHost
+          : parsedHeaderHost;
       const isHostInLiveDomains = (host: string) =>
         Boolean(
           host &&
             liveAuthorizedDomains &&
-            (host === 'localhost' ||
-              host === '127.0.0.1' ||
-              liveAuthorizedDomains.includes(host))
+            liveAuthorizedDomains.includes(host)
         );
-      const appHostsChecked = authorizedDomainsRecommended
-        .filter((d) => d !== 'localhost')
-        .map((domain) => ({
-          domain,
-          authorized: liveAuthorizedDomains ? isHostInLiveDomains(domain.toLowerCase()) : null,
-        }));
+      const appHostsChecked = authorizedDomainsRecommended.map((domain) => ({
+        domain,
+        authorized: liveAuthorizedDomains ? isHostInLiveDomains(domain.toLowerCase()) : null,
+      }));
 
       res.json({
         ok: true,

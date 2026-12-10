@@ -23,6 +23,7 @@ import {
   registerWithEmail as registerWithEmailRaw,
   reloadCurrentAuthUser,
   resetFirestoreInstance,
+  resolveLiveAppHostname,
   resolveTotpSignInChallenge,
   sendPasswordReset as sendPasswordResetRaw,
   signInAsGuestAnonymously,
@@ -99,10 +100,12 @@ const FirebaseContext = createContext<FirebaseContextValue>({
 });
 
 function buildConflictErrorInfo(message: string): ParsedFirebaseAuthError {
+  const windowHost =
+    typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '';
   const hostname =
-    typeof window !== 'undefined' && window.location?.hostname
-      ? window.location.hostname
-      : 'localhost';
+    windowHost && windowHost !== 'localhost' && windowHost !== '127.0.0.1'
+      ? windowHost
+      : resolveLiveAppHostname();
   return {
     code: 'auth/session-already-active',
     message,

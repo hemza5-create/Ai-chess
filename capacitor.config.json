@@ -6,6 +6,9 @@
     "androidScheme": "https",
     "hostname": "localhost",
     "allowNavigation": [
+      "ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app",
+      "ais-dev-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app",
+      "*.europe-west2.run.app",
       "sage-catbird-jg33w.firebaseapp.com",
       "sage-catbird-jg33w.web.app",
       "sage-catbird-jg33w.firebasestorage.app",

@@ -67,7 +67,8 @@ jobs:
 
       - name: Build web project
         env:
-          VITE_EXTERNAL_SERVER_URL: ${{ vars.VITE_EXTERNAL_SERVER_URL }}
+          VITE_EXTERNAL_SERVER_URL: ${{ vars.VITE_EXTERNAL_SERVER_URL || 'https://ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app' }}
+          VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || 'https://ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app' }}
           VITE_EXTERNAL_SERVER_ID: ${{ vars.VITE_EXTERNAL_SERVER_ID || 'cvsu-uci-core-v2' }}
           VITE_API_ROUTE_BOARD_SCAN: ${{ vars.VITE_API_ROUTE_BOARD_SCAN || '/api/v2/vision/scan-board' }}
           VITE_API_ROUTE_EXPLAIN: ${{ vars.VITE_API_ROUTE_EXPLAIN || '/api/v2/coach/explain' }}
