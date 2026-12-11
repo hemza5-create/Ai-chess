@@ -1268,29 +1268,38 @@ const fatalSha1Mismatch = Boolean(
 
 const primarySha1 = detectedCert?.sha1 ?? allSha1[0] ?? null;
 const primarySha256 = detectedCert?.sha256 ?? allSha256[0] ?? null;
-const liveSharedAppUrl =
-  (process.env.SHARED_APP_URL || process.env.VITE_EXTERNAL_SERVER_URL || '').trim() ||
-  'https://ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
-const livePublicAppUrl =
-  (
-    process.env.PUBLIC_APP_URL ||
+const toCleanOrigin = (rawUrl, fallbackUrl) => {
+  const candidate = String(rawUrl || '').trim() || fallbackUrl;
+  try {
+    return new URL(/^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`).origin;
+  } catch {
+    return fallbackUrl.replace(/\/+$/, '');
+  }
+};
+const liveSharedAppUrl = toCleanOrigin(
+  process.env.SHARED_APP_URL || process.env.VITE_EXTERNAL_SERVER_URL,
+  'https://ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app'
+);
+const livePublicAppUrl = toCleanOrigin(
+  process.env.PUBLIC_APP_URL ||
     process.env.VITE_PUBLIC_APP_URL ||
-    process.env.VITE_FIREBASE_REDIRECT_URL ||
-    ''
-  ).trim() || 'https://ai-chess-rust.vercel.app';
-const liveDevAppUrl =
-  (process.env.APP_URL || '').trim() ||
-  'https://ais-dev-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
+    process.env.VITE_FIREBASE_REDIRECT_URL,
+  'https://ai-chess-rust.vercel.app'
+);
+const liveDevAppUrl = toCleanOrigin(
+  process.env.APP_URL,
+  'https://ais-dev-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app'
+);
 const oauthRedirectUris = Array.from(
   new Set([
     `https://${resolvedAuthDomain}/__/auth/handler`,
     `https://${resolvedProjectId}.web.app/__/auth/handler`,
-    `${livePublicAppUrl.replace(/\/+$/, '')}/__/auth/handler`,
-    `${livePublicAppUrl.replace(/\/+$/, '')}/mobile-auth`,
-    `${livePublicAppUrl.replace(/\/+$/, '')}/`,
-    `${liveSharedAppUrl.replace(/\/+$/, '')}/mobile-auth`,
-    `${liveSharedAppUrl.replace(/\/+$/, '')}/`,
-    `${liveDevAppUrl.replace(/\/+$/, '')}/`,
+    `${livePublicAppUrl}/__/auth/handler`,
+    `${livePublicAppUrl}/mobile-auth`,
+    `${livePublicAppUrl}/`,
+    `${liveSharedAppUrl}/mobile-auth`,
+    `${liveSharedAppUrl}/`,
+    `${liveDevAppUrl}/`,
     `${configuredPackageId}://auth-complete`,
   ])
 );

@@ -689,10 +689,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         ? 'انتهت مهلة المصادقة قبل العودة من المتصفح. يرجى المحاولة مرة أخرى.'
         : 'Authentication timed out before returning from the browser. Please try again.';
     }
-    if (code === 'auth/unauthorized-domain' || code === 'auth/app-not-authorized') {
+    if (
+      code === 'auth/unauthorized-domain' ||
+      code === 'auth/app-not-authorized' ||
+      code === 'auth/unauthorized-continue-uri' ||
+      code === 'auth/invalid-continue-uri' ||
+      code === 'auth/missing-continue-uri'
+    ) {
       return copy.unauthorizedDomainError(
-        authErrorInfo?.hostname || redirectDiagnostics.activeHostname
+        code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri'
+          ? redirectDiagnostics.liveDomain
+          : authErrorInfo?.hostname || redirectDiagnostics.activeHostname
       );
+    }
+    if (code === 'auth/redirect-cancelled-by-user') {
+      return copy.popupClosedError;
     }
     return authError;
   })();
@@ -1002,6 +1013,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
                 {(authErrorInfo?.code === 'auth/unauthorized-domain' ||
                   authErrorInfo?.code === 'auth/app-not-authorized' ||
+                  authErrorInfo?.code === 'auth/unauthorized-continue-uri' ||
+                  authErrorInfo?.code === 'auth/invalid-continue-uri' ||
                   authErrorInfo?.code === 'auth/operation-not-allowed' ||
                   authErrorInfo?.code === 'auth/popup-blocked') && (
                   <div className="pt-2 border-t border-rose-400/25 space-y-1.5 text-[11px] text-amber-100">

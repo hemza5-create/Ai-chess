@@ -1697,14 +1697,26 @@ async function startServer() {
           !sha1MismatchDetected
       );
 
-      const liveSharedUrl =
-        sanitizePublicCloudUrl(process.env.SHARED_APP_URL) || DEFAULT_LIVE_SHARED_URL;
-      const liveDevUrl =
-        sanitizePublicCloudUrl(process.env.APP_URL) || DEFAULT_LIVE_DEV_URL;
-      const livePublicUrl =
+      const toOrigin = (raw: string): string => {
+        try {
+          return new URL(raw).origin;
+        } catch {
+          return raw.replace(/\/+$/, '');
+        }
+      };
+      const liveSharedUrl = toOrigin(
+        sanitizePublicCloudUrl(process.env.SHARED_APP_URL) || DEFAULT_LIVE_SHARED_URL
+      );
+      const liveDevUrl = toOrigin(
+        sanitizePublicCloudUrl(process.env.APP_URL) || DEFAULT_LIVE_DEV_URL
+      );
+      const livePublicUrl = toOrigin(
         sanitizePublicCloudUrl(
-          process.env.PUBLIC_APP_URL || process.env.VITE_PUBLIC_APP_URL
-        ) || DEFAULT_LIVE_PUBLIC_URL;
+          process.env.PUBLIC_APP_URL ||
+            process.env.VITE_PUBLIC_APP_URL ||
+            process.env.VITE_FIREBASE_REDIRECT_URL
+        ) || DEFAULT_LIVE_PUBLIC_URL
+      );
       const liveSharedHost = new URL(liveSharedUrl).hostname.toLowerCase();
 
       const redirectUris = Array.from(
@@ -1846,12 +1858,17 @@ async function startServer() {
   };
 
   const resolveMobileAuthLiveOrigin = (req: Request): string => {
-    const configuredLive =
+    const rawPublic =
       sanitizePublicCloudUrl(process.env.PUBLIC_APP_URL) ||
       sanitizePublicCloudUrl(process.env.VITE_PUBLIC_APP_URL) ||
-      sanitizePublicCloudUrl(process.env.SHARED_APP_URL) ||
-      sanitizePublicCloudUrl(process.env.APP_URL) ||
+      sanitizePublicCloudUrl(process.env.VITE_FIREBASE_REDIRECT_URL) ||
       DEFAULT_LIVE_PUBLIC_URL;
+    let canonicalOrigin = DEFAULT_LIVE_PUBLIC_URL;
+    try {
+      canonicalOrigin = new URL(rawPublic).origin;
+    } catch {
+      canonicalOrigin = DEFAULT_LIVE_PUBLIC_URL;
+    }
     const rawHostHeader =
       (Array.isArray(req.headers['x-forwarded-host'])
         ? req.headers['x-forwarded-host'][0]
@@ -1861,14 +1878,13 @@ async function startServer() {
     const reqHost = rawHostHeader.split(',')[0].trim().toLowerCase();
     const reqHostNoPort = reqHost.split(':')[0];
     if (
-      reqHost &&
-      reqHostNoPort !== 'localhost' &&
-      reqHostNoPort !== '127.0.0.1' &&
-      extraTrustedOrigins.has(`https://${reqHost}`)
+      reqHostNoPort &&
+      (reqHostNoPort === new URL(canonicalOrigin).hostname ||
+        reqHostNoPort.endsWith('.vercel.app'))
     ) {
-      return `https://${reqHost}`;
+      return `https://${reqHostNoPort}`;
     }
-    return configuredLive;
+    return canonicalOrigin;
   };
 
   app.post(

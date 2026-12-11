@@ -657,14 +657,18 @@ function generateMobileOAuthStateNonce(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function isFirebaseHostedAuthHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  return (
+    lower.endsWith('.firebaseapp.com') ||
+    lower.endsWith('.web.app') ||
+    lower.endsWith('.firebaseio.com') ||
+    lower.endsWith('.googleapis.com')
+  );
+}
+
 function getConfiguredMobileBridgeBaseUrl(): string {
   const candidates: string[] = [];
-  try {
-    const saved = globalThis.localStorage?.getItem('chess_vision_external_server_url')?.trim();
-    if (saved) candidates.push(saved);
-  } catch {
-    // Ignore storage read errors
-  }
   const envPublic = (
     (typeof import.meta !== 'undefined'
       ? (import.meta.env?.VITE_PUBLIC_APP_URL as string | undefined) ||
@@ -672,6 +676,15 @@ function getConfiguredMobileBridgeBaseUrl(): string {
       : undefined) || ''
   ).trim();
   if (envPublic) candidates.push(envPublic);
+
+  candidates.push(LIVE_PUBLIC_APP_URL);
+
+  try {
+    const saved = globalThis.localStorage?.getItem('chess_vision_external_server_url')?.trim();
+    if (saved) candidates.push(saved);
+  } catch {
+    // Ignore storage read errors
+  }
 
   const envServer = (
     (typeof import.meta !== 'undefined'
@@ -683,7 +696,11 @@ function getConfiguredMobileBridgeBaseUrl(): string {
   for (const raw of candidates) {
     try {
       const parsed = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
-      if (parsed.protocol === 'https:' && !isLoopbackHostname(parsed.hostname)) {
+      if (
+        parsed.protocol === 'https:' &&
+        !isLoopbackHostname(parsed.hostname) &&
+        !isFirebaseHostedAuthHostname(parsed.hostname)
+      ) {
         return parsed.origin;
       }
     } catch {
@@ -808,7 +825,7 @@ async function signInViaLiveMobileAuthBridge(): Promise<User> {
     } catch {
       // Ignore storage errors
     }
-    const vercelBase = isVercelStaticHost ? baseUrl : LIVE_PUBLIC_APP_URL;
+    const vercelBase = isVercelStaticHost ? parsedBase.origin : LIVE_PUBLIC_APP_URL;
     authUrl = `${vercelBase}/mobile-auth?state=${encodeURIComponent(
       stateNonce
     )}&appRedirect=${encodeURIComponent(appRedirectUri)}`;
@@ -1056,10 +1073,7 @@ export async function reauthenticateCurrentUserWithGoogle(): Promise<void> {
   if (!current || current.isAnonymous) {
     throw new Error('No Google account is currently signed in.');
   }
-  const provider = new GoogleAuthProvider();
-  if (current.email) {
-    provider.setCustomParameters({ login_hint: current.email, prompt: 'select_account' });
-  }
+  const provider = buildGoogleOAuthProvider(current.email ?? undefined);
   await reauthenticateWithPopup(current, provider);
 }
 
@@ -1160,6 +1174,11 @@ export function parseFirebaseAuthError(err: unknown): ParsedFirebaseAuthError {
   const knownCodes = [
     'auth/unauthorized-domain',
     'auth/app-not-authorized',
+    'auth/unauthorized-continue-uri',
+    'auth/invalid-continue-uri',
+    'auth/missing-continue-uri',
+    'auth/redirect-cancelled-by-user',
+    'auth/redirect-operation-pending',
     'auth/mobile-bridge-unconfigured',
     'auth/mobile-bridge-unreachable',
     'auth/mobile-auth-timeout',
@@ -1245,18 +1264,12 @@ export function resolveLiveAppOrigin(): string {
   ).trim();
   if (envPublic) {
     try {
-      const parsed = new URL(envPublic);
+      const parsed = new URL(/^https?:\/\//i.test(envPublic) ? envPublic : `https://${envPublic}`);
       if (parsed.protocol === 'https:' && !isLoopbackHostname(parsed.hostname)) {
         return parsed.origin;
       }
     } catch {
       // Ignore malformed env URL
-    }
-  }
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    const { protocol, hostname, origin } = window.location;
-    if (protocol === 'https:' && hostname && !isLoopbackHostname(hostname)) {
-      return origin;
     }
   }
   return LIVE_PUBLIC_APP_URL;
