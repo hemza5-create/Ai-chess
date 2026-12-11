@@ -145,12 +145,6 @@ export function getStoredExternalServerUrl(): string {
   const envUrl = ((import.meta.env?.VITE_EXTERNAL_SERVER_URL as string | undefined) || '').trim();
   const normalizedEnv = normalizeServerBaseUrl(envUrl);
   if (normalizedEnv) return normalizedEnv;
-  if (
-    isCapacitorNativeRuntime() ||
-    (typeof window !== 'undefined' && window.location?.hostname?.endsWith('.vercel.app'))
-  ) {
-    return LIVE_SHARED_APP_URL;
-  }
   return '';
 }
 

@@ -669,10 +669,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return copy.popupClosedError;
     }
     if (code === 'auth/popup-blocked') return copy.popupBlockedError;
+    if (code === 'auth/network-request-failed') {
+      return isAr
+        ? 'تعذر الاتصال بخدمة المصادقة في Firebase. تحقق من اتصال الإنترنت وأعد المحاولة.'
+        : 'Could not reach Firebase Authentication. Check your internet connection and retry.';
+    }
+    if (code === 'auth/too-many-requests') {
+      return isAr
+        ? 'تم إرسال محاولات كثيرة متتالية. انتظر قليلاً ثم أعد المحاولة.'
+        : 'Too many sign-in attempts. Please wait a moment and try again.';
+    }
     if (code === 'auth/mobile-bridge-unconfigured' || code === 'auth/mobile-bridge-unreachable') {
       return isAr
-        ? `تعذر الاتصال بخادم المصادقة المباشر (${redirectDiagnostics.liveOrigin}). تحقق من اتصالك بالإنترنت ثم أعد المحاولة.`
-        : `Could not reach the live authentication server (${redirectDiagnostics.liveOrigin}). Please check your internet connection and retry.`;
+        ? `تعذر فتح صفحة المصادقة على النطاق المباشر (${redirectDiagnostics.liveOrigin}). تحقق من اتصالك بالإنترنت ثم أعد المحاولة.`
+        : `Could not open the live authentication page (${redirectDiagnostics.liveOrigin}). Please check your internet connection and retry.`;
     }
     if (code === 'auth/mobile-auth-timeout') {
       return isAr

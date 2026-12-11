@@ -39,7 +39,7 @@ export default defineConfig(() => {
     'lucide-react',
     'motion',
   ];
-  let clientDepsJson = '{"stockfish":"19.0.1"}';
+  let clientDepsJson = '{"stockfish":"19.0.2"}';
   try {
     const pkgRaw = fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8');
     const pkgParsed = JSON.parse(pkgRaw) as {
@@ -315,9 +315,14 @@ export default defineConfig(() => {
       ws: process.env.DISABLE_HMR === 'true' ? false : undefined,
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
+    css: {
+      devSourcemap: true,
+    },
     build: {
+      target: 'es2022',
       minify: 'oxc',
-      cssMinify: true,
+      cssMinify: 'lightningcss',
+      cssCodeSplit: true,
       sourcemap: false,
       reportCompressedSize: false,
       rollupOptions: {

@@ -19,18 +19,82 @@ import {
   getStoredExternalServerId,
 } from '../utils/networkAndServer.ts';
 
+const BRIDGE_CONTEXT_STORAGE_KEY = 'cvsu_mobile_bridge_context_v1';
+
+interface MobileAuthBridgeContext {
+  state: string;
+  appRedirect: string;
+  sessionId: string;
+  token: string;
+}
+
+function sanitizeAppRedirectUri(rawRedirect: string): string {
+  const defaultCallback = `${ANDROID_PACKAGE_ID}://auth-complete`;
+  const trimmed = rawRedirect.trim();
+  if (!trimmed) return defaultCallback;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === `${ANDROID_PACKAGE_ID}:` && parsed.host === 'auth-complete') {
+      return `${parsed.protocol}//${parsed.host}${parsed.pathname === '/' ? '' : parsed.pathname}`;
+    }
+  } catch {
+    // Fall back to default app callback scheme
+  }
+  return defaultCallback;
+}
+
+function readBridgeContext(): MobileAuthBridgeContext {
+  const defaultCallback = `${ANDROID_PACKAGE_ID}://auth-complete`;
+  if (typeof window === 'undefined') {
+    return { state: '', appRedirect: defaultCallback, sessionId: '', token: '' };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const queryState = (params.get('state') || '').trim();
+  const queryAppRedirect = sanitizeAppRedirectUri(params.get('appRedirect') || '');
+  const querySessionId = (params.get('mobileAuthSession') || '').trim();
+  const queryToken = (params.get('token') || '').trim();
+
+  if (queryState || (querySessionId && queryToken)) {
+    const ctx: MobileAuthBridgeContext = {
+      state: queryState,
+      appRedirect: queryAppRedirect,
+      sessionId: querySessionId,
+      token: queryToken,
+    };
+    try {
+      window.sessionStorage?.setItem(BRIDGE_CONTEXT_STORAGE_KEY, JSON.stringify(ctx));
+    } catch {
+      // Ignore storage errors
+    }
+    return ctx;
+  }
+
+  try {
+    const savedRaw = window.sessionStorage?.getItem(BRIDGE_CONTEXT_STORAGE_KEY);
+    if (savedRaw) {
+      const parsed = JSON.parse(savedRaw) as Partial<MobileAuthBridgeContext>;
+      return {
+        state: typeof parsed.state === 'string' ? parsed.state.trim() : '',
+        appRedirect: sanitizeAppRedirectUri(
+          typeof parsed.appRedirect === 'string' ? parsed.appRedirect : ''
+        ),
+        sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId.trim() : '',
+        token: typeof parsed.token === 'string' ? parsed.token.trim() : '',
+      };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  return { state: '', appRedirect: defaultCallback, sessionId: '', token: '' };
+}
+
 export const MobileAuthBridgePage: React.FC = () => {
   const { language } = useLanguage();
   const isAr = language === 'ar';
 
-  const { sessionId, token } = useMemo(() => {
-    const params =
-      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
-    return {
-      sessionId: (params.get('mobileAuthSession') || '').trim(),
-      token: (params.get('token') || '').trim(),
-    };
-  }, []);
+  const { state, appRedirect, sessionId, token } = useMemo(() => readBridgeContext(), []);
+  const hasValidParams = Boolean(state || (sessionId && token));
 
   const serverId = useMemo(
     () => getStoredExternalServerId() || DEFAULT_EXTERNAL_SERVER_ID,
@@ -43,7 +107,7 @@ export const MobileAuthBridgePage: React.FC = () => {
 
   const finalizeWithTokens = useCallback(
     async (idToken: string | null | undefined, accessToken: string | null | undefined) => {
-      if (!sessionId || !token) {
+      if (!hasValidParams) {
         throw new Error(
           isAr
             ? 'رابط جلسة المصادقة غير مكتمل. يُرجى المحاولة مجدداً من داخل التطبيق.'
@@ -57,45 +121,61 @@ export const MobileAuthBridgePage: React.FC = () => {
             : 'Google Sign-In did not return a valid OAuth token. Please try again.'
         );
       }
-      const res = await fetch('/api/v2/auth/mobile-session/complete', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-ChessVision-Server-Id': serverId,
-        },
-        body: JSON.stringify({
-          sessionId,
-          token,
-          idToken: idToken || '',
-          accessToken: accessToken || '',
-        }),
-      });
-      const data = (await res.json().catch(() => null)) as
-        | { ok?: boolean; error?: string; callbackUri?: string }
-        | null;
-      if (!res.ok || !data?.ok) {
-        throw new Error(
-          data?.error ||
-            (isAr ? 'تعذر إرسال رمز الدخول إلى التطبيق.' : 'Failed to deliver sign-in token to the app.')
-        );
+
+      let callbackUri = '';
+
+      if (sessionId && token) {
+        const res = await fetch('/api/v2/auth/mobile-session/complete', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-ChessVision-Server-Id': serverId,
+          },
+          body: JSON.stringify({
+            sessionId,
+            token,
+            idToken: idToken || '',
+            accessToken: accessToken || '',
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as
+          | { ok?: boolean; error?: string; callbackUri?: string }
+          | null;
+        if (!res.ok || !data?.ok) {
+          throw new Error(
+            data?.error ||
+              (isAr ? 'تعذر إرسال رمز الدخول إلى التطبيق.' : 'Failed to deliver sign-in token to the app.')
+          );
+        }
+        callbackUri =
+          data.callbackUri ||
+          `${appRedirect}?mobileAuthSession=${encodeURIComponent(sessionId)}`;
+      } else {
+        const hashParams = new URLSearchParams();
+        hashParams.set('state', state);
+        if (idToken) hashParams.set('id_token', idToken);
+        if (accessToken) hashParams.set('access_token', accessToken);
+        callbackUri = `${appRedirect}#${hashParams.toString()}`;
       }
+
       await signOut(auth).catch(() => undefined);
-      const fallbackDeepLink = `${ANDROID_PACKAGE_ID}://auth-complete?mobileAuthSession=${encodeURIComponent(
-        sessionId
-      )}`;
-      const callbackUri = data.callbackUri || fallbackDeepLink;
+      try {
+        window.sessionStorage?.removeItem(BRIDGE_CONTEXT_STORAGE_KEY);
+      } catch {
+        // Ignore storage cleanup errors
+      }
       setCompletedCallbackUri(callbackUri);
       globalThis.setTimeout(() => {
         if (typeof window !== 'undefined') {
           window.location.href = callbackUri;
         }
-      }, 250);
+      }, 200);
     },
-    [isAr, serverId, sessionId, token]
+    [appRedirect, hasValidParams, isAr, serverId, sessionId, state, token]
   );
 
   useEffect(() => {
-    if (!sessionId || !token) return;
+    if (!hasValidParams) return;
     let active = true;
     setBusy(true);
     void getRedirectResult(auth)
@@ -115,7 +195,7 @@ export const MobileAuthBridgePage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [finalizeWithTokens, sessionId, token]);
+  }, [finalizeWithTokens, hasValidParams]);
 
   const handleStartGoogleSignIn = async () => {
     setErrorMsg(null);
@@ -174,7 +254,7 @@ export const MobileAuthBridgePage: React.FC = () => {
           </p>
         </div>
 
-        {!sessionId || !token ? (
+        {!hasValidParams ? (
           <div className="p-3 rounded-xl border border-rose-400/40 bg-rose-950/60 text-rose-200 text-xs flex items-start gap-2 text-start">
             <ShieldAlert className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
             <span>

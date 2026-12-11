@@ -643,38 +643,54 @@ function getConfiguredMobileBridgeServerId(): string {
   return !isInvalidId(envId) ? envId : 'cvsu-uci-core-v2';
 }
 
+const MOBILE_OAUTH_STATE_KEY = 'cvsu_mobile_oauth_state_v1';
+
+function generateMobileOAuthStateNonce(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 function getConfiguredMobileBridgeBaseUrl(): string {
+  const candidates: string[] = [];
   try {
     const saved = globalThis.localStorage?.getItem('chess_vision_external_server_url')?.trim();
-    if (saved) {
-      const parsed = new URL(/^https?:\/\//i.test(saved) ? saved : `https://${saved}`);
-      if (
-        parsed.protocol === 'https:' &&
-        !isLoopbackHostname(parsed.hostname) &&
-        !parsed.hostname.endsWith('.vercel.app')
-      ) {
-        return parsed.origin;
-      }
-    }
+    if (saved) candidates.push(saved);
   } catch {
-    // Ignore malformed saved server URL
+    // Ignore storage read errors
   }
+  const envPublic = (
+    (typeof import.meta !== 'undefined'
+      ? (import.meta.env?.VITE_PUBLIC_APP_URL as string | undefined) ||
+        (import.meta.env?.VITE_FIREBASE_REDIRECT_URL as string | undefined)
+      : undefined) || ''
+  ).trim();
+  if (envPublic) candidates.push(envPublic);
+
   const envServer = (
     (typeof import.meta !== 'undefined'
       ? (import.meta.env?.VITE_EXTERNAL_SERVER_URL as string | undefined)
       : undefined) || ''
   ).trim();
-  if (envServer) {
+  if (envServer) candidates.push(envServer);
+
+  for (const raw of candidates) {
     try {
-      const parsed = new URL(envServer);
+      const parsed = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
       if (parsed.protocol === 'https:' && !isLoopbackHostname(parsed.hostname)) {
         return parsed.origin;
       }
     } catch {
-      // Ignore malformed env URL
+      // Ignore malformed candidate URL
     }
   }
-  return LIVE_SHARED_APP_URL;
+  return LIVE_PUBLIC_APP_URL;
 }
 
 function openSystemBrowserForMobileAuth(authUrl: string): void {
@@ -694,61 +710,130 @@ function openSystemBrowserForMobileAuth(authUrl: string): void {
   }
 }
 
-async function signInViaLiveMobileAuthBridge(): Promise<User> {
-  const baseUrl = getConfiguredMobileBridgeBaseUrl();
-  if (!baseUrl) {
-    throw createAuthCodeError(
-      'auth/mobile-bridge-unconfigured',
-      'Live server URL is not configured for mobile OAuth.'
-    );
-  }
-  const serverId = getConfiguredMobileBridgeServerId();
-
-  let sessionResp: Response;
+function parseMobileAuthDeepLinkCallback(
+  rawUrl: string,
+  expectedState: string
+): {
+  matched: boolean;
+  idToken?: string;
+  accessToken?: string;
+  error?: string;
+} {
+  if (!rawUrl || !expectedState) return { matched: false };
   try {
-    sessionResp = await fetch(`${baseUrl}/api/v2/auth/mobile-session`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-ChessVision-Server-Id': serverId,
-      },
-      body: JSON.stringify({ platform: 'android' }),
-    });
+    const normalizedUrl = rawUrl.replace('#', '?');
+    const parsed = new URL(normalizedUrl);
+    const hashParams = rawUrl.includes('#')
+      ? new URLSearchParams(rawUrl.slice(rawUrl.indexOf('#') + 1))
+      : new URLSearchParams();
+    const searchParams = parsed.searchParams;
+    const state = (hashParams.get('state') || searchParams.get('state') || '').trim();
+    if (state !== expectedState) {
+      return { matched: false };
+    }
+    const err = (hashParams.get('error') || searchParams.get('error') || '').trim();
+    if (err) {
+      return { matched: true, error: err };
+    }
+    const idToken = (hashParams.get('id_token') || searchParams.get('id_token') || '').trim();
+    const accessToken = (
+      hashParams.get('access_token') ||
+      searchParams.get('access_token') ||
+      ''
+    ).trim();
+    return {
+      matched: true,
+      idToken: idToken || undefined,
+      accessToken: accessToken || undefined,
+    };
   } catch {
-    throw createAuthCodeError(
-      'auth/mobile-bridge-unreachable',
-      `Could not reach live auth server at ${baseUrl}.`
-    );
+    return { matched: false };
   }
+}
 
-  const sessionData = (await sessionResp.json().catch(() => null)) as
-    | {
-        ok?: boolean;
-        sessionId?: string;
-        sessionSecret?: string;
-        authUrl?: string;
-        error?: string;
+async function signInViaLiveMobileAuthBridge(): Promise<User> {
+  const baseUrl = getConfiguredMobileBridgeBaseUrl() || LIVE_PUBLIC_APP_URL;
+  const serverId = getConfiguredMobileBridgeServerId();
+  let useServerPollingBridge = false;
+  let sessionId = '';
+  let sessionSecret = '';
+  let authUrl = '';
+
+  const parsedBase = new URL(baseUrl);
+  const isVercelStaticHost =
+    parsedBase.hostname === LIVE_PUBLIC_APP_HOSTNAME ||
+    parsedBase.hostname.endsWith('.vercel.app');
+
+  if (!isVercelStaticHost) {
+    try {
+      const sessionResp = await fetch(`${baseUrl}/api/v2/auth/mobile-session`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-ChessVision-Server-Id': serverId,
+        },
+        body: JSON.stringify({ platform: 'android' }),
+      });
+      const sessionData = (await sessionResp.json().catch(() => null)) as
+        | {
+            ok?: boolean;
+            sessionId?: string;
+            sessionSecret?: string;
+            authUrl?: string;
+          }
+        | null;
+      if (
+        sessionResp.ok &&
+        sessionData?.ok &&
+        sessionData.sessionId &&
+        sessionData.sessionSecret &&
+        sessionData.authUrl
+      ) {
+        useServerPollingBridge = true;
+        sessionId = sessionData.sessionId;
+        sessionSecret = sessionData.sessionSecret;
+        authUrl = sessionData.authUrl;
       }
-    | null;
-
-  if (
-    !sessionResp.ok ||
-    !sessionData?.ok ||
-    !sessionData.sessionId ||
-    !sessionData.sessionSecret ||
-    !sessionData.authUrl
-  ) {
-    throw createAuthCodeError(
-      'auth/mobile-bridge-unreachable',
-      sessionData?.error || `Auth bridge failed with HTTP ${sessionResp.status}.`
-    );
+    } catch {
+      // Fall back seamlessly to direct Vercel deep-link auth bridge
+    }
   }
 
-  openSystemBrowserForMobileAuth(sessionData.authUrl);
+  const stateNonce = generateMobileOAuthStateNonce();
+  const appRedirectUri = `${ANDROID_PACKAGE_ID}://auth-complete`;
+  if (!useServerPollingBridge) {
+    try {
+      globalThis.sessionStorage?.setItem(MOBILE_OAUTH_STATE_KEY, stateNonce);
+      globalThis.localStorage?.setItem(MOBILE_OAUTH_STATE_KEY, stateNonce);
+    } catch {
+      // Ignore storage errors
+    }
+    const vercelBase = isVercelStaticHost ? baseUrl : LIVE_PUBLIC_APP_URL;
+    authUrl = `${vercelBase}/mobile-auth?state=${encodeURIComponent(
+      stateNonce
+    )}&appRedirect=${encodeURIComponent(appRedirectUri)}`;
+  }
+
+  const win = typeof window !== 'undefined'
+    ? (window as Window & { __PENDING_MOBILE_AUTH_URL__?: string })
+    : null;
+  if (win) {
+    win.__PENDING_MOBILE_AUTH_URL__ = undefined;
+  }
+
+  openSystemBrowserForMobileAuth(authUrl);
 
   const deadlineAt = Date.now() + 3 * 60_000;
   let wakeResolve: (() => void) | null = null;
-  const triggerWake = () => {
+  let capturedCallbackUrl = '';
+
+  const triggerWake = (event?: Event) => {
+    const customEvent = event as CustomEvent<{ url?: string }> | undefined;
+    if (customEvent?.detail?.url) {
+      capturedCallbackUrl = customEvent.detail.url;
+    } else if (win?.__PENDING_MOBILE_AUTH_URL__) {
+      capturedCallbackUrl = win.__PENDING_MOBILE_AUTH_URL__;
+    }
     if (wakeResolve) {
       const fn = wakeResolve;
       wakeResolve = null;
@@ -761,9 +846,9 @@ async function signInViaLiveMobileAuthBridge(): Promise<User> {
       triggerWake();
     }
   };
-  if (typeof window !== 'undefined') {
-    window.addEventListener('focus', triggerWake);
-    window.addEventListener('mobile-auth-complete', triggerWake);
+  if (win) {
+    win.addEventListener('focus', triggerWake);
+    win.addEventListener('mobile-auth-complete', triggerWake);
   }
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleVisibility);
@@ -771,6 +856,75 @@ async function signInViaLiveMobileAuthBridge(): Promise<User> {
 
   try {
     while (Date.now() < deadlineAt) {
+      const pendingUrl = capturedCallbackUrl || win?.__PENDING_MOBILE_AUTH_URL__ || '';
+      if (pendingUrl) {
+        const parsedCallback = parseMobileAuthDeepLinkCallback(pendingUrl, stateNonce);
+        if (parsedCallback.matched) {
+          if (win) win.__PENDING_MOBILE_AUTH_URL__ = undefined;
+          capturedCallbackUrl = '';
+          if (parsedCallback.error) {
+            throw createAuthCodeError('auth/popup-closed-by-user', parsedCallback.error);
+          }
+          if (parsedCallback.idToken || parsedCallback.accessToken) {
+            const credential = GoogleAuthProvider.credential(
+              parsedCallback.idToken || null,
+              parsedCallback.accessToken || null
+            );
+            const signed = await signInWithCredential(auth, credential);
+            return signed.user;
+          }
+        }
+      }
+
+      if (useServerPollingBridge) {
+        try {
+          const pollResp = await fetch(`${baseUrl}/api/v2/auth/mobile-session/poll`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-ChessVision-Server-Id': serverId,
+            },
+            body: JSON.stringify({
+              sessionId,
+              sessionSecret,
+            }),
+          });
+          const pollData = (await pollResp.json().catch(() => null)) as
+            | {
+                ok?: boolean;
+                status?: string;
+                idToken?: string | null;
+                accessToken?: string | null;
+              }
+            | null;
+
+          if (pollData?.status === 'completed' && (pollData.idToken || pollData.accessToken)) {
+            const credential = GoogleAuthProvider.credential(
+              pollData.idToken || null,
+              pollData.accessToken || null
+            );
+            const signed = await signInWithCredential(auth, credential);
+            return signed.user;
+          }
+
+          if (pollData?.status === 'expired' || pollData?.status === 'forbidden') {
+            throw createAuthCodeError(
+              'auth/popup-closed-by-user',
+              'Mobile Google sign-in session expired before completion.'
+            );
+          }
+        } catch (err) {
+          if (
+            err &&
+            typeof err === 'object' &&
+            'code' in err &&
+            (err as { code?: string }).code === 'auth/popup-closed-by-user'
+          ) {
+            throw err;
+          }
+        }
+      }
+
       await new Promise<void>((resolve) => {
         wakeResolve = resolve;
         globalThis.setTimeout(() => {
@@ -778,50 +932,8 @@ async function signInViaLiveMobileAuthBridge(): Promise<User> {
             wakeResolve = null;
             resolve();
           }
-        }, 1250);
+        }, 900);
       });
-
-      let pollResp: Response;
-      try {
-        pollResp = await fetch(`${baseUrl}/api/v2/auth/mobile-session/poll`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-ChessVision-Server-Id': serverId,
-          },
-          body: JSON.stringify({
-            sessionId: sessionData.sessionId,
-            sessionSecret: sessionData.sessionSecret,
-          }),
-        });
-      } catch {
-        continue;
-      }
-
-      const pollData = (await pollResp.json().catch(() => null)) as
-        | {
-            ok?: boolean;
-            status?: string;
-            idToken?: string | null;
-            accessToken?: string | null;
-          }
-        | null;
-
-      if (pollData?.status === 'completed' && (pollData.idToken || pollData.accessToken)) {
-        const credential = GoogleAuthProvider.credential(
-          pollData.idToken || null,
-          pollData.accessToken || null
-        );
-        const signed = await signInWithCredential(auth, credential);
-        return signed.user;
-      }
-
-      if (pollData?.status === 'expired' || pollData?.status === 'forbidden') {
-        throw createAuthCodeError(
-          'auth/popup-closed-by-user',
-          'Mobile Google sign-in session expired before completion.'
-        );
-      }
     }
 
     throw createAuthCodeError(
@@ -829,9 +941,15 @@ async function signInViaLiveMobileAuthBridge(): Promise<User> {
       'Mobile Google sign-in timed out before returning to the app.'
     );
   } finally {
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('focus', triggerWake);
-      window.removeEventListener('mobile-auth-complete', triggerWake);
+    try {
+      globalThis.sessionStorage?.removeItem(MOBILE_OAUTH_STATE_KEY);
+      globalThis.localStorage?.removeItem(MOBILE_OAUTH_STATE_KEY);
+    } catch {
+      // Ignore storage cleanup errors
+    }
+    if (win) {
+      win.removeEventListener('focus', triggerWake);
+      win.removeEventListener('mobile-auth-complete', triggerWake);
     }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibility);
@@ -1179,7 +1297,9 @@ export function getFirebaseRedirectDiagnostics(): {
   projectId: string;
   authDomain: string;
   handlerUrl: string;
+  vercelHandlerUrl: string;
   webAppHandlerUrl: string;
+  mobileAuthBridgeUrl: string;
   liveOrigin: string;
   liveDomain: string;
   liveRedirectUrl: string;
@@ -1214,7 +1334,9 @@ export function getFirebaseRedirectDiagnostics(): {
     projectId: FIREBASE_PROJECT_ID,
     authDomain: cleanDomain,
     handlerUrl: `https://${cleanDomain}/__/auth/handler`,
+    vercelHandlerUrl: `${LIVE_PUBLIC_APP_URL}/__/auth/handler`,
     webAppHandlerUrl: `https://${FIREBASE_PROJECT_ID}.web.app/__/auth/handler`,
+    mobileAuthBridgeUrl: `${liveOrigin}/mobile-auth`,
     liveOrigin,
     liveDomain,
     liveRedirectUrl: `${liveOrigin}/`,

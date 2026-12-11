@@ -1711,6 +1711,8 @@ async function startServer() {
         new Set([
           `https://${authDomain}/__/auth/handler`,
           `https://${FIREBASE_PROJECT_ID}.web.app/__/auth/handler`,
+          `${livePublicUrl}/__/auth/handler`,
+          `${livePublicUrl}/mobile-auth`,
           `${livePublicUrl}/`,
           `${liveSharedUrl}/mobile-auth`,
           `${liveSharedUrl}/`,
@@ -1845,9 +1847,11 @@ async function startServer() {
 
   const resolveMobileAuthLiveOrigin = (req: Request): string => {
     const configuredLive =
+      sanitizePublicCloudUrl(process.env.PUBLIC_APP_URL) ||
+      sanitizePublicCloudUrl(process.env.VITE_PUBLIC_APP_URL) ||
       sanitizePublicCloudUrl(process.env.SHARED_APP_URL) ||
       sanitizePublicCloudUrl(process.env.APP_URL) ||
-      DEFAULT_LIVE_SHARED_URL;
+      DEFAULT_LIVE_PUBLIC_URL;
     const rawHostHeader =
       (Array.isArray(req.headers['x-forwarded-host'])
         ? req.headers['x-forwarded-host'][0]

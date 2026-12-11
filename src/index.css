@@ -1,29 +1,52 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --font-sans: "IBM Plex Sans Arabic", "Plus Jakarta Sans", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 @layer base {
   :root {
     color-scheme: dark;
+    -webkit-tap-highlight-color: transparent;
+    text-size-adjust: 100%;
+    scrollbar-width: thin;
+    scrollbar-color: #1F2937 #0B0E14;
   }
 
   body {
-    font-family: "IBM Plex Sans Arabic", "Plus Jakarta Sans", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
     background-color: #0B0E14;
     color: #F1F5F9;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+  }
+
+  button,
+  [role="button"],
+  a {
+    touch-action: manipulation;
   }
 
   .font-mono {
-    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  /* Custom precision range sliders */
+  input[type="range"] {
+    accent-color: #06B6D4;
+  }
 }
 
-/* Smooth compositor-only UI motion */
-.ui-smooth {
+/* Smooth compositor-only UI motion registered as a Tailwind v4 utility */
+@utility ui-smooth {
   transition-property: transform, opacity, background-color, border-color, color;
   transition-duration: 180ms;
   transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
@@ -40,12 +63,7 @@
   }
 }
 
-/* Custom precision range sliders */
-input[type="range"] {
-  accent-color: #06B6D4;
-}
-
-/* Subtle scrollbar for move lists and UCI log */
+/* Subtle scrollbar for move lists and UCI log (WebKit/Chromium alongside standard CSS properties) */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -63,4 +81,3 @@ input[type="range"] {
 ::-webkit-scrollbar-thumb:hover {
   background: #334155;
 }
-

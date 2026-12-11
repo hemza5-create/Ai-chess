@@ -279,7 +279,8 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
     private boolean openExternalAuthIfNeeded(Uri uri) {
         if (uri == null) return false;
         String urlStr = uri.toString();
-        if (urlStr.contains("mobileAuthSession=")
+        if (urlStr.contains("/mobile-auth")
+                || urlStr.contains("mobileAuthSession=")
                 || urlStr.contains("__/auth/")) {
             try {
                 Intent browserIntent = new Intent(Intent.ACTION_VIEW, uri);
@@ -293,19 +294,23 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
         return false;
     }
 
+    private void forwardAuthCallbackIntent(Intent intent) {
+        Uri data = intent != null ? intent.getData() : null;
+        if (data != null && "auth-complete".equals(data.getHost()) && this.bridge != null && this.bridge.getWebView() != null) {
+            final String quotedUrl = org.json.JSONObject.quote(data.toString());
+            final String js = "window.__PENDING_MOBILE_AUTH_URL__ = " + quotedUrl + ";"
+                    + "window.dispatchEvent(new CustomEvent('mobile-auth-complete', { detail: { url: " + quotedUrl + " } }));";
+            this.bridge.getWebView().post(() ->
+                this.bridge.getWebView().evaluateJavascript(js, null)
+            );
+        }
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        Uri data = intent != null ? intent.getData() : null;
-        if (data != null && "auth-complete".equals(data.getHost()) && this.bridge != null && this.bridge.getWebView() != null) {
-            this.bridge.getWebView().post(() ->
-                this.bridge.getWebView().evaluateJavascript(
-                    "window.dispatchEvent(new CustomEvent('mobile-auth-complete'))",
-                    null
-                )
-            );
-        }
+        forwardAuthCallbackIntent(intent);
     }
 
     @Override
@@ -361,6 +366,7 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
                     }
                 }
             });
+            forwardAuthCallbackIntent(getIntent());
         }
     }
 
@@ -425,7 +431,8 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
 
     private fun openExternalAuthIfNeeded(uri: Uri?): Boolean {
         val urlStr = uri?.toString() ?: return false
-        if (urlStr.contains("mobileAuthSession=")
+        if (urlStr.contains("/mobile-auth")
+            || urlStr.contains("mobileAuthSession=")
             || urlStr.contains("__/auth/")) {
             return try {
                 val browserIntent = Intent(Intent.ACTION_VIEW, uri)
@@ -439,18 +446,21 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
         return false
     }
 
+    private fun forwardAuthCallbackIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.host == "auth-complete") {
+            val quotedUrl = org.json.JSONObject.quote(data.toString())
+            val js = "window.__PENDING_MOBILE_AUTH_URL__ = $quotedUrl;window.dispatchEvent(new CustomEvent('mobile-auth-complete', { detail: { url: $quotedUrl } }));"
+            bridge?.webView?.post {
+                bridge?.webView?.evaluateJavascript(js, null)
+            }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val data = intent.data
-        if (data?.host == "auth-complete") {
-            bridge?.webView?.post {
-                bridge?.webView?.evaluateJavascript(
-                    "window.dispatchEvent(new CustomEvent('mobile-auth-complete'))",
-                    null
-                )
-            }
-        }
+        forwardAuthCallbackIntent(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -497,6 +507,7 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
                 }
             }
         }
+        forwardAuthCallbackIntent(intent)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -1274,6 +1285,8 @@ const oauthRedirectUris = Array.from(
   new Set([
     `https://${resolvedAuthDomain}/__/auth/handler`,
     `https://${resolvedProjectId}.web.app/__/auth/handler`,
+    `${livePublicAppUrl.replace(/\/+$/, '')}/__/auth/handler`,
+    `${livePublicAppUrl.replace(/\/+$/, '')}/mobile-auth`,
     `${livePublicAppUrl.replace(/\/+$/, '')}/`,
     `${liveSharedAppUrl.replace(/\/+$/, '')}/mobile-auth`,
     `${liveSharedAppUrl.replace(/\/+$/, '')}/`,
