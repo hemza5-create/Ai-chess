@@ -100,6 +100,7 @@ import {
   registerPreSignOutCleanup,
 } from '../firebase/sessionLockService.ts';
 import {
+  CLOUD_WAITING_ROOM_IDLE_TTL_MS,
   areCloudMatchDocsEqual,
   bindCloudRoomOnDisconnectCleanup,
   cancelCloudQueueSearch,
@@ -120,11 +121,14 @@ import {
   findBestCloudQueueCandidate,
   findBestWaitingCloudRoom,
   getSynchronizedServerNowMs,
+  isCloudMatchDocLive,
   isCloudMatchSnapshotNewerOrEqual,
+  isRoomSummaryActive,
   joinCloudRoomByIdOrCode,
   mapMatchDocToRoomState,
   offerOrRespondCloudDraw,
   prewarmMatchConnection,
+  reconcileOwnStaleCloudMatches,
   removeRealtimeRoomNode,
   resignCloudMatch,
   sendCloudMatchChat,
@@ -256,6 +260,7 @@ function areCloudRoomSummariesEqual(
       a.spectatorCount !== b.spectatorCount ||
       a.moveCount !== b.moveCount ||
       a.createdAt !== b.createdAt ||
+      a.updatedAt !== b.updatedAt ||
       !areRoomSeatsEqual(a.white, b.white) ||
       !areRoomSeatsEqual(a.black, b.black)
     ) {
@@ -3183,6 +3188,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   const scheduledCleanupMatchIdsRef = useRef<Set<string>>(new Set());
   const lastObservedMatchRef = useRef<FirestoreMatchDoc | null>(null);
   const restoredSessionUidRef = useRef<string | null>(null);
+  const restoredSessionSettledRef = useRef<boolean>(false);
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
   const [showTwoFactorModal, setShowTwoFactorModal] = useState<boolean>(false);
   const [finishedRoomSummary, setFinishedRoomSummary] = useState<{
@@ -3720,7 +3726,23 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     const unsubMatches = subscribeCloudPublicMatches(
       onRoomsDataChange,
       handleListenerError,
-      syncCallbacks
+      syncCallbacks,
+      {
+        onObservedRawDocs: (rawDocs, fromCache) => {
+          if (
+            cancelled ||
+            fromCache ||
+            !restoredSessionSettledRef.current ||
+            activeCloudMatchIdRef.current ||
+            exclusiveLiveRoomIdRef.current
+          ) {
+            return;
+          }
+          const uid = activePlayerIdRef.current;
+          if (!uid) return;
+          void reconcileOwnStaleCloudMatches(rawDocs, uid, activeCloudMatchIdRef.current);
+        },
+      }
     );
 
     return () => {
@@ -3756,8 +3778,12 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         if (!cancelled) {
           setCloudSelfProfile(profile);
         }
-        if (!cancelled && !exclusiveLiveRoomIdRef.current) {
-          void cleanupOwnLingeringCloudMatches(activePlayerId);
+        if (
+          !cancelled &&
+          restoredSessionSettledRef.current &&
+          !exclusiveLiveRoomIdRef.current
+        ) {
+          void cleanupOwnLingeringCloudMatches(activePlayerId, activeCloudMatchIdRef.current);
         }
       })
       .catch((err) => {
@@ -4953,18 +4979,22 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         }
       }
       if (!activeCloudMatchId) {
+        restoredSessionSettledRef.current = true;
         void executeCloudJoinRoom(inviteCode, false);
       }
       return;
     }
 
     if (activeCloudMatchId || restoredSessionUidRef.current === activePlayerId) {
+      restoredSessionSettledRef.current = true;
       return;
     }
     restoredSessionUidRef.current = activePlayerId;
+    restoredSessionSettledRef.current = false;
 
     let cancelled = false;
     const restoreActiveMatch = async () => {
+      let restoredId: string | null = null;
       try {
         const storageKey = `${ACTIVE_MATCH_SESSION_KEY_PREFIX}${activePlayerId}`;
         const savedId = globalThis.sessionStorage?.getItem(storageKey) ?? '';
@@ -4973,9 +5003,10 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           if (cancelled) return;
           if (
             snap &&
-            (snap.status === 'waiting' || snap.status === 'playing') &&
+            isCloudMatchDocLive(snap, getSynchronizedServerNowMs(), true) &&
             (snap.whiteUid === activePlayerId || snap.blackUid === activePlayerId)
           ) {
+            restoredId = snap.matchId;
             setActiveCloudMatchId(snap.matchId);
             setActiveCloudMatchDoc(snap);
             setViewTab('arena');
@@ -4990,11 +5021,19 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
         const recoveredMatchId = await findActiveCloudMatchForUser(activePlayerId);
         if (!cancelled && recoveredMatchId) {
+          restoredId = recoveredMatchId;
           setActiveCloudMatchId(recoveredMatchId);
           setViewTab('arena');
         }
       } catch {
         // Ignore silent restore errors
+      } finally {
+        if (!cancelled) {
+          restoredSessionSettledRef.current = true;
+          if (!restoredId && !activeCloudMatchIdRef.current && !exclusiveLiveRoomIdRef.current) {
+            void cleanupOwnLingeringCloudMatches(activePlayerId, null);
+          }
+        }
       }
     };
     void restoreActiveMatch();
@@ -5369,6 +5408,41 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       }
     }
   };
+
+  const endAndExitActiveMatchRef = useRef(endAndExitActiveMatch);
+  endAndExitActiveMatchRef.current = endAndExitActiveMatch;
+
+  // Automatically close an idle cloud waiting room if no opponent joins within the TTL window
+  const waitingMatchCreatedMs =
+    activeCloudMatchDoc?.createdAt && typeof activeCloudMatchDoc.createdAt.toMillis === 'function'
+      ? activeCloudMatchDoc.createdAt.toMillis()
+      : null;
+  useEffect(() => {
+    if (!isCloudMode || !activeCloudMatchDoc || !activePlayerId) return;
+    if (activeCloudMatchDoc.status !== 'waiting') return;
+    if (activeCloudMatchDoc.createdByUid !== activePlayerId) return;
+    if (activeCloudMatchDoc.whiteUid && activeCloudMatchDoc.blackUid) return;
+
+    const boundMatchId = activeCloudMatchDoc.matchId;
+    const createdMs = waitingMatchCreatedMs ?? getSynchronizedServerNowMs();
+    const remainingMs = Math.max(1_000, CLOUD_WAITING_ROOM_IDLE_TTL_MS - (getSynchronizedServerNowMs() - createdMs));
+
+    const timerId = globalThis.setTimeout(() => {
+      if (activeCloudMatchIdRef.current !== boundMatchId) return;
+      const latest = lastObservedMatchRef.current;
+      if (latest && latest.matchId === boundMatchId && latest.status !== 'waiting') return;
+      void endAndExitActiveMatchRef.current({ endReason: 'abandoned', showSummary: false });
+    }, remainingMs);
+
+    return () => {
+      globalThis.clearTimeout(timerId);
+    };
+  }, [
+    activeCloudMatchDoc,
+    activePlayerId,
+    isCloudMode,
+    waitingMatchCreatedMs,
+  ]);
 
   const handleLeaveRoom = async () => {
     await endAndExitActiveMatch({ endReason: 'abandoned', showSummary: true });
@@ -6038,8 +6112,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   }, [effectiveMatchmakingStatus.searching, effectiveMatchmakingStatus.startedAt, nowMs]);
 
   const filteredRooms = useMemo(() => {
+    const now = getSynchronizedServerNowMs();
     return effectiveRooms.filter((room) => {
-      if (room.status === 'finished') {
+      if (!isRoomSummaryActive(room, now, false)) {
         return false;
       }
       if (lobbyTimeFilter !== 'ALL' && room.timeControlId !== lobbyTimeFilter) {

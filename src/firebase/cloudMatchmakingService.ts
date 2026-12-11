@@ -231,7 +231,92 @@ function toMs(ts: unknown): number {
   return getSynchronizedServerNowMs();
 }
 
+export const CLOUD_WAITING_ROOM_IDLE_TTL_MS = 10 * 60_000;
+export const CLOUD_PLAYING_ROOM_CLOCK_GRACE_MS = 2 * 60_000;
+export const CLOUD_PLAYING_ROOM_MAX_IDLE_MS = 35 * 60_000;
+const ORPHANED_OWN_WAITING_GRACE_MS = 10_000;
+const RTDB_WAITING_PRESENCE_GRACE_MS = 20_000;
+const STALE_ROOM_CLEANUP_COOLDOWN_MS = 30_000;
+const ROOM_STATUS_SORT_ORDER: Record<'waiting' | 'playing' | 'finished', number> = {
+  waiting: 0,
+  playing: 1,
+  finished: 2,
+};
+
+const staleRoomCleanupAttempts = new Map<string, number>();
+
+export function isRoomSummaryActive(
+  room: OnlineRoomSummary,
+  nowMs: number = getSynchronizedServerNowMs(),
+  allowPrivate = false
+): boolean {
+  if (!room || !room.roomId) return false;
+  if (!allowPrivate && room.isPrivate) return false;
+  if (room.status !== 'waiting' && room.status !== 'playing') return false;
+
+  const hasWhite = Boolean(room.white?.playerId);
+  const hasBlack = Boolean(room.black?.playerId);
+  if (!hasWhite && !hasBlack) return false;
+
+  const lastActivityMs = Math.max(room.createdAt || 0, room.updatedAt || 0);
+  if (room.status === 'waiting') {
+    if (hasWhite === hasBlack) return false;
+    const hostSeat = room.white ?? room.black;
+    if (!hostSeat || hostSeat.connected === false) return false;
+    if (lastActivityMs > 0 && nowMs - lastActivityMs > CLOUD_WAITING_ROOM_IDLE_TTL_MS) {
+      return false;
+    }
+    return true;
+  }
+
+  if (!hasWhite || !hasBlack || room.white!.playerId === room.black!.playerId) {
+    return false;
+  }
+  if (room.white?.connected === false && room.black?.connected === false) {
+    return false;
+  }
+  if (lastActivityMs > 0 && nowMs - lastActivityMs > CLOUD_PLAYING_ROOM_MAX_IDLE_MS) {
+    return false;
+  }
+  return true;
+}
+
+export function isCloudMatchDocLive(
+  d: FirestoreMatchDoc | null | undefined,
+  nowMs: number = getSynchronizedServerNowMs(),
+  allowPrivate = false
+): boolean {
+  if (!d || !d.matchId) return false;
+  if (!allowPrivate && d.isPrivate) return false;
+  if (d.status !== 'waiting' && d.status !== 'playing') return false;
+
+  const hasWhite = Boolean(d.whiteUid);
+  const hasBlack = Boolean(d.blackUid);
+  if (!hasWhite && !hasBlack) return false;
+
+  const lastActivityMs = Math.max(toMs(d.createdAt), toMs(d.updatedAt));
+  if (d.status === 'waiting') {
+    if (hasWhite === hasBlack) return false;
+    return nowMs - lastActivityMs <= CLOUD_WAITING_ROOM_IDLE_TTL_MS;
+  }
+
+  if (!hasWhite || !hasBlack || d.whiteUid === d.blackUid) {
+    return false;
+  }
+  const elapsedMs = Math.max(0, nowMs - lastActivityMs);
+  if (elapsedMs > CLOUD_PLAYING_ROOM_MAX_IDLE_MS) {
+    return false;
+  }
+  const activeClockMs = d.turn === 'b' ? d.blackTimeMs : d.whiteTimeMs;
+  if (Number.isFinite(activeClockMs) && activeClockMs - elapsedMs < -CLOUD_PLAYING_ROOM_CLOCK_GRACE_MS) {
+    return false;
+  }
+  return true;
+}
+
 function mapMatchDocToSummary(d: FirestoreMatchDoc): OnlineRoomSummary {
+  const createdAt = toMs(d.createdAt);
+  const updatedAt = toMs(d.updatedAt ?? d.createdAt);
   return {
     roomId: d.matchId,
     code: d.code,
@@ -261,7 +346,8 @@ function mapMatchDocToSummary(d: FirestoreMatchDoc): OnlineRoomSummary {
       : null,
     spectatorCount: 0,
     moveCount: d.moveCount,
-    createdAt: toMs(d.createdAt),
+    createdAt,
+    updatedAt,
   };
 }
 
@@ -1095,10 +1181,107 @@ export function subscribeCloudQueue(
 export function subscribeCloudPublicMatches(
   onData: (rooms: OnlineRoomSummary[]) => void,
   onError?: (err: Error) => void,
-  syncCallbacks?: SnapshotSyncCallbacks
+  syncCallbacks?: SnapshotSyncCallbacks,
+  options?: {
+    onObservedRawDocs?: (docs: FirestoreMatchDoc[], fromCache: boolean) => void;
+  }
 ): Unsubscribe {
   const path = 'matches';
-  return subscribeResilientSnapshot(
+  let disposed = false;
+  let hasFirestoreSnapshot = false;
+  let latestDocs: FirestoreMatchDoc[] = [];
+
+  // Optional live RTDB presence overlay so rooms vanish immediately when a host drops offline
+  let rtdbConnected = false;
+  let rtdbRoomsLoaded = false;
+  let rtdbUnreadable = false;
+  let liveRtdbRoomIds = new Set<string>();
+  const seenRtdbRoomIds = new Set<string>();
+
+  const emitFilteredRooms = () => {
+    if (disposed || !hasFirestoreSnapshot) return;
+    const nowMs = getSynchronizedServerNowMs();
+    const list = latestDocs
+      .filter((d) => {
+        if (!isCloudMatchDocLive(d, nowMs, false)) return false;
+        if (!rtdbUnreadable && rtdbRoomsLoaded) {
+          if (seenRtdbRoomIds.has(d.matchId) && !liveRtdbRoomIds.has(d.matchId)) {
+            return false;
+          }
+          if (d.status === 'waiting' && rtdbConnected && !liveRtdbRoomIds.has(d.matchId)) {
+            const lastActivityMs = Math.max(toMs(d.createdAt), toMs(d.updatedAt));
+            if (nowMs - lastActivityMs > RTDB_WAITING_PRESENCE_GRACE_MS) {
+              return false;
+            }
+          }
+        }
+        return true;
+      })
+      .map((d) => mapMatchDocToSummary(d))
+      .sort((a, b) => {
+        const statusDiff = ROOM_STATUS_SORT_ORDER[a.status] - ROOM_STATUS_SORT_ORDER[b.status];
+        return statusDiff !== 0 ? statusDiff : b.createdAt - a.createdAt;
+      });
+    onData(list);
+  };
+
+  let unsubRtdbConnected: (() => void) | null = null;
+  let unsubRtdbRooms: (() => void) | null = null;
+  const rtdb = resolveRealtimeDbForRooms();
+  if (rtdb) {
+    try {
+      unsubRtdbConnected = onValue(
+        ref(rtdb, '.info/connected'),
+        (snap) => {
+          if (disposed) return;
+          rtdbConnected = snap.val() === true;
+          if (rtdbConnected && rtdbRoomsLoaded) {
+            emitFilteredRooms();
+          }
+        },
+        () => {
+          rtdbConnected = false;
+        }
+      );
+      unsubRtdbRooms = onValue(
+        ref(rtdb, 'rooms'),
+        (snap) => {
+          if (disposed) return;
+          const nextIds = new Set<string>();
+          if (snap.exists()) {
+            const val = snap.val();
+            if (val && typeof val === 'object') {
+              for (const roomKey of Object.keys(val as Record<string, unknown>)) {
+                nextIds.add(roomKey);
+                seenRtdbRoomIds.add(roomKey);
+              }
+            }
+          }
+          liveRtdbRoomIds = nextIds;
+          rtdbRoomsLoaded = true;
+          rtdbUnreadable = false;
+          emitFilteredRooms();
+        },
+        () => {
+          if (disposed) return;
+          rtdbUnreadable = true;
+          rtdbRoomsLoaded = false;
+          emitFilteredRooms();
+        }
+      );
+    } catch {
+      rtdbUnreadable = true;
+    }
+  }
+
+  // Zero-read local timer to prune rooms whose waiting TTL or playing clock expires while lobby stays open
+  const expiryTimer = globalThis.setInterval(() => {
+    emitFilteredRooms();
+  }, 30_000);
+
+  let deferredCleanupTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+
+  const unsubFirestore = subscribeResilientSnapshot(
     OperationType.LIST,
     path,
     (onErr, onTick) => {
@@ -1108,20 +1291,57 @@ export function subscribeCloudPublicMatches(
         limit(40)
       );
       const onDataChange = (snapshot: QuerySnapshot<DocumentData>) => {
-        if (!snapshot.metadata.fromCache) {
+        if (disposed) return;
+        const fromCache = snapshot.metadata.fromCache;
+        if (!fromCache) {
           onTick();
         }
-        const list = snapshot.docs
-          .map((d) => mapMatchDocToSummary(d.data() as FirestoreMatchDoc))
-          .filter((r) => r.status !== 'finished')
-          .sort((a, b) => b.createdAt - a.createdAt);
-        onData(list);
+        hasFirestoreSnapshot = true;
+        latestDocs = snapshot.docs.map((d) => d.data() as FirestoreMatchDoc);
+        emitFilteredRooms();
+
+        if (options?.onObservedRawDocs && latestDocs.length > 0) {
+          const snapshotCopy = latestDocs;
+          if (deferredCleanupTimer !== null) {
+            globalThis.clearTimeout(deferredCleanupTimer);
+          }
+          deferredCleanupTimer = globalThis.setTimeout(() => {
+            deferredCleanupTimer = null;
+            if (!disposed) {
+              options.onObservedRawDocs?.(snapshotCopy, fromCache);
+            }
+          }, 0);
+        }
       };
       return onSnapshot(q, { includeMetadataChanges: true }, onDataChange, onErr);
     },
-    onError,
+    (err) => {
+      if (!disposed) {
+        onError?.(err);
+      }
+    },
     syncCallbacks
   );
+
+  return () => {
+    disposed = true;
+    globalThis.clearInterval(expiryTimer);
+    if (deferredCleanupTimer !== null) {
+      globalThis.clearTimeout(deferredCleanupTimer);
+      deferredCleanupTimer = null;
+    }
+    unsubFirestore();
+    try {
+      unsubRtdbConnected?.();
+    } catch {
+      // ignore
+    }
+    try {
+      unsubRtdbRooms?.();
+    } catch {
+      // ignore
+    }
+  };
 }
 
 export async function fetchCachedCloudMatchSnapshot(
@@ -1591,10 +1811,8 @@ export function findBestWaitingCloudRoom(
 
   const eligible = openRooms
     .filter((room) => {
-      if (room.isPrivate || room.status !== 'waiting') return false;
+      if (!isRoomSummaryActive(room, now, false) || room.status !== 'waiting') return false;
       if (room.white?.playerId === selfUid || room.black?.playerId === selfUid) return false;
-      if (room.white && room.black) return false;
-      if (Math.abs(now - room.createdAt) > 15 * 60_000) return false;
       if (!relaxTimeControl && room.timeControlId !== timeControlId) return false;
 
       const host = room.white ?? room.black;
@@ -1956,11 +2174,14 @@ async function joinCloudMatchDocument(
         return 'not_found';
       }
       const current = snap.data() as FirestoreMatchDoc;
-      if (current.whiteUid === selfUid || current.blackUid === selfUid) {
-        return 'already_participant';
-      }
       if (current.status === 'finished') {
         return 'room_finished';
+      }
+      if (!isCloudMatchDocLive(current, getSynchronizedServerNowMs(), true)) {
+        return 'not_found';
+      }
+      if (current.whiteUid === selfUid || current.blackUid === selfUid) {
+        return 'already_participant';
       }
       if (current.status !== 'waiting') {
         return 'room_full_or_started';
@@ -2431,15 +2652,11 @@ export async function findActiveCloudMatchForUser(uid: string): Promise<string |
       getDocsPreferServer(query(collection(currentDb, 'matches'), where('blackUid', '==', uid), limit(25))),
     ]);
 
+    const nowMs = getSynchronizedServerNowMs();
     const candidates = [...whiteSnap.docs, ...blackSnap.docs]
       .map((d) => d.data() as FirestoreMatchDoc)
-      .filter((m) => m.status === 'playing' || m.status === 'waiting')
-      .sort((a, b) => {
-        if (a.status !== b.status) {
-          return a.status === 'playing' ? -1 : 1;
-        }
-        return toMs(b.updatedAt ?? b.createdAt) - toMs(a.updatedAt ?? a.createdAt);
-      });
+      .filter((m) => m.status === 'playing' && isCloudMatchDocLive(m, nowMs, true))
+      .sort((a, b) => toMs(b.updatedAt ?? b.createdAt) - toMs(a.updatedAt ?? a.createdAt));
 
     return candidates[0]?.matchId ?? null;
   } catch {
@@ -2583,11 +2800,124 @@ export async function deleteFinishedCloudMatchWhenReady(
   if (!auth.currentUser || auth.currentUser.uid !== selfUid) {
     return;
   }
-  await getDoc(doc(getDb(), 'rankings', oppUid)).catch(() => null);
   await deleteCloudMatchAndArtifacts(match.matchId, match.code);
 }
 
-export async function cleanupOwnLingeringCloudMatches(uid: string): Promise<void> {
+async function closeSingleStaleOwnMatch(
+  m: FirestoreMatchDoc,
+  selfUid: string,
+  nowMs: number,
+  options?: { closeIdleWaitingImmediately?: boolean }
+): Promise<void> {
+  if (!m?.matchId) return;
+  const isParticipant = m.whiteUid === selfUid || m.blackUid === selfUid;
+  const isCreator = m.createdByUid === selfUid;
+  if (!isParticipant && !isCreator) return;
+
+  const lastActivityMs = Math.max(toMs(m.createdAt), toMs(m.updatedAt));
+  const ageMs = Math.max(0, nowMs - lastActivityMs);
+
+  const shouldCloseFinished = m.status === 'finished' && isParticipant;
+  const shouldCloseWaiting =
+    m.status === 'waiting' &&
+    isCreator &&
+    ((!m.whiteUid && !m.blackUid) ||
+      ageMs > CLOUD_WAITING_ROOM_IDLE_TTL_MS ||
+      (Boolean(options?.closeIdleWaitingImmediately) && ageMs >= ORPHANED_OWN_WAITING_GRACE_MS));
+  const shouldCloseExpiredPlaying =
+    m.status === 'playing' && isParticipant && !isCloudMatchDocLive(m, nowMs, true);
+
+  if (!shouldCloseFinished && !shouldCloseWaiting && !shouldCloseExpiredPlaying) {
+    return;
+  }
+
+  const lastAttemptAt = staleRoomCleanupAttempts.get(m.matchId) ?? 0;
+  if (nowMs - lastAttemptAt < STALE_ROOM_CLEANUP_COOLDOWN_MS) {
+    return;
+  }
+  staleRoomCleanupAttempts.set(m.matchId, nowMs);
+  if (staleRoomCleanupAttempts.size > 120) {
+    for (const [id, ts] of staleRoomCleanupAttempts.entries()) {
+      if (nowMs - ts >= STALE_ROOM_CLEANUP_COOLDOWN_MS) {
+        staleRoomCleanupAttempts.delete(id);
+      }
+    }
+  }
+
+  if (shouldCloseFinished) {
+    await commitCloudMatchRating(m, selfUid).catch(() => undefined);
+    if (ageMs >= 1500) {
+      await deleteCloudMatchAndArtifacts(m.matchId, m.code);
+    } else {
+      await deleteFinishedCloudMatchWhenReady(m, selfUid);
+    }
+    return;
+  }
+
+  if (shouldCloseWaiting) {
+    await deleteWaitingCloudMatch(m.matchId, m.code).catch(() => undefined);
+    return;
+  }
+
+  if (shouldCloseExpiredPlaying) {
+    const activeClockMs = m.turn === 'b' ? m.blackTimeMs : m.whiteTimeMs;
+    if (Number.isFinite(activeClockMs) && activeClockMs - ageMs < -CLOUD_PLAYING_ROOM_CLOCK_GRACE_MS) {
+      const timedOutSide: 'w' | 'b' = m.turn === 'b' ? 'b' : 'w';
+      const nextWhiteMs = timedOutSide === 'w' ? 0 : m.whiteTimeMs;
+      const nextBlackMs = timedOutSide === 'b' ? 0 : m.blackTimeMs;
+      await claimCloudTimeout(m.matchId, timedOutSide, nextWhiteMs, nextBlackMs).catch(() => false);
+      const finishedDoc: FirestoreMatchDoc = {
+        ...m,
+        status: 'finished',
+        winner: timedOutSide === 'w' ? 'b' : 'w',
+        endReason: 'timeout',
+        whiteTimeMs: nextWhiteMs,
+        blackTimeMs: nextBlackMs,
+      };
+      await commitCloudMatchRating(finishedDoc, selfUid).catch(() => undefined);
+      await deleteCloudMatchAndArtifacts(m.matchId, m.code);
+      return;
+    }
+
+    const mySide: 'w' | 'b' = m.whiteUid === selfUid ? 'w' : 'b';
+    await resignCloudMatch(m.matchId, mySide, 'abandoned').catch(() => undefined);
+    const finishedDoc: FirestoreMatchDoc = {
+      ...m,
+      status: 'finished',
+      winner: mySide === 'w' ? 'b' : 'w',
+      endReason: 'abandoned',
+    };
+    await commitCloudMatchRating(finishedDoc, selfUid).catch(() => undefined);
+    await deleteCloudMatchAndArtifacts(m.matchId, m.code);
+  }
+}
+
+export async function reconcileOwnStaleCloudMatches(
+  docs: FirestoreMatchDoc[],
+  selfUid: string,
+  activeMatchId: string | null = null
+): Promise<void> {
+  if (!selfUid || !auth.currentUser || auth.currentUser.uid !== selfUid) return;
+  if (!docs.length) return;
+  const nowMs = getSynchronizedServerNowMs();
+  const seen = new Set<string>();
+  for (const m of docs) {
+    if (!m?.matchId || seen.has(m.matchId) || m.matchId === activeMatchId) continue;
+    seen.add(m.matchId);
+    try {
+      await closeSingleStaleOwnMatch(m, selfUid, nowMs, {
+        closeIdleWaitingImmediately: true,
+      });
+    } catch {
+      // Best-effort auto-cleanup of own orphaned/finished rooms
+    }
+  }
+}
+
+export async function cleanupOwnLingeringCloudMatches(
+  uid: string,
+  activeMatchId: string | null = null
+): Promise<void> {
   if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
   try {
     const currentDb = getDb();
@@ -2596,28 +2926,8 @@ export async function cleanupOwnLingeringCloudMatches(uid: string): Promise<void
       getDocsPreferServer(query(collection(currentDb, 'matches'), where('blackUid', '==', uid), limit(25))),
     ]);
 
-    const seen = new Set<string>();
-    const now = Date.now();
-    for (const d of [...whiteSnap.docs, ...blackSnap.docs]) {
-      const m = d.data() as FirestoreMatchDoc;
-      if (!m?.matchId || seen.has(m.matchId)) continue;
-      seen.add(m.matchId);
-
-      if (m.status === 'finished') {
-        await commitCloudMatchRating(m, uid).catch(() => undefined);
-        const ageMs = Math.max(0, now - toMs(m.updatedAt ?? m.createdAt));
-        if (ageMs >= 2000) {
-          await deleteCloudMatchAndArtifacts(m.matchId, m.code);
-        } else {
-          await deleteFinishedCloudMatchWhenReady(m, uid);
-        }
-      } else if (m.status === 'waiting' && m.createdByUid === uid) {
-        const ageMs = Math.max(0, now - toMs(m.updatedAt ?? m.createdAt));
-        if (ageMs >= 20 * 60_000) {
-          await deleteWaitingCloudMatch(m.matchId, m.code).catch(() => undefined);
-        }
-      }
-    }
+    const docs = [...whiteSnap.docs, ...blackSnap.docs].map((d) => d.data() as FirestoreMatchDoc);
+    await reconcileOwnStaleCloudMatches(docs, uid, activeMatchId);
   } catch {
     // Best-effort cleanup of lingering finished or abandoned rooms
   }

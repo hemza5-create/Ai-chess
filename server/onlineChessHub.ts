@@ -409,10 +409,51 @@ export class OnlineChessHub {
     }
   }
 
+  private isSeatConnected(seat: OnlineRoomSeat | null): boolean {
+    return Boolean(seat && seat.connected && this.playerSockets.has(seat.playerId));
+  }
+
+  private clearRoomSessionPointers(room: InternalRoom): void {
+    const participantIds = new Set<string>();
+    if (room.white) participantIds.add(room.white.playerId);
+    if (room.black) participantIds.add(room.black.playerId);
+    for (const specId of room.spectators) participantIds.add(specId);
+    for (const pid of participantIds) {
+      for (const s of this.playerSockets.get(pid) ?? []) {
+        const sess = this.sessions.get(s);
+        if (sess && sess.activeRoomId === room.roomId) {
+          sess.activeRoomId = null;
+        }
+      }
+    }
+  }
+
+  private closeAndDeleteRoom(room: InternalRoom, reason: 'cancelled' | 'abandoned'): void {
+    if (!this.rooms.has(room.roomId)) return;
+    this.rooms.delete(room.roomId);
+    this.clearRoomSessionPointers(room);
+    this.broadcastToRoom(room, {
+      type: 'room:closed',
+      roomId: room.roomId,
+      reason,
+    });
+  }
+
   public getPublicLobbyRooms(): OnlineRoomSummary[] {
+    const now = Date.now();
     const list: OnlineRoomSummary[] = [];
     for (const room of this.rooms.values()) {
       if (room.isPrivate || room.status === 'finished') continue;
+      if (!room.white && !room.black) continue;
+      const whiteConnected = this.isSeatConnected(room.white);
+      const blackConnected = this.isSeatConnected(room.black);
+      if (room.status === 'waiting') {
+        if (!whiteConnected && !blackConnected) continue;
+        if (now - room.createdAt > 10 * 60_000) continue;
+      } else if (room.status === 'playing') {
+        if (!room.white || !room.black) continue;
+        if (!whiteConnected && !blackConnected) continue;
+      }
       list.push(this.toRoomSummary(room));
     }
     list.sort((a, b) => {
@@ -623,7 +664,7 @@ export class OnlineChessHub {
       rooms: this.getPublicLobbyRooms(),
     };
     for (const [ws, session] of this.sessions.entries()) {
-      if (session.authenticated) {
+      if (session.authenticated && !session.activeRoomId) {
         this.send(ws, payload);
       }
     }
@@ -654,6 +695,7 @@ export class OnlineChessHub {
       spectatorCount: room.spectators.size,
       moveCount: room.moves.length,
       createdAt: room.createdAt,
+      updatedAt: room.lastClockSyncAt,
     };
   }
 
@@ -1520,6 +1562,9 @@ export class OnlineChessHub {
       room.spectators.delete(playerId);
       if (this.rooms.has(room.roomId)) {
         this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
+        if (!room.isPrivate) {
+          this.scheduleLobbyBroadcast();
+        }
       }
       return;
     }
@@ -1535,12 +1580,7 @@ export class OnlineChessHub {
     }
 
     // Waiting / unstarted room: delete immediately and notify any watchers
-    this.rooms.delete(room.roomId);
-    this.broadcastToRoom(room, {
-      type: 'room:closed',
-      roomId: room.roomId,
-      reason: 'cancelled',
-    });
+    this.closeAndDeleteRoom(room, 'cancelled');
     this.broadcastLobby();
   }
 
@@ -1565,6 +1605,9 @@ export class OnlineChessHub {
       if (room.spectators.has(playerId)) {
         room.spectators.delete(playerId);
         this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
+        if (!room.isPrivate) {
+          this.scheduleLobbyBroadcast();
+        }
       } else if (closeCode === 1000 || closeCode === 1001) {
         // Intentional tab close or clean navigation away: immediately end match & remove room
         this.leaveCurrentRoom(playerId);
@@ -1572,6 +1615,10 @@ export class OnlineChessHub {
         if (room.white?.playerId === playerId) room.white.connected = false;
         if (room.black?.playerId === playerId) room.black.connected = false;
         this.broadcastToRoom(room, { type: 'room:state', room: this.toRoomState(room) });
+        if (!room.isPrivate) {
+          // Immediately hide disconnected/empty rooms from the open lobby list
+          this.broadcastLobby();
+        }
 
         const graceMs = room.status === 'playing' ? 5_000 : 2_000;
         const timer = globalThis.setTimeout(() => {
@@ -1835,8 +1882,20 @@ export class OnlineChessHub {
     let lobbyChanged = false;
     for (const room of Array.from(this.rooms.values())) {
       if (room.status === 'playing') {
-        const turn = room.chess.turn();
+        const whiteConnected = this.isSeatConnected(room.white);
+        const blackConnected = this.isSeatConnected(room.black);
+        if (!room.white || !room.black) {
+          this.closeAndDeleteRoom(room, 'abandoned');
+          lobbyChanged = true;
+          continue;
+        }
         const elapsed = Math.max(0, now - room.lastClockSyncAt);
+        if (!whiteConnected && !blackConnected && elapsed > 5_000) {
+          this.closeAndDeleteRoom(room, 'abandoned');
+          lobbyChanged = true;
+          continue;
+        }
+        const turn = room.chess.turn();
         const remaining = (turn === 'w' ? room.whiteTimeMs : room.blackTimeMs) - elapsed;
         if (remaining <= 0) {
           if (turn === 'w') room.whiteTimeMs = 0;
@@ -1845,19 +1904,16 @@ export class OnlineChessHub {
         }
       } else if (room.status === 'finished') {
         this.rooms.delete(room.roomId);
+        this.clearRoomSessionPointers(room);
         lobbyChanged = true;
       } else if (room.status === 'waiting') {
-        const whiteConnected = Boolean(room.white && room.white.connected && this.playerSockets.has(room.white.playerId));
-        const blackConnected = Boolean(room.black && room.black.connected && this.playerSockets.has(room.black.playerId));
-        const abandonedTooLong = !whiteConnected && !blackConnected && now - room.createdAt > 5_000;
-        const expiredWaiting = now - room.createdAt > 20 * 60_000;
-        if (abandonedTooLong || expiredWaiting) {
-          this.rooms.delete(room.roomId);
-          this.broadcastToRoom(room, {
-            type: 'room:closed',
-            roomId: room.roomId,
-            reason: 'cancelled',
-          });
+        const isEmpty = !room.white && !room.black;
+        const whiteConnected = this.isSeatConnected(room.white);
+        const blackConnected = this.isSeatConnected(room.black);
+        const abandonedTooLong = !whiteConnected && !blackConnected && now - room.createdAt > 2_000;
+        const expiredWaiting = now - room.createdAt > 10 * 60_000;
+        if (isEmpty || abandonedTooLong || expiredWaiting) {
+          this.closeAndDeleteRoom(room, 'cancelled');
           lobbyChanged = true;
         }
       }

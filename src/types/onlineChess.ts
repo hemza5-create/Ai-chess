@@ -53,6 +53,7 @@ export interface OnlineRoomSummary {
   spectatorCount: number;
   moveCount: number;
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface OnlineMoveRecord {
