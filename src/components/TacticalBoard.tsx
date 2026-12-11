@@ -138,7 +138,25 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   onMoveAttempt,
 }) => {
   const { language, t } = useLanguage();
-  const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
+  const [selectionState, setSelectionState] = useState<{ fen: string; square: string | null }>({
+    fen,
+    square: null,
+  });
+  const selectedSquare = selectionState.fen === fen ? selectionState.square : null;
+  const setSelectedSquare = useCallback(
+    (next: React.SetStateAction<string | null>) => {
+      setSelectionState((prev) => {
+        const currentSquare = prev.fen === fen ? prev.square : null;
+        const resolvedSquare =
+          typeof next === 'function' ? next(currentSquare) : next;
+        if (prev.fen === fen && prev.square === resolvedSquare) {
+          return prev;
+        }
+        return { fen, square: resolvedSquare };
+      });
+    },
+    [fen]
+  );
   const [zoomPercent, setZoomPercent] = useState<number>(100);
   const [persistedFullscreen, setPersistedFullscreen, togglePersistedFullscreen] =
     usePersistedBoardFullscreen(fullscreenPersistKey);
@@ -300,9 +318,6 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
     }
   }, [enableFullscreen, onToggleFullscreen, togglePersistedFullscreen]);
 
-  useEffect(() => {
-    setSelectedSquare(null);
-  }, [fen]);
 
   useEffect(() => {
     if (!activeInternalFullscreen) return;
@@ -316,7 +331,12 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   }, [activeInternalFullscreen, setPersistedFullscreen]);
 
   const { boardGrid, legalTargets, turn, checkSquare, promotionMoves } = useMemo(() => {
-    const chess = new Chess(fen);
+    let chess: Chess;
+    try {
+      chess = new Chess(fen);
+    } catch {
+      chess = new Chess();
+    }
     const grid = chess.board();
     const targets = new Set<string>();
     const promos = new Set<string>();

@@ -5,6 +5,7 @@ import {
   doc,
   enableNetwork,
   getDoc,
+  getDocFromCache,
   getDocFromServer,
   getDocs,
   getDocsFromServer,
@@ -19,9 +20,12 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
   type DocumentReference,
+  type DocumentSnapshot,
   type Firestore,
   type Query,
+  type QuerySnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { COUNTRY_OPTIONS } from '../data/countries.ts';
@@ -955,31 +959,30 @@ export function subscribeCloudLeaderboard(
         orderBy('elo', 'desc'),
         limit(50)
       );
-      return onSnapshot(
-        q,
-        (snapshot) => {
+      const onDataChange = (snapshot: QuerySnapshot<DocumentData>) => {
+        if (!snapshot.metadata.fromCache) {
           onTick();
-          const list: OnlinePlayerProfile[] = snapshot.docs.map((d) => {
-            const raw = d.data() as Record<string, unknown>;
-            return {
-              playerId: String(raw.uid ?? d.id),
-              name: String(raw.displayName ?? 'Player'),
-              country: String(raw.country ?? 'INTL'),
-              platform: sanitizePlatform(String(raw.platform ?? 'web')),
-              elo: Number(raw.elo ?? 1200),
-              bestElo: Number(raw.bestElo ?? 1200),
-              wins: Number(raw.wins ?? 0),
-              losses: Number(raw.losses ?? 0),
-              draws: Number(raw.draws ?? 0),
-              gamesPlayed: Number(raw.gamesPlayed ?? 0),
-              streak: Number(raw.streak ?? 0),
-              updatedAt: toMs(raw.updatedAt),
-            };
-          });
-          onData(list);
-        },
-        onErr
-      );
+        }
+        const list: OnlinePlayerProfile[] = snapshot.docs.map((d) => {
+          const raw = d.data() as Record<string, unknown>;
+          return {
+            playerId: String(raw.uid ?? d.id),
+            name: String(raw.displayName ?? 'Player'),
+            country: String(raw.country ?? 'INTL'),
+            platform: sanitizePlatform(String(raw.platform ?? 'web')),
+            elo: Number(raw.elo ?? 1200),
+            bestElo: Number(raw.bestElo ?? 1200),
+            wins: Number(raw.wins ?? 0),
+            losses: Number(raw.losses ?? 0),
+            draws: Number(raw.draws ?? 0),
+            gamesPlayed: Number(raw.gamesPlayed ?? 0),
+            streak: Number(raw.streak ?? 0),
+            updatedAt: toMs(raw.updatedAt),
+          };
+        });
+        onData(list);
+      };
+      return onSnapshot(q, { includeMetadataChanges: true }, onDataChange, onErr);
     },
     onError,
     syncCallbacks
@@ -1042,17 +1045,16 @@ export function subscribeCloudQueue(
         where('status', '==', 'searching'),
         limit(120)
       );
-      return onSnapshot(
-        q,
-        (snapshot) => {
+      const onDataChange = (snapshot: QuerySnapshot<DocumentData>) => {
+        if (!snapshot.metadata.fromCache) {
           onTick();
-          searchingTickets = snapshot.docs.map((d) =>
-            mapQueueTicketDoc(d.id, d.data() as Record<string, unknown>)
-          );
-          emitMerged();
-        },
-        onErr
-      );
+        }
+        searchingTickets = snapshot.docs.map((d) =>
+          mapQueueTicketDoc(d.id, d.data() as Record<string, unknown>)
+        );
+        emitMerged();
+      };
+      return onSnapshot(q, { includeMetadataChanges: true }, onDataChange, onErr);
     },
     onError,
     syncCallbacks
@@ -1062,19 +1064,23 @@ export function subscribeCloudQueue(
     ? subscribeResilientSnapshot(
         OperationType.GET,
         `${path}/${activeSelfUid}`,
-        (onErr, onTick) =>
-          onSnapshot(
+        (onErr, onTick) => {
+          const onDataChange = (snap: DocumentSnapshot<DocumentData>) => {
+            if (!snap.metadata.fromCache) {
+              onTick();
+            }
+            selfTicket = snap.exists()
+              ? mapQueueTicketDoc(snap.id, snap.data() as Record<string, unknown>)
+              : null;
+            emitMerged();
+          };
+          return onSnapshot(
             doc(getDb(), path, activeSelfUid),
             { includeMetadataChanges: true },
-            (snap) => {
-              onTick();
-              selfTicket = snap.exists()
-                ? mapQueueTicketDoc(snap.id, snap.data() as Record<string, unknown>)
-                : null;
-              emitMerged();
-            },
+            onDataChange,
             onErr
-          ),
+          );
+        },
         onError,
         syncCallbacks
       )
@@ -1101,22 +1107,83 @@ export function subscribeCloudPublicMatches(
         where('isPrivate', '==', false),
         limit(120)
       );
-      return onSnapshot(
-        q,
-        (snapshot) => {
+      const onDataChange = (snapshot: QuerySnapshot<DocumentData>) => {
+        if (!snapshot.metadata.fromCache) {
           onTick();
-          const list = snapshot.docs
-            .map((d) => mapMatchDocToSummary(d.data() as FirestoreMatchDoc))
-            .filter((r) => r.status !== 'finished')
-            .sort((a, b) => b.createdAt - a.createdAt);
-          onData(list);
-        },
-        onErr
-      );
+        }
+        const list = snapshot.docs
+          .map((d) => mapMatchDocToSummary(d.data() as FirestoreMatchDoc))
+          .filter((r) => r.status !== 'finished')
+          .sort((a, b) => b.createdAt - a.createdAt);
+        onData(list);
+      };
+      return onSnapshot(q, { includeMetadataChanges: true }, onDataChange, onErr);
     },
     onError,
     syncCallbacks
   );
+}
+
+export async function fetchCachedCloudMatchSnapshot(
+  matchId: string
+): Promise<FirestoreMatchDoc | null> {
+  if (!matchId) return null;
+  try {
+    const targetDb = getDb();
+    if (isFirestoreInstancePoisoned(targetDb)) return null;
+    const snap = await getDocFromCache(doc(targetDb, 'matches', matchId));
+    return snap.exists() ? (snap.data() as FirestoreMatchDoc) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function areCloudMatchDocsEqual(
+  prev: FirestoreMatchDoc | null,
+  next: FirestoreMatchDoc | null
+): boolean {
+  if (prev === next) return true;
+  if (!prev || !next) return false;
+  if (
+    prev.matchId !== next.matchId ||
+    prev.code !== next.code ||
+    prev.title !== next.title ||
+    prev.timeControlId !== next.timeControlId ||
+    prev.isPrivate !== next.isPrivate ||
+    prev.status !== next.status ||
+    prev.createdByUid !== next.createdByUid ||
+    prev.whiteUid !== next.whiteUid ||
+    prev.whiteName !== next.whiteName ||
+    prev.whiteCountry !== next.whiteCountry ||
+    prev.whitePlatform !== next.whitePlatform ||
+    prev.whiteElo !== next.whiteElo ||
+    prev.blackUid !== next.blackUid ||
+    prev.blackName !== next.blackName ||
+    prev.blackCountry !== next.blackCountry ||
+    prev.blackPlatform !== next.blackPlatform ||
+    prev.blackElo !== next.blackElo ||
+    prev.fen !== next.fen ||
+    prev.turn !== next.turn ||
+    prev.whiteTimeMs !== next.whiteTimeMs ||
+    prev.blackTimeMs !== next.blackTimeMs ||
+    prev.lastMoveFrom !== next.lastMoveFrom ||
+    prev.lastMoveTo !== next.lastMoveTo ||
+    prev.lastMoveSan !== next.lastMoveSan ||
+    prev.moveCount !== next.moveCount ||
+    prev.winner !== next.winner ||
+    prev.endReason !== next.endReason ||
+    prev.drawOfferBy !== next.drawOfferBy ||
+    toMs(prev.updatedAt) !== toMs(next.updatedAt)
+  ) {
+    return false;
+  }
+  const prevMoves = prev.movesSan ?? [];
+  const nextMoves = next.movesSan ?? [];
+  if (prevMoves.length !== nextMoves.length) return false;
+  for (let i = prevMoves.length - 1; i >= 0; i -= 1) {
+    if (prevMoves[i] !== nextMoves[i]) return false;
+  }
+  return true;
 }
 
 export async function fetchCloudMatchSnapshot(matchId: string): Promise<FirestoreMatchDoc | null> {
@@ -1149,27 +1216,29 @@ export function subscribeCloudMatch(
   return subscribeResilientSnapshot(
     OperationType.GET,
     path,
-    (onErr, onTick) =>
-      onSnapshot(
-        doc(getDb(), 'matches', matchId),
-        { includeMetadataChanges: true },
-        (snap) => {
-          if (!snap.exists()) {
-            // Do not falsely tear down an active room from an unhydrated local cache miss
-            if (snap.metadata.fromCache) {
-              return;
-            }
-            onTick();
-            onData(null);
+    (onErr, onTick) => {
+      const onDataChange = (snap: DocumentSnapshot<DocumentData>) => {
+        if (!snap.exists()) {
+          // Do not falsely tear down an active room from an unhydrated local cache miss
+          if (snap.metadata.fromCache) {
             return;
           }
-          if (!snap.metadata.fromCache) {
-            onTick();
-          }
-          onData(snap.data() as FirestoreMatchDoc);
-        },
+          onTick();
+          onData(null);
+          return;
+        }
+        if (!snap.metadata.fromCache) {
+          onTick();
+        }
+        onData(snap.data() as FirestoreMatchDoc);
+      };
+      return onSnapshot(
+        doc(getDb(), 'matches', matchId),
+        { includeMetadataChanges: true },
+        onDataChange,
         onErr
-      ),
+      );
+    },
     onError,
     syncCallbacks,
     6
@@ -1188,25 +1257,24 @@ export function subscribeCloudMatchChat(
     path,
     (onErr, onTick) => {
       const q = query(collection(getDb(), 'matches', matchId, 'chat'), orderBy('createdAt', 'asc'), limit(60));
-      return onSnapshot(
-        q,
-        (snap) => {
+      const onDataChange = (snap: QuerySnapshot<DocumentData>) => {
+        if (!snap.metadata.fromCache) {
           onTick();
-          const msgs: OnlineRoomChatMessage[] = snap.docs.map((d) => {
-            const raw = d.data() as Record<string, unknown>;
-            return {
-              id: d.id,
-              playerId: String(raw.uid ?? ''),
-              name: String(raw.name ?? 'Player'),
-              country: String(raw.country ?? 'INTL'),
-              text: String(raw.text ?? ''),
-              timestamp: toMs(raw.createdAt),
-            };
-          });
-          onData(msgs);
-        },
-        onErr
-      );
+        }
+        const msgs: OnlineRoomChatMessage[] = snap.docs.map((d) => {
+          const raw = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            playerId: String(raw.uid ?? ''),
+            name: String(raw.name ?? 'Player'),
+            country: String(raw.country ?? 'INTL'),
+            text: String(raw.text ?? ''),
+            timestamp: toMs(raw.createdAt),
+          };
+        });
+        onData(msgs);
+      };
+      return onSnapshot(q, { includeMetadataChanges: true }, onDataChange, onErr);
     },
     onError,
     syncCallbacks
@@ -2611,16 +2679,18 @@ export function bindCloudRoomOnDisconnectCleanup(params: {
     }
   );
 
+  const onDataChange = (snapshot: { exists: () => boolean }) => {
+    if (disposed || !hasRegisteredRoomNode) {
+      return;
+    }
+    if (!snapshot.exists()) {
+      params.onRoomNodeRemoved?.();
+    }
+  };
+
   const unsubRoomWatch = onValue(
     roomRef,
-    (snapshot) => {
-      if (disposed || !hasRegisteredRoomNode) {
-        return;
-      }
-      if (!snapshot.exists()) {
-        params.onRoomNodeRemoved?.();
-      }
-    },
+    onDataChange,
     () => {
       // Ignore transient watch permission errors on teardown
     }

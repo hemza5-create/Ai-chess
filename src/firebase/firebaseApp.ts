@@ -39,6 +39,10 @@ import {
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
+  memoryLruGarbageCollector,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  persistentSingleTabManager,
   terminate,
   waitForPendingWrites,
   type Firestore,
@@ -132,25 +136,96 @@ function isEmbeddedIframeContext(): boolean {
   }
 }
 
-let forceLongPollingOverride = false;
+export type FirestoreCacheMode =
+  | 'persistent-multi-tab'
+  | 'persistent-single-tab'
+  | 'memory';
 
-function createResilientFirestore(forceLongPolling = false): Firestore {
+const FIRESTORE_PERSISTENT_CACHE_BYTES = 64 * 1024 * 1024;
+const FIRESTORE_MEMORY_CACHE_BYTES = 40 * 1024 * 1024;
+
+let forceLongPollingOverride = false;
+let activeFirestoreCacheMode: FirestoreCacheMode = 'memory';
+
+function canAttemptIndexedDbPersistence(forceMemoryCache: boolean): boolean {
+  if (forceMemoryCache) return false;
+  if (typeof window === 'undefined') return false;
+  if (isEmbeddedIframeContext()) return false;
+  try {
+    return typeof window.indexedDB !== 'undefined' && window.indexedDB !== null;
+  } catch {
+    return false;
+  }
+}
+
+function createResilientFirestore(
+  forceLongPolling = false,
+  forceMemoryCache = false
+): Firestore {
   const useForceLongPolling =
     forceLongPolling || forceLongPollingOverride || isEmbeddedIframeContext();
+  const transportSettings = useForceLongPolling
+    ? { experimentalForceLongPolling: true }
+    : { experimentalAutoDetectLongPolling: true };
+
+  if (canAttemptIndexedDbPersistence(forceMemoryCache)) {
+    try {
+      const instance = initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+            cacheSizeBytes: FIRESTORE_PERSISTENT_CACHE_BYTES,
+          }),
+          ...transportSettings,
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+      activeFirestoreCacheMode = 'persistent-multi-tab';
+      return instance;
+    } catch {
+      try {
+        const instance = initializeFirestore(
+          app,
+          {
+            localCache: persistentLocalCache({
+              tabManager: persistentSingleTabManager({ forceOwnership: false }),
+              cacheSizeBytes: FIRESTORE_PERSISTENT_CACHE_BYTES,
+            }),
+            ...transportSettings,
+          },
+          firebaseConfig.firestoreDatabaseId
+        );
+        activeFirestoreCacheMode = 'persistent-single-tab';
+        return instance;
+      } catch {
+        // Fall through to bounded in-memory LRU cache
+      }
+    }
+  }
+
   try {
-    return initializeFirestore(
+    const instance = initializeFirestore(
       app,
       {
-        localCache: memoryLocalCache(),
-        ...(useForceLongPolling
-          ? { experimentalForceLongPolling: true }
-          : { experimentalAutoDetectLongPolling: true }),
+        localCache: memoryLocalCache({
+          garbageCollector: memoryLruGarbageCollector({
+            cacheSizeBytes: FIRESTORE_MEMORY_CACHE_BYTES,
+          }),
+        }),
+        ...transportSettings,
       },
       firebaseConfig.firestoreDatabaseId
     );
+    activeFirestoreCacheMode = 'memory';
+    return instance;
   } catch {
     return getFirestore(app, firebaseConfig.firestoreDatabaseId);
   }
+}
+
+export function getFirestoreCacheMode(): FirestoreCacheMode {
+  return activeFirestoreCacheMode;
 }
 
 export let db: Firestore = createResilientFirestore();
@@ -344,7 +419,7 @@ export async function resetFirestoreInstance(): Promise<Firestore> {
       terminatePromise = Promise.resolve();
     }
 
-    db = createResilientFirestore(true);
+    db = createResilientFirestore(true, true);
     await Promise.resolve();
 
     for (const listener of Array.from(firestoreResetListeners)) {
