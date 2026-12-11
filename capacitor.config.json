@@ -6,6 +6,8 @@
     "androidScheme": "https",
     "hostname": "localhost",
     "allowNavigation": [
+      "ai-chess-rust.vercel.app",
+      "*.vercel.app",
       "ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app",
       "ais-dev-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app",
       "*.europe-west2.run.app",

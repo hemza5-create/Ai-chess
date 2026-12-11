@@ -596,119 +596,8 @@ export async function signInAsGuestAnonymously(): Promise<User> {
   }
 }
 
-function resolveCloudRunAuthEndpointUrl(route: '/api/auth/login' | '/api/auth/register'): string {
-  const cleanRoute = route.startsWith('/') ? route : `/${route}`;
-  const isCapacitorNative = Boolean(
-    (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
-  );
-
-  if (!isCapacitorNative && typeof window !== 'undefined' && window.location?.origin) {
-    try {
-      const savedExternal = globalThis.localStorage?.getItem('chess_vision_external_server_url')?.trim();
-      if (savedExternal) {
-        const parsedExt = new URL(/^https?:\/\//i.test(savedExternal) ? savedExternal : `https://${savedExternal}`);
-        if (
-          (parsedExt.protocol === 'https:' || parsedExt.protocol === 'http:') &&
-          !parsedExt.hostname.endsWith('.firebaseapp.com') &&
-          !parsedExt.hostname.endsWith('.web.app')
-        ) {
-          return `${parsedExt.origin}${cleanRoute}`;
-        }
-      }
-    } catch {
-      // Ignore malformed stored external URL
-    }
-
-    const { protocol, hostname, origin } = window.location;
-    if (
-      (protocol === 'https:' || protocol === 'http:') &&
-      hostname &&
-      !hostname.endsWith('.firebaseapp.com') &&
-      !hostname.endsWith('.web.app')
-    ) {
-      return `${origin}${cleanRoute}`;
-    }
-  }
-
-  return `${getConfiguredMobileBridgeBaseUrl()}${cleanRoute}`;
-}
-
-async function notifyCloudRunEmailAuthSession(
-  route: '/api/auth/login' | '/api/auth/register',
-  user: User
-): Promise<void> {
-  const endpointUrl = resolveCloudRunAuthEndpointUrl(route);
-  const serverId = getConfiguredMobileBridgeServerId();
-  const isCapacitorNative = Boolean(
-    (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
-  );
-
-  let idToken = '';
-  try {
-    idToken = await user.getIdToken();
-  } catch {
-    return;
-  }
-  if (!idToken) return;
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'X-ChessVision-Server-Id': serverId,
-    Authorization: `Bearer ${idToken}`,
-  };
-  const appCheckToken = await getAppCheckHeaderToken().catch(() => null);
-  if (appCheckToken) {
-    headers['X-Firebase-AppCheck'] = appCheckToken;
-  }
-
-  try {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller
-      ? globalThis.setTimeout(() => controller.abort(), 5000)
-      : null;
-    try {
-      const response = await fetch(endpointUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          platform: isCapacitorNative ? 'android' : 'web',
-          provider: 'firebase-email',
-        }),
-        signal: controller?.signal,
-      });
-
-      if (response.status === 401 || response.status === 403) {
-        const errBody = await response.json().catch(() => ({})) as { error?: unknown };
-        const message =
-          typeof errBody.error === 'string' && errBody.error.trim()
-            ? errBody.error.trim()
-            : 'تم رفض التحقق من جلسة المصادقة على الخادم.';
-        throw createAuthCodeError('auth/server-session-rejected', message);
-      }
-
-      if (!response.ok) {
-        console.warn(`[CloudRunAuth] ${endpointUrl} returned HTTP ${response.status}`);
-      }
-    } finally {
-      if (timeoutId !== null) {
-        globalThis.clearTimeout(timeoutId);
-      }
-    }
-  } catch (err) {
-    const code =
-      err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
-        ? (err as { code: string }).code
-        : '';
-    if (code === 'auth/server-session-rejected') {
-      throw err;
-    }
-    console.warn(`[CloudRunAuth] Could not notify ${endpointUrl}:`, err instanceof Error ? err.message : String(err));
-  }
-}
-
 export async function signInWithEmail(email: string, password: string): Promise<User> {
   const result = await signInWithEmailAndPassword(auth, email.trim(), password);
-  await notifyCloudRunEmailAuthSession('/api/auth/login', result.user);
   return result.user;
 }
 
@@ -759,14 +648,33 @@ function getConfiguredMobileBridgeBaseUrl(): string {
     const saved = globalThis.localStorage?.getItem('chess_vision_external_server_url')?.trim();
     if (saved) {
       const parsed = new URL(/^https?:\/\//i.test(saved) ? saved : `https://${saved}`);
-      if (parsed.protocol === 'https:' && !isLoopbackHostname(parsed.hostname)) {
+      if (
+        parsed.protocol === 'https:' &&
+        !isLoopbackHostname(parsed.hostname) &&
+        !parsed.hostname.endsWith('.vercel.app')
+      ) {
         return parsed.origin;
       }
     }
   } catch {
     // Ignore malformed saved server URL
   }
-  return resolveLiveAppOrigin();
+  const envServer = (
+    (typeof import.meta !== 'undefined'
+      ? (import.meta.env?.VITE_EXTERNAL_SERVER_URL as string | undefined)
+      : undefined) || ''
+  ).trim();
+  if (envServer) {
+    try {
+      const parsed = new URL(envServer);
+      if (parsed.protocol === 'https:' && !isLoopbackHostname(parsed.hostname)) {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore malformed env URL
+    }
+  }
+  return LIVE_SHARED_APP_URL;
 }
 
 function openSystemBrowserForMobileAuth(authUrl: string): void {
@@ -989,7 +897,6 @@ export async function resolveTotpSignInChallenge(
   const cleanedCode = verificationCode.replace(/\s+/g, '').trim();
   const assertion = TotpMultiFactorGenerator.assertionForSignIn(enrollmentId, cleanedCode);
   const cred = await resolver.resolveSignIn(assertion);
-  await notifyCloudRunEmailAuthSession('/api/auth/login', cred.user);
   return cred.user;
 }
 
@@ -1098,7 +1005,6 @@ export async function registerWithEmail(
     await updateProfile(result.user, { displayName: cleanedName }).catch(() => undefined);
     await result.user.reload().catch(() => undefined);
   }
-  await notifyCloudRunEmailAuthSession('/api/auth/register', result.user);
   return result.user;
 }
 
@@ -1139,7 +1045,6 @@ export function parseFirebaseAuthError(err: unknown): ParsedFirebaseAuthError {
     'auth/mobile-bridge-unconfigured',
     'auth/mobile-bridge-unreachable',
     'auth/mobile-auth-timeout',
-    'auth/server-session-rejected',
     'auth/network-request-failed',
     'auth/operation-not-supported-in-this-environment',
     'auth/operation-not-allowed',
@@ -1192,6 +1097,8 @@ export const FIREBASE_FIRESTORE_REGION = (
 export const FIREBASE_AUTH_DOMAIN = firebaseConfig.authDomain;
 export const FIREBASE_OAUTH_CLIENT_ID = firebaseConfig.oAuthClientId;
 export const ANDROID_PACKAGE_ID = 'com.hemza.aichess';
+export const LIVE_PUBLIC_APP_URL = 'https://ai-chess-rust.vercel.app';
+export const LIVE_PUBLIC_APP_HOSTNAME = 'ai-chess-rust.vercel.app';
 export const LIVE_SHARED_APP_URL =
   'https://ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
 export const LIVE_DEV_APP_URL =
@@ -1214,8 +1121,8 @@ function isLoopbackHostname(hostname: string): boolean {
 export function resolveLiveAppOrigin(): string {
   const envPublic = (
     (typeof import.meta !== 'undefined'
-      ? (import.meta.env?.VITE_PUBLIC_APP_URL as string | undefined) ||
-        (import.meta.env?.VITE_EXTERNAL_SERVER_URL as string | undefined)
+      ? (import.meta.env?.VITE_FIREBASE_REDIRECT_URL as string | undefined) ||
+        (import.meta.env?.VITE_PUBLIC_APP_URL as string | undefined)
       : undefined) || ''
   ).trim();
   if (envPublic) {
@@ -1234,20 +1141,36 @@ export function resolveLiveAppOrigin(): string {
       return origin;
     }
   }
-  return LIVE_SHARED_APP_URL;
+  return LIVE_PUBLIC_APP_URL;
 }
 
 export function resolveLiveAppHostname(): string {
   try {
     return new URL(resolveLiveAppOrigin()).hostname;
   } catch {
-    return LIVE_SHARED_APP_HOSTNAME;
+    return LIVE_PUBLIC_APP_HOSTNAME;
   }
 }
 
 export function buildLiveAuthActionCodeSettings(): ActionCodeSettings {
+  const rawRedirect = (
+    (typeof import.meta !== 'undefined'
+      ? (import.meta.env?.VITE_FIREBASE_REDIRECT_URL as string | undefined)
+      : undefined) || ''
+  ).trim();
+  let redirectUrl = `${resolveLiveAppOrigin()}/`;
+  if (rawRedirect) {
+    try {
+      const parsed = new URL(rawRedirect);
+      if (parsed.protocol === 'https:' && !isLoopbackHostname(parsed.hostname)) {
+        redirectUrl = parsed.toString();
+      }
+    } catch {
+      // Fall back to resolved live app origin
+    }
+  }
   return {
-    url: `${resolveLiveAppOrigin()}/`,
+    url: redirectUrl,
     handleCodeInApp: false,
   };
 }

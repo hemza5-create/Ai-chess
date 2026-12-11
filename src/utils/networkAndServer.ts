@@ -24,6 +24,7 @@ const CLIENT_FIRST_BOOT_KEY = 'chess_vision_first_boot_v1';
 
 export const APP_VERSION = '1.2.0';
 export const DEFAULT_EXTERNAL_SERVER_ID = 'cvsu-uci-core-v2';
+export const LIVE_PUBLIC_APP_URL = 'https://ai-chess-rust.vercel.app';
 export const LIVE_SHARED_APP_URL =
   'https://ais-pre-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
 export const LIVE_DEV_APP_URL =
@@ -141,13 +142,13 @@ export function getStoredExternalServerUrl(): string {
   } catch {
     // Ignore storage access errors
   }
-  const envUrl =
-    ((import.meta.env?.VITE_EXTERNAL_SERVER_URL as string | undefined) ||
-      (import.meta.env?.VITE_PUBLIC_APP_URL as string | undefined) ||
-      '').trim();
+  const envUrl = ((import.meta.env?.VITE_EXTERNAL_SERVER_URL as string | undefined) || '').trim();
   const normalizedEnv = normalizeServerBaseUrl(envUrl);
   if (normalizedEnv) return normalizedEnv;
-  if (isCapacitorNativeRuntime()) {
+  if (
+    isCapacitorNativeRuntime() ||
+    (typeof window !== 'undefined' && window.location?.hostname?.endsWith('.vercel.app'))
+  ) {
     return LIVE_SHARED_APP_URL;
   }
   return '';
@@ -281,8 +282,6 @@ const FIXED_CLIENT_API_ROUTES = {
   cloudNodes: '/api/v2/cloud/nodes',
   humanAuthConfig: '/api/v2/auth/human-config',
   humanAuthVerify: '/api/v2/auth/verify-human',
-  authEmailLogin: '/api/auth/login',
-  authEmailRegister: '/api/auth/register',
   chessValidateMove: '/api/v2/chess/validate-move',
   systemSmartAudit: '/api/v2/system/smart-audit',
 } as const;
