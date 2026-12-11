@@ -314,6 +314,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'مربی',
   tabPuzzles: 'حل معما',
   tabTraps: 'تله‌های شطرنج',
+  tabTactics: 'تاکتیک',
   tabBestMove: 'بهترین حرکت',
   tabKeyVault: 'گاوصندوق کلید',
 

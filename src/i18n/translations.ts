@@ -424,6 +424,7 @@ export interface TranslationDictionary {
   tabCoach: string;
   tabPuzzles: string;
   tabTraps: string;
+  tabTactics: string;
   tabBestMove: string;
   tabKeyVault: string;
 
@@ -925,6 +926,7 @@ def analyze_and_explain(uci_move):
     tabCoach: 'المدرب',
     tabPuzzles: 'حل الألغاز',
     tabTraps: 'أفخاخ الشطرنج',
+    tabTactics: 'تكتيك',
     tabBestMove: 'أفضل نقلة',
     tabKeyVault: 'مفاتيح التشفير',
 
@@ -1468,6 +1470,7 @@ def analyze_and_explain(uci_move):
     tabCoach: 'Coach',
     tabPuzzles: 'Solve Puzzles',
     tabTraps: 'Chess Traps',
+    tabTactics: 'Tactics',
     tabBestMove: 'Best Move',
     tabKeyVault: 'Key Vault',
 
@@ -2011,6 +2014,7 @@ def analyze_and_explain(uci_move):
     tabCoach: 'Тренер',
     tabPuzzles: 'Задачи',
     tabTraps: 'Ловушки',
+    tabTactics: 'Тактика',
     tabBestMove: 'Лучший ход',
     tabKeyVault: 'Крипто-ключи',
 
@@ -2544,6 +2548,7 @@ def analyze_and_explain(uci_move):
     tabCoach: '战术教练',
     tabPuzzles: '谜题训练',
     tabTraps: '战术陷阱',
+    tabTactics: '战术训练',
     tabBestMove: '最佳着法',
     tabKeyVault: '密钥保险库',
 
@@ -3081,6 +3086,7 @@ def analyze_and_explain(uci_move):
     tabCoach: 'Coach',
     tabPuzzles: 'Problèmes',
     tabTraps: 'Pièges d’échecs',
+    tabTactics: 'Tactiques',
     tabBestMove: 'Meilleur Coup',
     tabKeyVault: 'Clés Crypto',
 

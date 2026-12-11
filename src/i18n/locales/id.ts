@@ -314,6 +314,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'Pelatih',
   tabPuzzles: 'Pecahkan Teka-teki',
   tabTraps: 'Jebakan Catur',
+  tabTactics: 'Taktik',
   tabBestMove: 'Langkah Terbaik',
   tabKeyVault: 'Brankas Kunci',
 

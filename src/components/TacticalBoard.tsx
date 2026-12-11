@@ -478,61 +478,7 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   };
 
   const renderZoomAndViewButtons = (compact: boolean) => (
-    <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
-      <div
-        className="inline-flex items-center rounded-lg border border-slate-600/70 bg-slate-900/90 overflow-hidden"
-        dir="ltr"
-      >
-        <button
-          type="button"
-          onClick={handleZoomOut}
-          disabled={zoomPercent <= 70}
-          title={fullscreenCopy.zoomOut}
-          aria-label={fullscreenCopy.zoomOut}
-          className={`${
-            compact ? 'min-h-[34px] px-2' : 'min-h-[38px] px-2.5'
-          } inline-flex items-center justify-center text-slate-100 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors touch-manipulation cursor-pointer`}
-        >
-          <ZoomOut className="w-3.5 h-3.5 shrink-0" />
-        </button>
-        <button
-          type="button"
-          onClick={handleZoomReset}
-          title={fullscreenCopy.zoomReset}
-          className={`${
-            compact ? 'min-h-[34px] px-2 text-[11px]' : 'min-h-[38px] px-2.5 text-xs'
-          } font-mono font-bold tabular-nums text-cyan-200 hover:text-white hover:bg-slate-800 border-x border-slate-700/70 transition-colors whitespace-nowrap touch-manipulation cursor-pointer`}
-        >
-          {zoomPercent}%
-        </button>
-        <button
-          type="button"
-          onClick={handleZoomIn}
-          disabled={zoomPercent >= 130}
-          title={fullscreenCopy.zoomIn}
-          aria-label={fullscreenCopy.zoomIn}
-          className={`${
-            compact ? 'min-h-[34px] px-2' : 'min-h-[38px] px-2.5'
-          } inline-flex items-center justify-center text-slate-100 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors touch-manipulation cursor-pointer`}
-        >
-          <ZoomIn className="w-3.5 h-3.5 shrink-0" />
-        </button>
-      </div>
-
-      {onFlipBoard && (
-        <button
-          type="button"
-          onClick={onFlipBoard}
-          title={flipBoardLabel ?? fullscreenCopy.flip}
-          className={`${
-            compact ? 'min-h-[34px] px-2.5 text-[11px]' : 'min-h-[38px] px-3 text-xs'
-          } inline-flex items-center gap-1.5 font-bold rounded-lg bg-slate-900/90 hover:bg-slate-800 text-white border border-slate-600/70 whitespace-nowrap transition-colors touch-manipulation cursor-pointer`}
-        >
-          <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
-          <span>{flipBoardLabel ?? fullscreenCopy.flip}</span>
-        </button>
-      )}
-
+    <div className="w-full flex flex-col items-stretch gap-1.5 min-w-0">
       {enableFullscreen && (
         <button
           type="button"
@@ -542,9 +488,9 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
           title={compact ? fullscreenCopy.collapse : fullscreenCopy.expand}
           className={`${
             compact
-              ? 'min-h-[34px] px-2.5 text-[11px] bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300'
+              ? 'min-h-[34px] px-3 text-xs bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300'
               : 'min-h-[38px] px-3 text-xs bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/60'
-          } inline-flex items-center gap-1.5 font-bold rounded-lg whitespace-nowrap transition-colors touch-manipulation cursor-pointer`}
+          } w-full inline-flex items-center justify-center gap-1.5 font-bold rounded-lg whitespace-nowrap transition-colors touch-manipulation cursor-pointer`}
         >
           {compact ? (
             <Minimize2 className="w-3.5 h-3.5 shrink-0" />
@@ -554,6 +500,62 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
           <span>{compact ? fullscreenCopy.collapse : fullscreenCopy.expand}</span>
         </button>
       )}
+
+      <div className="w-full flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+        {onFlipBoard && (
+          <button
+            type="button"
+            onClick={onFlipBoard}
+            title={flipBoardLabel ?? fullscreenCopy.flip}
+            className={`${
+              compact ? 'min-h-[32px] px-2.5 text-[11px]' : 'min-h-[36px] px-3 text-xs'
+            } flex-1 min-w-[110px] inline-flex items-center justify-center gap-1.5 font-bold rounded-lg bg-slate-900/90 hover:bg-slate-800 text-white border border-slate-600/70 whitespace-nowrap transition-colors touch-manipulation cursor-pointer`}
+          >
+            <FlipVertical2 className="w-3.5 h-3.5 shrink-0" />
+            <span>{flipBoardLabel ?? fullscreenCopy.flip}</span>
+          </button>
+        )}
+
+        <div
+          className="flex-1 min-w-[120px] grid grid-cols-3 items-stretch rounded-lg border border-slate-600/70 bg-slate-900/90 overflow-hidden"
+          dir="ltr"
+        >
+          <button
+            type="button"
+            onClick={handleZoomOut}
+            disabled={zoomPercent <= 70}
+            title={fullscreenCopy.zoomOut}
+            aria-label={fullscreenCopy.zoomOut}
+            className={`${
+              compact ? 'min-h-[32px] px-2' : 'min-h-[36px] px-2.5'
+            } inline-flex items-center justify-center text-slate-100 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors touch-manipulation cursor-pointer`}
+          >
+            <ZoomOut className="w-3.5 h-3.5 shrink-0" />
+          </button>
+          <button
+            type="button"
+            onClick={handleZoomReset}
+            title={fullscreenCopy.zoomReset}
+            className={`${
+              compact ? 'min-h-[32px] px-2 text-[11px]' : 'min-h-[36px] px-2.5 text-xs'
+            } font-mono font-bold tabular-nums text-cyan-200 hover:text-white hover:bg-slate-800 border-x border-slate-700/70 transition-colors whitespace-nowrap touch-manipulation cursor-pointer`}
+          >
+            {zoomPercent}%
+          </button>
+          <button
+            type="button"
+            onClick={handleZoomIn}
+            disabled={zoomPercent >= 130}
+            title={fullscreenCopy.zoomIn}
+            aria-label={fullscreenCopy.zoomIn}
+            className={`${
+              compact ? 'min-h-[32px] px-2' : 'min-h-[36px] px-2.5'
+            } inline-flex items-center justify-center text-slate-100 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors touch-manipulation cursor-pointer`}
+          >
+            <ZoomIn className="w-3.5 h-3.5 shrink-0" />
+          </button>
+        </div>
+      </div>
     </div>
   );
 
@@ -561,8 +563,8 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
     if (expanded) return null;
     if (!enableFullscreen && !onFlipBoard && !topBarLeftExtra) return null;
     return (
-      <div className="w-full px-2.5 py-2 rounded-xl border border-slate-700/75 bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
+      <div className="w-full px-2.5 py-2 rounded-xl border border-slate-700/75 bg-slate-900/70 flex flex-col gap-2">
+        <div className="w-full flex flex-wrap items-center justify-between gap-2 min-w-0">
           {topBarLeftExtra ? (
             topBarLeftExtra
           ) : (
@@ -600,8 +602,8 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
       : 500;
 
     const fullscreenTopEdgeBar = expanded ? (
-      <div className="w-full px-2.5 py-1.5 rounded-t-xl border border-b-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 min-w-0">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+      <div className="w-full px-2.5 py-1.5 rounded-t-xl border border-b-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-col gap-1.5 min-w-0">
+        <div className="w-full flex flex-wrap items-center justify-between gap-1.5 min-w-0">
           {fullscreenTitle && (
             <span className="text-[11px] sm:text-xs font-bold text-white truncate max-w-[180px] sm:max-w-[260px]">
               {fullscreenTitle}

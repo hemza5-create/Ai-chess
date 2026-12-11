@@ -30,6 +30,7 @@ import { InteractiveCoachTab } from './components/InteractiveCoachTab.tsx';
 import { PuzzlesTab } from './components/PuzzlesTab.tsx';
 import { ChessTrapsTab } from './components/ChessTrapsTab.tsx';
 import { BestMoveTrainerTab } from './components/BestMoveTrainerTab.tsx';
+import { TacticsTab } from './components/TacticsTab.tsx';
 import { SecurityKeyVaultTab } from './components/SecurityKeyVaultTab.tsx';
 import { OnlinePlayPage, type OnlineWorkspaceTabTarget } from './components/OnlinePlayPage.tsx';
 import { DeveloperPortalModal } from './components/DeveloperPortalModal.tsx';
@@ -113,7 +114,7 @@ export default function App() {
       ? new URLSearchParams(window.location.search).get('room')?.trim().toUpperCase()
       : '') ?? '';
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<
-    'analyzer' | 'coach' | 'puzzles' | 'traps' | 'bestMove' | 'keyVault' | 'online'
+    'analyzer' | 'coach' | 'puzzles' | 'traps' | 'tactics' | 'bestMove' | 'keyVault' | 'online'
   >(/^[A-Z0-9]{4,8}$/.test(initialRoomParam) ? 'online' : 'analyzer');
   const [isLiveMatchLocked, setIsLiveMatchLocked] = useState<boolean>(false);
   const [blockedOnlineNavRequest, setBlockedOnlineNavRequest] = useState<{
@@ -122,7 +123,7 @@ export default function App() {
   } | null>(null);
 
   const requestWorkspaceTab = useCallback(
-    (targetTab: 'analyzer' | 'coach' | 'puzzles' | 'traps' | 'bestMove' | 'keyVault' | 'online') => {
+    (targetTab: 'analyzer' | 'coach' | 'puzzles' | 'traps' | 'tactics' | 'bestMove' | 'keyVault' | 'online') => {
       if (activeWorkspaceTab === 'online' && isLiveMatchLocked && targetTab !== 'online') {
         setBlockedOnlineNavRequest({
           nonce: Date.now(),
@@ -968,6 +969,25 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => requestWorkspaceTab('tactics')}
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeWorkspaceTab === 'tactics'
+                  ? 'bg-cyan-400 text-slate-950 shadow-sm'
+                  : activeWorkspaceTab === 'online' && isLiveMatchLocked
+                  ? 'text-slate-300 bg-slate-900/60 border border-amber-400/35'
+                  : 'text-slate-200 hover:bg-slate-800/80'
+              }`}
+            >
+              {activeWorkspaceTab === 'online' && isLiveMatchLocked ? (
+                <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              ) : (
+                <Swords className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              )}
+              <span>{t.tabTactics}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => requestWorkspaceTab('bestMove')}
               className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeWorkspaceTab === 'bestMove'
@@ -1102,6 +1122,8 @@ export default function App() {
         {activeWorkspaceTab === 'puzzles' && <PuzzlesTab />}
 
         {activeWorkspaceTab === 'traps' && <ChessTrapsTab />}
+
+        {activeWorkspaceTab === 'tactics' && <TacticsTab />}
 
         {activeWorkspaceTab === 'bestMove' && <BestMoveTrainerTab />}
 

@@ -308,6 +308,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'कोच',
   tabPuzzles: 'पहेलियाँ हल करें',
   tabTraps: 'शतरंज के जाल',
+  tabTactics: 'रणनीति',
   tabBestMove: 'सर्वश्रेष्ठ चाल',
   tabKeyVault: 'कुंजी तिजोरी',
 

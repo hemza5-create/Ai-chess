@@ -140,7 +140,7 @@ import {
   resolveBoardWinPercentages,
 } from '../engine/localStockfishEngine.ts';
 
-export type OnlineWorkspaceTabTarget = 'analyzer' | 'coach' | 'puzzles' | 'traps' | 'bestMove' | 'keyVault';
+export type OnlineWorkspaceTabTarget = 'analyzer' | 'coach' | 'puzzles' | 'traps' | 'tactics' | 'bestMove' | 'keyVault';
 
 interface OnlinePlayPageProps {
   externalServerUrl: string;

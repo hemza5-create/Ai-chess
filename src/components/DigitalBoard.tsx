@@ -354,7 +354,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
   const bestMoveUci = analysis?.bestMove;
 
   const fullscreenTopEdgeBar = isFullscreenBoard ? (
-    <div className="w-full px-2.5 py-1.5 rounded-t-xl border border-b-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-col gap-1 min-w-0">
+    <div className="w-full px-2.5 py-1.5 rounded-t-xl border border-b-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-col gap-1.5 min-w-0">
       <div className="w-full flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 min-w-0">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <button
@@ -389,39 +389,33 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
-          <div
-            className="inline-flex items-center rounded-lg border border-slate-600/70 bg-slate-900/90 overflow-hidden shrink-0"
-            dir="ltr"
+          <button
+            type="button"
+            onClick={() => setClockEnabled((v) => !v)}
+            aria-pressed={clockEnabled}
+            title={t.timerTooltip}
+            className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 text-[11px] font-bold rounded-lg border transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer ${
+              clockEnabled
+                ? 'bg-cyan-500/25 text-cyan-100 border-cyan-400/60'
+                : 'text-white bg-slate-900/90 hover:bg-slate-800 border-slate-600/70'
+            }`}
           >
-            <button
-              type="button"
-              onClick={() => setZoomPercent((p) => Math.max(70, p - 10))}
-              disabled={zoomPercent <= 70}
-              aria-label={t.boardZoomOut}
-              title={t.boardZoomOut}
-              className="min-h-[34px] px-2 inline-flex items-center justify-center text-white hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoomPercent(100)}
-              title={t.boardZoomReset}
-              className="min-h-[34px] px-2 text-[11px] font-mono font-bold tabular-nums text-cyan-200 hover:bg-slate-800 border-x border-slate-700/70 cursor-pointer whitespace-nowrap"
-            >
-              {zoomPercent}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoomPercent((p) => Math.min(130, p + 10))}
-              disabled={zoomPercent >= 130}
-              aria-label={t.boardZoomIn}
-              title={t.boardZoomIn}
-              className="min-h-[34px] px-2 inline-flex items-center justify-center text-white hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-          </div>
+            <Timer className="w-3.5 h-3.5 shrink-0" />
+            <span>{t.timerBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowBestArrow((v) => !v)}
+            title={t.arrowTooltip}
+            className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 text-[11px] font-bold rounded-lg border transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer ${
+              showBestArrow
+                ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                : 'text-emerald-100 bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/60'
+            }`}
+          >
+            <Navigation className="w-3.5 h-3.5 shrink-0" />
+            <span>{t.arrowBtn}</span>
+          </button>
           <button
             type="button"
             onClick={onFlipOrientation}
@@ -433,14 +427,15 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
           </button>
           <button
             type="button"
-            data-board-fullscreen-toggle="true"
-            onClick={toggleFullscreenBoard}
-            aria-pressed={true}
-            title={fullscreenLabel}
-            className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 text-[11px] font-bold rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300 transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
+            onClick={() => {
+              onResetBoard();
+              chessClock.resetClock();
+            }}
+            title={t.resetTooltip}
+            className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 text-[11px] font-bold text-white bg-slate-900/90 hover:bg-slate-800 border border-slate-600/70 rounded-lg transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
           >
-            <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-            <span>{fullscreenLabel}</span>
+            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+            <span>{t.resetBtn}</span>
           </button>
         </div>
       </div>
@@ -475,87 +470,92 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
           }}
         />
       )}
-    </div>
-  ) : undefined;
 
-  const fullscreenBottomEdgeBar = isFullscreenBoard ? (
-    <div className="w-full px-2.5 py-1.5 rounded-b-xl border border-t-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-wrap items-center justify-center sm:justify-between gap-1.5 min-w-0">
-      <div className="flex flex-wrap items-center justify-center gap-1.5">
-        {bestMoveUci && bestMoveUci.length >= 4 && (
-          <button
-            type="button"
-            onClick={() => {
-              if (onApplyBestMove) {
-                onApplyBestMove(bestMoveUci);
-              } else {
-                const from = bestMoveUci.slice(0, 2);
-                const to = bestMoveUci.slice(2, 4);
-                const promo = bestMoveUci.length > 4 ? bestMoveUci[4] : undefined;
-                onManualMove(from, to, promo);
-              }
-            }}
-            title={t.applySuggestedMoveBtn}
-            className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-md transition-colors shrink-0 touch-manipulation cursor-pointer whitespace-nowrap"
-          >
-            <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-            <span>{t.applySuggestedMoveBtn}</span>
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setShowBestArrow((v) => !v)}
-          title={t.arrowTooltip}
-          className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-md border transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer ${
-            showBestArrow
-              ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-              : 'text-emerald-100 bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/60'
-          }`}
-        >
-          <Navigation className="w-3.5 h-3.5 shrink-0" />
-          <span>{t.arrowBtn}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setClockEnabled((v) => !v)}
-          aria-pressed={clockEnabled}
-          title={t.timerTooltip}
-          className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-md border transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer ${
-            clockEnabled
-              ? 'bg-cyan-500/25 text-cyan-100 border-cyan-400/60'
-              : 'text-white bg-slate-800/80 hover:bg-slate-700 border-slate-600/70'
-          }`}
-        >
-          <Timer className="w-3.5 h-3.5 shrink-0" />
-          <span>{t.timerBtn}</span>
-        </button>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-center gap-1.5">
+      {/* Vertical column below the timer: Back/Undo, Fullscreen Toggle, and Zoom Controls */}
+      <div className="w-full flex flex-col items-stretch gap-1.5 pt-1 border-t border-slate-700/60">
         <button
           type="button"
           onClick={onUndoMove}
           disabled={!canUndo}
           title={t.undoTooltip}
-          className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold text-white bg-slate-800/80 hover:bg-slate-700 border border-slate-600/70 disabled:opacity-40 disabled:pointer-events-none rounded-md transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
+          className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1 text-xs font-bold text-white bg-slate-800/85 hover:bg-slate-700 border border-slate-600/75 disabled:opacity-40 disabled:pointer-events-none rounded-lg transition-colors whitespace-nowrap touch-manipulation cursor-pointer"
         >
           <Undo2 className="w-3.5 h-3.5 shrink-0" />
           <span>{t.undoBtn}</span>
         </button>
+
         <button
           type="button"
-          onClick={() => {
-            onResetBoard();
-            chessClock.resetClock();
-          }}
-          title={t.resetTooltip}
-          className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold text-white bg-slate-800/80 hover:bg-slate-700 border border-slate-600/70 rounded-md transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
+          data-board-fullscreen-toggle="true"
+          onClick={toggleFullscreenBoard}
+          aria-pressed={true}
+          title={fullscreenLabel}
+          className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300 transition-colors whitespace-nowrap touch-manipulation cursor-pointer"
         >
-          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-          <span>{t.resetBtn}</span>
+          <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+          <span>{fullscreenLabel}</span>
         </button>
+
+        <div
+          className="w-full grid grid-cols-3 items-stretch rounded-lg border border-slate-600/70 bg-slate-900/90 overflow-hidden"
+          dir="ltr"
+        >
+          <button
+            type="button"
+            onClick={() => setZoomPercent((p) => Math.max(70, p - 10))}
+            disabled={zoomPercent <= 70}
+            aria-label={t.boardZoomOut}
+            title={t.boardZoomOut}
+            className="min-h-[32px] px-2 inline-flex items-center justify-center text-white hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoomPercent(100)}
+            title={t.boardZoomReset}
+            className="min-h-[32px] px-2 text-[11px] font-mono font-bold tabular-nums text-cyan-200 hover:bg-slate-800 border-x border-slate-700/70 cursor-pointer whitespace-nowrap"
+          >
+            {zoomPercent}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoomPercent((p) => Math.min(130, p + 10))}
+            disabled={zoomPercent >= 130}
+            aria-label={t.boardZoomIn}
+            title={t.boardZoomIn}
+            className="min-h-[32px] px-2 inline-flex items-center justify-center text-white hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
     </div>
   ) : undefined;
+
+  const fullscreenBottomEdgeBar =
+    isFullscreenBoard && bestMoveUci && bestMoveUci.length >= 4 ? (
+      <div className="w-full px-2.5 py-1.5 rounded-b-xl border border-t-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex items-center justify-center min-w-0">
+        <button
+          type="button"
+          onClick={() => {
+            if (onApplyBestMove) {
+              onApplyBestMove(bestMoveUci);
+            } else {
+              const from = bestMoveUci.slice(0, 2);
+              const to = bestMoveUci.slice(2, 4);
+              const promo = bestMoveUci.length > 4 ? bestMoveUci[4] : undefined;
+              onManualMove(from, to, promo);
+            }
+          }}
+          title={t.applySuggestedMoveBtn}
+          className="w-full sm:w-auto min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-md transition-colors shrink-0 touch-manipulation cursor-pointer whitespace-nowrap"
+        >
+          <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+          <span>{t.applySuggestedMoveBtn}</span>
+        </button>
+      </div>
+    ) : undefined;
 
   const boardContent = (
     <section
@@ -622,39 +622,6 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
             <Navigation className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             <span>{t.arrowBtn}</span>
           </button>
-          <div
-            className="inline-flex items-center rounded-md border border-slate-400/45 bg-slate-900/55 overflow-hidden shrink-0"
-            dir="ltr"
-          >
-            <button
-              type="button"
-              onClick={() => setZoomPercent((p) => Math.max(70, p - 10))}
-              disabled={zoomPercent <= 70}
-              aria-label={t.boardZoomOut}
-              title={t.boardZoomOut}
-              className="min-h-[36px] sm:min-h-[40px] px-2 inline-flex items-center justify-center text-white hover:bg-slate-800/80 disabled:opacity-35 touch-manipulation cursor-pointer"
-            >
-              <ZoomOut className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoomPercent(100)}
-              title={t.boardZoomReset}
-              className="min-h-[36px] sm:min-h-[40px] px-2 text-[11px] sm:text-xs font-mono font-bold text-cyan-200 hover:bg-slate-800/80 border-x border-slate-500/40 touch-manipulation cursor-pointer"
-            >
-              {zoomPercent}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoomPercent((p) => Math.min(130, p + 10))}
-              disabled={zoomPercent >= 130}
-              aria-label={t.boardZoomIn}
-              title={t.boardZoomIn}
-              className="min-h-[36px] sm:min-h-[40px] px-2 inline-flex items-center justify-center text-white hover:bg-slate-800/80 disabled:opacity-35 touch-manipulation cursor-pointer"
-            >
-              <ZoomIn className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            </button>
-          </div>
           <button
             type="button"
             onClick={onFlipOrientation}
@@ -663,16 +630,6 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
           >
             <ArrowUpDown className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             <span>{t.flipBtn}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onUndoMove}
-            disabled={!canUndo}
-            title={t.undoTooltip}
-            className="min-h-[36px] sm:min-h-[40px] inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 text-[11px] sm:text-sm font-semibold text-white bg-slate-900/55 hover:bg-slate-800/80 border border-slate-400/45 disabled:opacity-40 disabled:pointer-events-none rounded-md transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
-          >
-            <Undo2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            <span>{t.undoBtn}</span>
           </button>
           <button
             type="button"
@@ -685,25 +642,6 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
           >
             <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             <span>{t.resetBtn}</span>
-          </button>
-          <button
-            type="button"
-            data-board-fullscreen-toggle="true"
-            onClick={toggleFullscreenBoard}
-            aria-pressed={isFullscreenBoard}
-            title={fullscreenLabel}
-            className={`min-h-[36px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 text-[11px] sm:text-sm font-bold rounded-md transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer ${
-              isFullscreenBoard
-                ? 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300'
-                : 'text-cyan-100 bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/60'
-            }`}
-          >
-            {isFullscreenBoard ? (
-              <Minimize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            )}
-            <span>{fullscreenLabel}</span>
           </button>
         </div>
       </div>
@@ -816,6 +754,76 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
             soundOffTooltip: t.clockSoundOffTooltip,
           }}
         />
+      )}
+
+      {/* Vertical column directly below the Timer: Back/Undo, Fullscreen Toggle, and Zoom Controls */}
+      {!isFullscreenBoard && (
+        <div className="px-2.5 sm:px-4 py-2 border-b border-slate-400/30 bg-[#0A0F1A]/55 flex flex-col items-stretch gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onUndoMove}
+            disabled={!canUndo}
+            title={t.undoTooltip}
+            className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs sm:text-sm font-bold text-white bg-slate-900/75 hover:bg-slate-800 border border-slate-400/50 disabled:opacity-40 disabled:pointer-events-none rounded-lg transition-colors whitespace-nowrap touch-manipulation cursor-pointer"
+          >
+            <Undo2 className="w-4 h-4 shrink-0" />
+            <span>{t.undoBtn}</span>
+          </button>
+
+          <button
+            type="button"
+            data-board-fullscreen-toggle="true"
+            onClick={toggleFullscreenBoard}
+            aria-pressed={isFullscreenBoard}
+            title={fullscreenLabel}
+            className={`w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs sm:text-sm font-bold rounded-lg transition-colors whitespace-nowrap touch-manipulation cursor-pointer ${
+              isFullscreenBoard
+                ? 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border border-cyan-300'
+                : 'text-cyan-100 bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/60'
+            }`}
+          >
+            {isFullscreenBoard ? (
+              <Minimize2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <Maximize2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{fullscreenLabel}</span>
+          </button>
+
+          <div
+            className="w-full grid grid-cols-3 items-stretch rounded-lg border border-slate-400/45 bg-slate-900/70 overflow-hidden"
+            dir="ltr"
+          >
+            <button
+              type="button"
+              onClick={() => setZoomPercent((p) => Math.max(70, p - 10))}
+              disabled={zoomPercent <= 70}
+              aria-label={t.boardZoomOut}
+              title={t.boardZoomOut}
+              className="min-h-[38px] px-2 inline-flex items-center justify-center text-white hover:bg-slate-800/80 disabled:opacity-35 touch-manipulation cursor-pointer"
+            >
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomPercent(100)}
+              title={t.boardZoomReset}
+              className="min-h-[38px] px-2 text-xs font-mono font-bold text-cyan-200 hover:bg-slate-800/80 border-x border-slate-500/40 touch-manipulation cursor-pointer"
+            >
+              {zoomPercent}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomPercent((p) => Math.min(130, p + 10))}
+              disabled={zoomPercent >= 130}
+              aria-label={t.boardZoomIn}
+              title={t.boardZoomIn}
+              className="min-h-[38px] px-2 inline-flex items-center justify-center text-white hover:bg-slate-800/80 disabled:opacity-35 touch-manipulation cursor-pointer"
+            >
+              <ZoomIn className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Maximum-Size Board + Evaluation Bar fitted via BoxFit.contain (LTR container so chess coordinates stay standard) */}

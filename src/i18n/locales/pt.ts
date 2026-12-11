@@ -315,6 +315,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'Treinador',
   tabPuzzles: 'Resolver Quebra-Cabeças',
   tabTraps: 'Armadilhas',
+  tabTactics: 'Tática',
   tabBestMove: 'Melhor Lance',
   tabKeyVault: 'Cofre de Chaves',
 

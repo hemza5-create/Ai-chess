@@ -314,6 +314,7 @@ def analyze_and_explain(uci_move):
   tabCoach: 'Koç',
   tabPuzzles: 'Bulmacalar',
   tabTraps: 'Satranç Tuzakları',
+  tabTactics: 'Taktik',
   tabBestMove: 'En İyi Hamle',
   tabKeyVault: 'Anahtar Kasası',
 
