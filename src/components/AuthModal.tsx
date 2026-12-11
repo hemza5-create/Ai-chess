@@ -669,6 +669,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return copy.popupClosedError;
     }
     if (code === 'auth/popup-blocked') return copy.popupBlockedError;
+    if (code === 'auth/mobile-bridge-unconfigured' || code === 'auth/mobile-bridge-unreachable') {
+      return isAr
+        ? `تعذر الاتصال بخادم المصادقة المباشر (${redirectDiagnostics.liveOrigin}). تحقق من اتصالك بالإنترنت ثم أعد المحاولة.`
+        : `Could not reach the live authentication server (${redirectDiagnostics.liveOrigin}). Please check your internet connection and retry.`;
+    }
+    if (code === 'auth/mobile-auth-timeout') {
+      return isAr
+        ? 'انتهت مهلة المصادقة قبل العودة من المتصفح. يرجى المحاولة مرة أخرى.'
+        : 'Authentication timed out before returning from the browser. Please try again.';
+    }
     if (code === 'auth/unauthorized-domain' || code === 'auth/app-not-authorized') {
       return copy.unauthorizedDomainError(
         authErrorInfo?.hostname || redirectDiagnostics.activeHostname

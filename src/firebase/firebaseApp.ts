@@ -18,6 +18,7 @@ import {
   sendEmailVerification,
   sendPasswordResetEmail,
   signInAnonymously,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
@@ -618,6 +619,204 @@ export async function signInWithGooglePopup(): Promise<User> {
   return result.user;
 }
 
+function createAuthCodeError(code: string, message: string): Error & { code: string } {
+  const err = new Error(`${code}: ${message}`) as Error & { code: string };
+  err.code = code;
+  return err;
+}
+
+function getConfiguredMobileBridgeServerId(): string {
+  try {
+    const saved = globalThis.localStorage?.getItem('chess_vision_external_server_id')?.trim();
+    if (saved) return saved;
+  } catch {
+    // Ignore storage read errors
+  }
+  const envId = (
+    (typeof import.meta !== 'undefined'
+      ? (import.meta.env?.VITE_EXTERNAL_SERVER_ID as string | undefined)
+      : undefined) || ''
+  ).trim();
+  return envId || 'cvsu-uci-core-v2';
+}
+
+function getConfiguredMobileBridgeBaseUrl(): string {
+  try {
+    const saved = globalThis.localStorage?.getItem('chess_vision_external_server_url')?.trim();
+    if (saved) {
+      const parsed = new URL(/^https?:\/\//i.test(saved) ? saved : `https://${saved}`);
+      if (parsed.protocol === 'https:' && !isLoopbackHostname(parsed.hostname)) {
+        return parsed.origin;
+      }
+    }
+  } catch {
+    // Ignore malformed saved server URL
+  }
+  return resolveLiveAppOrigin();
+}
+
+function openSystemBrowserForMobileAuth(authUrl: string): void {
+  if (typeof document !== 'undefined') {
+    const anchor = document.createElement('a');
+    anchor.href = authUrl;
+    anchor.target = '_self';
+    anchor.rel = 'noopener noreferrer';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    return;
+  }
+  if (typeof window !== 'undefined') {
+    window.location.href = authUrl;
+  }
+}
+
+async function signInViaLiveMobileAuthBridge(): Promise<User> {
+  const baseUrl = getConfiguredMobileBridgeBaseUrl();
+  if (!baseUrl) {
+    throw createAuthCodeError(
+      'auth/mobile-bridge-unconfigured',
+      'Live server URL is not configured for mobile OAuth.'
+    );
+  }
+  const serverId = getConfiguredMobileBridgeServerId();
+
+  let sessionResp: Response;
+  try {
+    sessionResp = await fetch(`${baseUrl}/api/v2/auth/mobile-session`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-ChessVision-Server-Id': serverId,
+      },
+      body: JSON.stringify({ platform: 'android' }),
+    });
+  } catch {
+    throw createAuthCodeError(
+      'auth/mobile-bridge-unreachable',
+      `Could not reach live auth server at ${baseUrl}.`
+    );
+  }
+
+  const sessionData = (await sessionResp.json().catch(() => null)) as
+    | {
+        ok?: boolean;
+        sessionId?: string;
+        sessionSecret?: string;
+        authUrl?: string;
+        error?: string;
+      }
+    | null;
+
+  if (
+    !sessionResp.ok ||
+    !sessionData?.ok ||
+    !sessionData.sessionId ||
+    !sessionData.sessionSecret ||
+    !sessionData.authUrl
+  ) {
+    throw createAuthCodeError(
+      'auth/mobile-bridge-unreachable',
+      sessionData?.error || `Auth bridge failed with HTTP ${sessionResp.status}.`
+    );
+  }
+
+  openSystemBrowserForMobileAuth(sessionData.authUrl);
+
+  const deadlineAt = Date.now() + 3 * 60_000;
+  let wakeResolve: (() => void) | null = null;
+  const triggerWake = () => {
+    if (wakeResolve) {
+      const fn = wakeResolve;
+      wakeResolve = null;
+      fn();
+    }
+  };
+
+  const handleVisibility = () => {
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      triggerWake();
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', triggerWake);
+    window.addEventListener('mobile-auth-complete', triggerWake);
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibility);
+  }
+
+  try {
+    while (Date.now() < deadlineAt) {
+      await new Promise<void>((resolve) => {
+        wakeResolve = resolve;
+        globalThis.setTimeout(() => {
+          if (wakeResolve === resolve) {
+            wakeResolve = null;
+            resolve();
+          }
+        }, 1250);
+      });
+
+      let pollResp: Response;
+      try {
+        pollResp = await fetch(`${baseUrl}/api/v2/auth/mobile-session/poll`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-ChessVision-Server-Id': serverId,
+          },
+          body: JSON.stringify({
+            sessionId: sessionData.sessionId,
+            sessionSecret: sessionData.sessionSecret,
+          }),
+        });
+      } catch {
+        continue;
+      }
+
+      const pollData = (await pollResp.json().catch(() => null)) as
+        | {
+            ok?: boolean;
+            status?: string;
+            idToken?: string | null;
+            accessToken?: string | null;
+          }
+        | null;
+
+      if (pollData?.status === 'completed' && (pollData.idToken || pollData.accessToken)) {
+        const credential = GoogleAuthProvider.credential(
+          pollData.idToken || null,
+          pollData.accessToken || null
+        );
+        const signed = await signInWithCredential(auth, credential);
+        return signed.user;
+      }
+
+      if (pollData?.status === 'expired' || pollData?.status === 'forbidden') {
+        throw createAuthCodeError(
+          'auth/popup-closed-by-user',
+          'Mobile Google sign-in session expired before completion.'
+        );
+      }
+    }
+
+    throw createAuthCodeError(
+      'auth/mobile-auth-timeout',
+      'Mobile Google sign-in timed out before returning to the app.'
+    );
+  } finally {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', triggerWake);
+      window.removeEventListener('mobile-auth-complete', triggerWake);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    }
+  }
+}
+
 export async function signInWithGoogleAdaptive(): Promise<{ user: User | null; redirected: boolean }> {
   const provider = buildGoogleOAuthProvider();
   const isCapacitorNative = Boolean(
@@ -625,8 +824,8 @@ export async function signInWithGoogleAdaptive(): Promise<{ user: User | null; r
   );
 
   if (isCapacitorNative && !isEmbeddedIframeContext()) {
-    await signInWithRedirect(auth, provider);
-    return { user: null, redirected: true };
+    const user = await signInViaLiveMobileAuthBridge();
+    return { user, redirected: false };
   }
 
   try {
@@ -815,13 +1014,15 @@ export function parseFirebaseAuthError(err: unknown): ParsedFirebaseAuthError {
       : '';
   const windowHost =
     typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '';
-  const hostname =
-    windowHost && !isLoopbackHostname(windowHost) ? windowHost : resolveLiveAppHostname();
+  const hostname = windowHost || resolveLiveAppHostname();
   const consoleUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
   const knownCodes = [
     'auth/unauthorized-domain',
     'auth/app-not-authorized',
+    'auth/mobile-bridge-unconfigured',
+    'auth/mobile-bridge-unreachable',
+    'auth/mobile-auth-timeout',
     'auth/network-request-failed',
     'auth/operation-not-supported-in-this-environment',
     'auth/operation-not-allowed',

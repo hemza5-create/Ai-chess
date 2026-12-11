@@ -1,10 +1,14 @@
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
+import { MobileAuthBridgePage } from './components/MobileAuthBridgePage.tsx';
 import { FirebaseErrorBoundary, FirebaseProvider } from './firebase/FirebaseContext.tsx';
 import { LanguageProvider } from './i18n/LanguageContext.tsx';
 import { isCapacitorNativeRuntime } from './utils/networkAndServer.ts';
 import './index.css';
+
+const isMobileAuthBridgeRoute =
+  typeof window !== 'undefined' && window.location.pathname === '/mobile-auth';
 
 if (isCapacitorNativeRuntime()) {
   if ('serviceWorker' in navigator && typeof navigator.serviceWorker?.getRegistrations === 'function') {
@@ -17,7 +21,7 @@ if (isCapacitorNativeRuntime()) {
       })
       .catch(() => undefined);
   }
-} else {
+} else if (!isMobileAuthBridgeRoute) {
   const isEmbeddedIframe = (() => {
     try {
       return typeof window !== 'undefined' && window.self !== window.top;
@@ -38,11 +42,17 @@ if (isCapacitorNativeRuntime()) {
 }
 
 createRoot(document.getElementById('root')!).render(
-  <FirebaseErrorBoundary>
-    <FirebaseProvider>
-      <LanguageProvider>
-        <App />
-      </LanguageProvider>
-    </FirebaseProvider>
-  </FirebaseErrorBoundary>
+  isMobileAuthBridgeRoute ? (
+    <LanguageProvider>
+      <MobileAuthBridgePage />
+    </LanguageProvider>
+  ) : (
+    <FirebaseErrorBoundary>
+      <FirebaseProvider>
+        <LanguageProvider>
+          <App />
+        </LanguageProvider>
+      </FirebaseProvider>
+    </FirebaseErrorBoundary>
+  )
 );

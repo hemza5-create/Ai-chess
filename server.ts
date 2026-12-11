@@ -85,6 +85,9 @@ const RESERVED_FIXED_SERVER_ROUTES = {
   cloudNodes: '/api/v2/cloud/nodes',
   humanAuthConfig: '/api/v2/auth/human-config',
   humanAuthVerify: '/api/v2/auth/verify-human',
+  mobileAuthSessionCreate: '/api/v2/auth/mobile-session',
+  mobileAuthSessionComplete: '/api/v2/auth/mobile-session/complete',
+  mobileAuthSessionPoll: '/api/v2/auth/mobile-session/poll',
   chessValidateMove: '/api/v2/chess/validate-move',
   systemSmartAudit: '/api/v2/system/smart-audit',
 } as const;
@@ -1697,6 +1700,7 @@ async function startServer() {
       const redirectUris = [
         `https://${authDomain}/__/auth/handler`,
         `https://${FIREBASE_PROJECT_ID}.web.app/__/auth/handler`,
+        `${liveSharedUrl}/mobile-auth`,
         `${liveSharedUrl}/`,
         `${liveDevUrl}/`,
         `${mobileAppBundleId}://auth-complete`,
@@ -1793,6 +1797,178 @@ async function startServer() {
           activeVaultAlgorithm: publicBundle.activeKey?.algorithm ?? 'Ed25519',
           activeVaultSha256Fingerprint: publicBundle.activeKey?.fingerprintSha256 ?? '',
         },
+      });
+    }
+  );
+
+  // Mobile OAuth Bridge on Live Domain (lets Capacitor Android complete Google Sign-In in Chrome on an authorized live domain)
+  interface MobileAuthSessionRecord {
+    sessionId: string;
+    sessionSecret: string;
+    completeToken: string;
+    createdAt: number;
+    expiresAt: number;
+    completed: boolean;
+    idToken: string | null;
+    accessToken: string | null;
+  }
+  const MOBILE_AUTH_TTL_MS = 5 * 60_000;
+  const MAX_MOBILE_AUTH_SESSIONS = 500;
+  const mobileAuthSessions = new Map<string, MobileAuthSessionRecord>();
+
+  const pruneMobileAuthSessions = () => {
+    const now = Date.now();
+    for (const [id, rec] of mobileAuthSessions.entries()) {
+      if (rec.expiresAt <= now) {
+        mobileAuthSessions.delete(id);
+      }
+    }
+    while (mobileAuthSessions.size >= MAX_MOBILE_AUTH_SESSIONS) {
+      const oldestKey = mobileAuthSessions.keys().next().value;
+      if (!oldestKey) break;
+      mobileAuthSessions.delete(oldestKey);
+    }
+  };
+
+  const resolveMobileAuthLiveOrigin = (req: Request): string => {
+    const configuredLive =
+      sanitizePublicCloudUrl(process.env.SHARED_APP_URL) ||
+      sanitizePublicCloudUrl(process.env.APP_URL) ||
+      DEFAULT_LIVE_SHARED_URL;
+    const rawHostHeader =
+      (Array.isArray(req.headers['x-forwarded-host'])
+        ? req.headers['x-forwarded-host'][0]
+        : req.headers['x-forwarded-host']) ||
+      req.headers.host ||
+      '';
+    const reqHost = rawHostHeader.split(',')[0].trim().toLowerCase();
+    const reqHostNoPort = reqHost.split(':')[0];
+    if (
+      reqHost &&
+      reqHostNoPort !== 'localhost' &&
+      reqHostNoPort !== '127.0.0.1' &&
+      extraTrustedOrigins.has(`https://${reqHost}`)
+    ) {
+      return `https://${reqHost}`;
+    }
+    return configuredLive;
+  };
+
+  app.post(
+    SERVER_ROUTES.mobileAuthSessionCreate,
+    authRateLimiter,
+    requireTrustedServerChannel,
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      pruneMobileAuthSessions();
+      const sessionId = crypto.randomBytes(16).toString('hex');
+      const sessionSecret = crypto.randomBytes(32).toString('hex');
+      const completeToken = crypto.randomBytes(16).toString('hex');
+      const now = Date.now();
+      const expiresAt = now + MOBILE_AUTH_TTL_MS;
+      mobileAuthSessions.set(sessionId, {
+        sessionId,
+        sessionSecret,
+        completeToken,
+        createdAt: now,
+        expiresAt,
+        completed: false,
+        idToken: null,
+        accessToken: null,
+      });
+      const liveOrigin = resolveMobileAuthLiveOrigin(req);
+      const authUrl = `${liveOrigin}/mobile-auth?mobileAuthSession=${encodeURIComponent(
+        sessionId
+      )}&token=${encodeURIComponent(completeToken)}`;
+      res.json({
+        ok: true,
+        sessionId,
+        sessionSecret,
+        authUrl,
+        expiresAt,
+      });
+    }
+  );
+
+  app.post(
+    SERVER_ROUTES.mobileAuthSessionComplete,
+    authRateLimiter,
+    requireTrustedServerChannel,
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      pruneMobileAuthSessions();
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        sessionId?: unknown;
+        token?: unknown;
+        idToken?: unknown;
+        accessToken?: unknown;
+      };
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+      const token = typeof body.token === 'string' ? body.token.trim() : '';
+      const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+      const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
+      const rec = sessionId ? mobileAuthSessions.get(sessionId) : undefined;
+      if (!rec || rec.expiresAt <= Date.now()) {
+        if (rec) mobileAuthSessions.delete(sessionId);
+        res.status(404).json({ ok: false, error: 'انتهت صلاحية جلسة المصادقة. أعد المحاولة من التطبيق.' });
+        return;
+      }
+      if (!token || !timingSafeEqualString(token, rec.completeToken)) {
+        res.status(403).json({ ok: false, error: 'رمز جلسة المصادقة غير مطابق.' });
+        return;
+      }
+      if (rec.completed) {
+        res.status(409).json({ ok: false, error: 'تم إكمال هذه الجلسة مسبقاً.' });
+        return;
+      }
+      if ((!idToken && !accessToken) || idToken.length > 8192 || accessToken.length > 4096) {
+        res.status(400).json({ ok: false, error: 'بيانات اعتماد Google غير صالحة أو مفقودة.' });
+        return;
+      }
+      rec.completed = true;
+      rec.idToken = idToken || null;
+      rec.accessToken = accessToken || null;
+      res.json({
+        ok: true,
+        callbackUri: `${mobileAppBundleId}://auth-complete?mobileAuthSession=${encodeURIComponent(sessionId)}`,
+      });
+    }
+  );
+
+  app.post(
+    SERVER_ROUTES.mobileAuthSessionPoll,
+    authRateLimiter,
+    requireTrustedServerChannel,
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      pruneMobileAuthSessions();
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        sessionId?: unknown;
+        sessionSecret?: unknown;
+      };
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+      const sessionSecret = typeof body.sessionSecret === 'string' ? body.sessionSecret.trim() : '';
+      const rec = sessionId ? mobileAuthSessions.get(sessionId) : undefined;
+      if (!rec || rec.expiresAt <= Date.now()) {
+        if (rec) mobileAuthSessions.delete(sessionId);
+        res.json({ ok: false, status: 'expired' });
+        return;
+      }
+      if (!sessionSecret || !timingSafeEqualString(sessionSecret, rec.sessionSecret)) {
+        res.status(403).json({ ok: false, status: 'forbidden' });
+        return;
+      }
+      if (!rec.completed) {
+        res.json({ ok: true, status: 'pending' });
+        return;
+      }
+      const { idToken, accessToken } = rec;
+      mobileAuthSessions.delete(sessionId);
+      res.json({
+        ok: true,
+        status: 'completed',
+        idToken,
+        accessToken,
       });
     }
   );

@@ -297,6 +297,15 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        Uri data = intent != null ? intent.getData() : null;
+        if (data != null && "auth-complete".equals(data.getHost()) && this.bridge != null && this.bridge.getWebView() != null) {
+            this.bridge.getWebView().post(() ->
+                this.bridge.getWebView().evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('mobile-auth-complete'))",
+                    null
+                )
+            );
+        }
     }
 
     @Override
@@ -433,6 +442,15 @@ if (mainActivityPath && mainActivityPath.endsWith('.java')) {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val data = intent.data
+        if (data?.host == "auth-complete") {
+            bridge?.webView?.post {
+                bridge?.webView?.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('mobile-auth-complete'))",
+                    null
+                )
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1248,6 +1266,7 @@ const liveDevAppUrl =
 const oauthRedirectUris = [
   `https://${resolvedAuthDomain}/__/auth/handler`,
   `https://${resolvedProjectId}.web.app/__/auth/handler`,
+  `${liveSharedAppUrl.replace(/\/+$/, '')}/mobile-auth`,
   `${liveSharedAppUrl.replace(/\/+$/, '')}/`,
   `${liveDevAppUrl.replace(/\/+$/, '')}/`,
   `${configuredPackageId}://auth-complete`,
