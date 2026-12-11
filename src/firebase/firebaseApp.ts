@@ -596,8 +596,119 @@ export async function signInAsGuestAnonymously(): Promise<User> {
   }
 }
 
+function resolveCloudRunAuthEndpointUrl(route: '/api/auth/login' | '/api/auth/register'): string {
+  const cleanRoute = route.startsWith('/') ? route : `/${route}`;
+  const isCapacitorNative = Boolean(
+    (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+  );
+
+  if (!isCapacitorNative && typeof window !== 'undefined' && window.location?.origin) {
+    try {
+      const savedExternal = globalThis.localStorage?.getItem('chess_vision_external_server_url')?.trim();
+      if (savedExternal) {
+        const parsedExt = new URL(/^https?:\/\//i.test(savedExternal) ? savedExternal : `https://${savedExternal}`);
+        if (
+          (parsedExt.protocol === 'https:' || parsedExt.protocol === 'http:') &&
+          !parsedExt.hostname.endsWith('.firebaseapp.com') &&
+          !parsedExt.hostname.endsWith('.web.app')
+        ) {
+          return `${parsedExt.origin}${cleanRoute}`;
+        }
+      }
+    } catch {
+      // Ignore malformed stored external URL
+    }
+
+    const { protocol, hostname, origin } = window.location;
+    if (
+      (protocol === 'https:' || protocol === 'http:') &&
+      hostname &&
+      !hostname.endsWith('.firebaseapp.com') &&
+      !hostname.endsWith('.web.app')
+    ) {
+      return `${origin}${cleanRoute}`;
+    }
+  }
+
+  return `${getConfiguredMobileBridgeBaseUrl()}${cleanRoute}`;
+}
+
+async function notifyCloudRunEmailAuthSession(
+  route: '/api/auth/login' | '/api/auth/register',
+  user: User
+): Promise<void> {
+  const endpointUrl = resolveCloudRunAuthEndpointUrl(route);
+  const serverId = getConfiguredMobileBridgeServerId();
+  const isCapacitorNative = Boolean(
+    (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+  );
+
+  let idToken = '';
+  try {
+    idToken = await user.getIdToken();
+  } catch {
+    return;
+  }
+  if (!idToken) return;
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-ChessVision-Server-Id': serverId,
+    Authorization: `Bearer ${idToken}`,
+  };
+  const appCheckToken = await getAppCheckHeaderToken().catch(() => null);
+  if (appCheckToken) {
+    headers['X-Firebase-AppCheck'] = appCheckToken;
+  }
+
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller
+      ? globalThis.setTimeout(() => controller.abort(), 5000)
+      : null;
+    try {
+      const response = await fetch(endpointUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          platform: isCapacitorNative ? 'android' : 'web',
+          provider: 'firebase-email',
+        }),
+        signal: controller?.signal,
+      });
+
+      if (response.status === 401 || response.status === 403) {
+        const errBody = await response.json().catch(() => ({})) as { error?: unknown };
+        const message =
+          typeof errBody.error === 'string' && errBody.error.trim()
+            ? errBody.error.trim()
+            : 'تم رفض التحقق من جلسة المصادقة على الخادم.';
+        throw createAuthCodeError('auth/server-session-rejected', message);
+      }
+
+      if (!response.ok) {
+        console.warn(`[CloudRunAuth] ${endpointUrl} returned HTTP ${response.status}`);
+      }
+    } finally {
+      if (timeoutId !== null) {
+        globalThis.clearTimeout(timeoutId);
+      }
+    }
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+        ? (err as { code: string }).code
+        : '';
+    if (code === 'auth/server-session-rejected') {
+      throw err;
+    }
+    console.warn(`[CloudRunAuth] Could not notify ${endpointUrl}:`, err instanceof Error ? err.message : String(err));
+  }
+}
+
 export async function signInWithEmail(email: string, password: string): Promise<User> {
   const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+  await notifyCloudRunEmailAuthSession('/api/auth/login', result.user);
   return result.user;
 }
 
@@ -626,9 +737,12 @@ function createAuthCodeError(code: string, message: string): Error & { code: str
 }
 
 function getConfiguredMobileBridgeServerId(): string {
+  const legacyRetired = ['ebd12', 'cc856'].join('-');
+  const isInvalidId = (id: string) =>
+    !id || /^srv_key_[0-9a-f]+$/i.test(id) || id === legacyRetired;
   try {
-    const saved = globalThis.localStorage?.getItem('chess_vision_external_server_id')?.trim();
-    if (saved) return saved;
+    const saved = globalThis.localStorage?.getItem('chess_vision_external_server_id')?.trim() ?? '';
+    if (saved && !isInvalidId(saved)) return saved;
   } catch {
     // Ignore storage read errors
   }
@@ -637,7 +751,7 @@ function getConfiguredMobileBridgeServerId(): string {
       ? (import.meta.env?.VITE_EXTERNAL_SERVER_ID as string | undefined)
       : undefined) || ''
   ).trim();
-  return envId || 'cvsu-uci-core-v2';
+  return !isInvalidId(envId) ? envId : 'cvsu-uci-core-v2';
 }
 
 function getConfiguredMobileBridgeBaseUrl(): string {
@@ -875,6 +989,7 @@ export async function resolveTotpSignInChallenge(
   const cleanedCode = verificationCode.replace(/\s+/g, '').trim();
   const assertion = TotpMultiFactorGenerator.assertionForSignIn(enrollmentId, cleanedCode);
   const cred = await resolver.resolveSignIn(assertion);
+  await notifyCloudRunEmailAuthSession('/api/auth/login', cred.user);
   return cred.user;
 }
 
@@ -983,6 +1098,7 @@ export async function registerWithEmail(
     await updateProfile(result.user, { displayName: cleanedName }).catch(() => undefined);
     await result.user.reload().catch(() => undefined);
   }
+  await notifyCloudRunEmailAuthSession('/api/auth/register', result.user);
   return result.user;
 }
 
@@ -1023,6 +1139,7 @@ export function parseFirebaseAuthError(err: unknown): ParsedFirebaseAuthError {
     'auth/mobile-bridge-unconfigured',
     'auth/mobile-bridge-unreachable',
     'auth/mobile-auth-timeout',
+    'auth/server-session-rejected',
     'auth/network-request-failed',
     'auth/operation-not-supported-in-this-environment',
     'auth/operation-not-allowed',

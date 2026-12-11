@@ -85,6 +85,8 @@ const RESERVED_FIXED_SERVER_ROUTES = {
   cloudNodes: '/api/v2/cloud/nodes',
   humanAuthConfig: '/api/v2/auth/human-config',
   humanAuthVerify: '/api/v2/auth/verify-human',
+  authEmailLogin: '/api/auth/login',
+  authEmailRegister: '/api/auth/register',
   mobileAuthSessionCreate: '/api/v2/auth/mobile-session',
   mobileAuthSessionComplete: '/api/v2/auth/mobile-session/complete',
   mobileAuthSessionPoll: '/api/v2/auth/mobile-session/poll',
@@ -1971,6 +1973,81 @@ async function startServer() {
         accessToken,
       });
     }
+  );
+
+  const handleFirebaseEmailAuthSession =
+    (routePath: typeof SERVER_ROUTES.authEmailLogin | typeof SERVER_ROUTES.authEmailRegister) =>
+    async (req: Request, res: Response): Promise<void> => {
+      res.setHeader('Cache-Control', 'no-store');
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        idToken?: unknown;
+        platform?: unknown;
+      };
+      const bearer = extractBearerToken(req);
+      const headerIdToken = extractHeaderValue(req, 'x-firebase-id-token');
+      const bodyIdToken =
+        typeof body.idToken === 'string' && body.idToken.length <= 8192 ? body.idToken.trim() : '';
+      const idToken = bearer || headerIdToken || bodyIdToken;
+
+      if (!idToken) {
+        console.warn('[CloudRunAuth] Missing Firebase ID token', { route: routePath });
+        res.status(401).json({
+          ok: false,
+          route: routePath,
+          error: 'رمز جلسة Firebase مطلوب للتحقق من تسجيل الدخول.',
+          code: 'FIREBASE_TOKEN_INVALID',
+          retryable: false,
+        });
+        return;
+      }
+
+      const verified = await verifyFirebaseIdTokenDetailed(idToken);
+      if (!verified.ok) {
+        console.warn('[CloudRunAuth] Rejected email session token', {
+          route: routePath,
+          code: verified.errorCode,
+          retryable: verified.retryable,
+        });
+        res.status(verified.retryable ? 503 : 401).json({
+          ok: false,
+          route: routePath,
+          error: verified.message,
+          code: verified.errorCode,
+          retryable: verified.retryable,
+        });
+        return;
+      }
+
+      const platform = body.platform === 'android' ? 'android' : 'web';
+      console.info('[CloudRunAuth] Email session verified', {
+        route: routePath,
+        uid: verified.uid,
+        platform,
+        provider: 'firebase-email',
+      });
+
+      res.json({
+        ok: true,
+        uid: verified.uid,
+        route: routePath,
+        provider: 'firebase-email',
+        platform,
+        serverTime: Date.now(),
+      });
+    };
+
+  app.post(
+    SERVER_ROUTES.authEmailLogin,
+    authRateLimiter,
+    requireTrustedServerChannel,
+    handleFirebaseEmailAuthSession(SERVER_ROUTES.authEmailLogin)
+  );
+
+  app.post(
+    SERVER_ROUTES.authEmailRegister,
+    authRateLimiter,
+    requireTrustedServerChannel,
+    handleFirebaseEmailAuthSession(SERVER_ROUTES.authEmailRegister)
   );
 
   app.get(SERVER_ROUTES.onlineBootstrap, requireVerifiedCaller, (_req: Request, res: Response) => {

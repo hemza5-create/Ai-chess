@@ -281,6 +281,8 @@ const FIXED_CLIENT_API_ROUTES = {
   cloudNodes: '/api/v2/cloud/nodes',
   humanAuthConfig: '/api/v2/auth/human-config',
   humanAuthVerify: '/api/v2/auth/verify-human',
+  authEmailLogin: '/api/auth/login',
+  authEmailRegister: '/api/auth/register',
   chessValidateMove: '/api/v2/chess/validate-move',
   systemSmartAudit: '/api/v2/system/smart-audit',
 } as const;
