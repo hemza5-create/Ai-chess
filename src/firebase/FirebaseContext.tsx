@@ -13,6 +13,7 @@ import {
   extractMultiFactorResolver,
   getDb,
   getEnrolledMfaFactors,
+  getExclusiveLiveRoomId,
   getLastKnownFirestoreLatencyMs,
   isFirestoreInternalAssertionError,
   markFirestoreInstancePoisoned,
@@ -30,6 +31,7 @@ import {
   signInWithEmail as signInWithEmailRaw,
   signInWithGoogleAdaptive,
   signOutFirebase,
+  subscribeExclusiveLiveRoom,
   subscribeFirestoreActivity,
   updateFirebaseDisplayName,
   type ParsedFirebaseAuthError,
@@ -194,12 +196,30 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const inFlightGuestRef = useRef<Promise<User | null> | null>(null);
   const anonymousDisabledRef = useRef<boolean>(false);
   const suppressAutoAnonymousRef = useRef<boolean>(false);
+  const [exclusiveLiveRoomId, setExclusiveLiveRoomIdState] = useState<string | null>(() =>
+    getExclusiveLiveRoomId()
+  );
+  const exclusiveLiveRoomIdRef = useRef<string | null>(exclusiveLiveRoomId);
+  exclusiveLiveRoomIdRef.current = exclusiveLiveRoomId;
+
+  useEffect(() => {
+    setExclusiveLiveRoomIdState(getExclusiveLiveRoomId());
+    return subscribeExclusiveLiveRoom((nextRoomId) => {
+      exclusiveLiveRoomIdRef.current = nextRoomId;
+      setExclusiveLiveRoomIdState(nextRoomId);
+    });
+  }, []);
 
   const recheckCloudConnection = useCallback(async (force = false): Promise<boolean> => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       cloudReachableRef.current = false;
       setCloudReachable(false);
       return false;
+    }
+
+    // While exclusively bound to a live match room, skip background connectivity probes
+    if (!force && exclusiveLiveRoomIdRef.current) {
+      return cloudReachableRef.current;
     }
 
     if (isCheckingRef.current) {
@@ -418,6 +438,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
 
     const handleOnline = () => {
+      if (exclusiveLiveRoomIdRef.current) {
+        return;
+      }
       void recheckCloudConnection(true).then((ok) => {
         const pendingUser = auth.currentUser;
         if (
@@ -444,6 +467,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (auth.currentUser) {
         void refreshFirebaseAuthToken(false);
+      }
+      if (exclusiveLiveRoomIdRef.current) {
+        return;
       }
       void recheckCloudConnection(!cloudReachableRef.current);
     };
@@ -618,7 +644,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, [recheckCloudConnection, signInAsGuest, verifyAndActivateSession]);
 
-  // Enforce active session lease heartbeat, same-browser tab guard, and remote takeover listener ONLY for registered accounts
+  // Enforce same-browser tab ownership locally (zero network traffic) and release lock on pagehide
   const registeredSessionUid = user && !user.isAnonymous ? user.uid : undefined;
   useEffect(() => {
     const uid = registeredSessionUid;
@@ -627,6 +653,26 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const stopBrowserOwnership = startBrowserTabOwnership(uid, () => {
       void handleActiveSessionRevoked(uid, 'same_browser');
     });
+
+    const handlePageHide = () => {
+      void releaseUserSessionLock(uid);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', handlePageHide);
+    }
+
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', handlePageHide);
+      }
+      stopBrowserOwnership();
+    };
+  }, [handleActiveSessionRevoked, registeredSessionUid]);
+
+  // Remote session lease heartbeat & takeover listener (paused while exclusively bound to a live match room)
+  useEffect(() => {
+    const uid = registeredSessionUid;
+    if (!uid || exclusiveLiveRoomId) return;
 
     const unsubLock = subscribeUserSessionLock(uid, () => {
       void handleActiveSessionRevoked(uid, 'other_device');
@@ -641,26 +687,15 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
     }, SESSION_HEARTBEAT_MS);
 
-    const handlePageHide = () => {
-      void releaseUserSessionLock(uid);
-    };
-    if (typeof window !== 'undefined') {
-      window.addEventListener('pagehide', handlePageHide);
-    }
-
     return () => {
       globalThis.clearInterval(heartbeatId);
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('pagehide', handlePageHide);
-      }
       unsubLock();
-      stopBrowserOwnership();
     };
-  }, [handleActiveSessionRevoked, registeredSessionUid]);
+  }, [exclusiveLiveRoomId, handleActiveSessionRevoked, registeredSessionUid]);
 
-  // Adaptive exponential-backoff reconnect only while cloud connectivity is degraded and tab is visible
+  // Adaptive exponential-backoff reconnect only while cloud connectivity is degraded, tab is visible, and outside an exclusive live room
   useEffect(() => {
-    if (cloudReachable) return;
+    if (cloudReachable || exclusiveLiveRoomId) return;
 
     let cancelled = false;
     let attempt = 0;
@@ -694,7 +729,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         globalThis.clearTimeout(timerId);
       }
     };
-  }, [cloudReachable, recheckCloudConnection]);
+  }, [cloudReachable, exclusiveLiveRoomId, recheckCloudConnection]);
 
   // Proactive Firebase Auth ID token refresh while user session is active
   useEffect(() => {

@@ -43,6 +43,7 @@ interface TacticalBoardProps {
   fullscreenHeaderExtra?: React.ReactNode;
   fullscreenBottomExtra?: React.ReactNode;
   topBarLeftExtra?: React.ReactNode;
+  topBarRightExtra?: React.ReactNode;
   bottomControls?: React.ReactNode;
   onMoveAttempt: (from: string, to: string, promotion?: string) => boolean | void;
 }
@@ -134,6 +135,7 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   fullscreenHeaderExtra,
   fullscreenBottomExtra,
   topBarLeftExtra,
+  topBarRightExtra,
   bottomControls,
   onMoveAttempt,
 }) => {
@@ -581,25 +583,32 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
 
   const renderDedicatedToggleBar = (expanded: boolean) => {
     if (expanded) return null;
-    if (!enableFullscreen && !onFlipBoard && !topBarLeftExtra) return null;
+    if (!enableFullscreen && !onFlipBoard && !topBarLeftExtra && !topBarRightExtra) return null;
     return (
-      <div className="w-full px-2.5 py-2 rounded-xl border border-slate-700/75 bg-slate-900/70 flex flex-col gap-2">
-        <div className="w-full flex flex-wrap items-center justify-between gap-2 min-w-0">
-          {topBarLeftExtra ? (
-            topBarLeftExtra
-          ) : (
-            <span className="text-xs font-semibold text-slate-200 whitespace-nowrap">
-              {t.turnPrefix}{' '}
-              <strong className="text-white">{turn === 'w' ? t.whiteName : t.blackName}</strong>
-            </span>
-          )}
-          {showEvalBar && (
-            <span
-              className="text-xs font-mono font-bold text-cyan-200 tabular-nums"
-              dir="ltr"
-            >
-              {evaluationLabel}
-            </span>
+      <div className="sticky top-1 z-30 w-full px-2.5 py-2 rounded-xl border border-slate-700/75 bg-slate-900/88 backdrop-blur-md shadow-lg flex flex-col gap-2">
+        <div className="w-full flex items-center justify-between gap-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {topBarLeftExtra ? (
+              topBarLeftExtra
+            ) : (
+              <span className="text-xs font-semibold text-slate-200 whitespace-nowrap">
+                {t.turnPrefix}{' '}
+                <strong className="text-white">{turn === 'w' ? t.whiteName : t.blackName}</strong>
+              </span>
+            )}
+          </div>
+          {(showEvalBar || topBarRightExtra) && (
+            <div className="flex items-center gap-2 shrink-0">
+              {showEvalBar && (
+                <span
+                  className="text-xs font-mono font-bold text-cyan-200 tabular-nums"
+                  dir="ltr"
+                >
+                  {evaluationLabel}
+                </span>
+              )}
+              {topBarRightExtra}
+            </div>
           )}
         </div>
 
@@ -623,24 +632,27 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
 
     const fullscreenTopEdgeBar = expanded ? (
       <div className="w-full px-2.5 py-1.5 rounded-t-xl border border-b-0 border-slate-500/45 bg-slate-900/92 backdrop-blur-md flex flex-col gap-1.5 min-w-0">
-        <div className="w-full flex flex-wrap items-center justify-between gap-1.5 min-w-0">
-          {fullscreenTitle && (
-            <span className="text-[11px] sm:text-xs font-bold text-white truncate max-w-[180px] sm:max-w-[260px]">
-              {fullscreenTitle}
+        <div className="w-full flex items-center justify-between gap-1.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            {fullscreenTitle && (
+              <span className="text-[11px] sm:text-xs font-bold text-white truncate max-w-[140px] sm:max-w-[240px]">
+                {fullscreenTitle}
+              </span>
+            )}
+            <span className="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-slate-800/90 text-slate-100 border border-slate-600/70 whitespace-nowrap shrink-0">
+              {t.turnPrefix} {turn === 'w' ? t.whiteName : t.blackName}
             </span>
-          )}
-          <span className="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-slate-800/90 text-slate-100 border border-slate-600/70 whitespace-nowrap shrink-0">
-            {t.turnPrefix} {turn === 'w' ? t.whiteName : t.blackName}
-          </span>
-          {showEvalBar && (
-            <span
-              className="text-[11px] sm:text-xs font-mono font-bold text-cyan-200 tabular-nums shrink-0"
-              dir="ltr"
-            >
-              {evaluationLabel}
-            </span>
-          )}
-          {fullscreenHeaderExtra}
+            {showEvalBar && (
+              <span
+                className="text-[11px] sm:text-xs font-mono font-bold text-cyan-200 tabular-nums shrink-0"
+                dir="ltr"
+              >
+                {evaluationLabel}
+              </span>
+            )}
+            {fullscreenHeaderExtra}
+          </div>
+          {topBarRightExtra && <div className="shrink-0">{topBarRightExtra}</div>}
         </div>
 
         {renderZoomAndViewButtons(true)}

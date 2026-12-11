@@ -2,7 +2,8 @@
  * @author Hemza Harigui
  * @fingerprint HH-CVSU-2026
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Loader2, MessageCircle, Send, X } from 'lucide-react';
 import { getCountryByCode } from '../data/countries.ts';
 import type { SupportedLanguage } from '../i18n/translations.ts';
@@ -26,6 +27,20 @@ interface FloatingMatchChatBubbleProps {
   onSendMessage: (text: string) => Promise<boolean>;
   onJoinRematchCode?: (code: string) => void;
   isJoiningRoom?: boolean;
+  isOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onUnreadCountChange?: (count: number) => void;
+  hideTrigger?: boolean;
+  anchorPosition?: 'top' | 'bottom';
+}
+
+interface PinnedMatchChatButtonProps {
+  label: string;
+  language: SupportedLanguage;
+  isOpen: boolean;
+  unreadCount: number;
+  compact?: boolean;
+  onToggle: () => void;
 }
 
 const CLOSE_LABEL: Record<SupportedLanguage, string> = {
@@ -60,6 +75,42 @@ const OPEN_LABEL: Record<SupportedLanguage, string> = {
   fa: 'باز کردن گفتگوی بازی',
 };
 
+export const PinnedMatchChatButton: React.FC<PinnedMatchChatButtonProps> = ({
+  label,
+  language,
+  isOpen,
+  unreadCount,
+  compact = false,
+  onToggle,
+}) => (
+  <button
+    type="button"
+    data-testid="floating-chat-bubble"
+    onClick={onToggle}
+    aria-expanded={isOpen}
+    aria-label={isOpen ? (CLOSE_LABEL[language] ?? CLOSE_LABEL.en) : (OPEN_LABEL[language] ?? OPEN_LABEL.en)}
+    title={label}
+    className={`relative inline-flex items-center justify-center gap-1.5 font-bold rounded-lg border whitespace-nowrap transition-colors duration-150 touch-manipulation cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 ${
+      compact ? 'min-h-[30px] px-2.5 text-[11px]' : 'min-h-[34px] px-3 text-xs'
+    } ${
+      isOpen
+        ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 border-emerald-200'
+        : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-300/75 shadow-[0_6px_18px_-6px_rgba(16,185,129,0.75)]'
+    }`}
+  >
+    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+    <span>{label}</span>
+    {unreadCount > 0 && !isOpen && (
+      <span
+        data-testid="unread-chat-badge"
+        className="min-w-[18px] h-[18px] px-1 rounded-md bg-rose-600 text-white text-[10px] font-mono font-extrabold tabular-nums border border-rose-200/60 flex items-center justify-center leading-none"
+      >
+        {unreadCount > 99 ? '99+' : unreadCount}
+      </span>
+    )}
+  </button>
+);
+
 export const FloatingMatchChatBubble: React.FC<FloatingMatchChatBubbleProps> = ({
   roomId,
   roomTitle,
@@ -72,11 +123,28 @@ export const FloatingMatchChatBubble: React.FC<FloatingMatchChatBubbleProps> = (
   onSendMessage,
   onJoinRematchCode,
   isJoiningRoom = false,
+  isOpen: controlledIsOpen,
+  onOpenChange,
+  onUnreadCountChange,
+  hideTrigger = false,
+  anchorPosition = 'bottom',
 }) => {
-  const [isOpen, setIsOpen] = useState(false);
+  const [internalIsOpen, setInternalIsOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+
+  const isControlled = typeof controlledIsOpen === 'boolean';
+  const isOpen = isControlled ? controlledIsOpen : internalIsOpen;
+  const setIsOpen = useCallback(
+    (next: boolean) => {
+      if (!isControlled) {
+        setInternalIsOpen(next);
+      }
+      onOpenChange?.(next);
+    },
+    [isControlled, onOpenChange]
+  );
 
   const seenIdsRef = useRef<Set<string>>(new Set());
   const activeRoomRef = useRef<string>('');
@@ -92,7 +160,7 @@ export const FloatingMatchChatBubble: React.FC<FloatingMatchChatBubbleProps> = (
       setDraft('');
       setUnreadCount(0);
     }
-  }, [roomId]);
+  }, [roomId, setIsOpen]);
 
   // Keep unread counter synced accurately against incoming messages
   useEffect(() => {
@@ -115,6 +183,10 @@ export const FloatingMatchChatBubble: React.FC<FloatingMatchChatBubbleProps> = (
     setUnreadCount(nextUnread);
   }, [activePlayerId, isOpen, messages]);
 
+  useEffect(() => {
+    onUnreadCountChange?.(unreadCount);
+  }, [onUnreadCountChange, unreadCount]);
+
   // Auto-scroll and focus input when opened or receiving messages while open
   useEffect(() => {
     if (!isOpen) return;
@@ -131,15 +203,16 @@ export const FloatingMatchChatBubble: React.FC<FloatingMatchChatBubbleProps> = (
     }, 60);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.stopPropagation();
         setIsOpen(false);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       globalThis.clearTimeout(timer);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [isOpen]);
+  }, [isOpen, setIsOpen]);
 
   const handleOpenChat = () => {
     for (const msg of messages) {
@@ -174,6 +247,9 @@ export const FloatingMatchChatBubble: React.FC<FloatingMatchChatBubbleProps> = (
   };
 
   if (!isOpen) {
+    if (hideTrigger) {
+      return null;
+    }
     return (
       <button
         type="button"
@@ -195,13 +271,17 @@ export const FloatingMatchChatBubble: React.FC<FloatingMatchChatBubbleProps> = (
     );
   }
 
-  return (
+  const dialogNode = (
     <div
       role="dialog"
       aria-label={labels.roomChat}
       dir={dir}
       data-testid="floating-chat-window"
-      className="fixed bottom-4 end-4 z-[65] w-[calc(100vw-2rem)] sm:w-[376px] max-h-[72dvh] flex flex-col rounded-2xl border border-emerald-400/55 bg-[#0D131F]/96 backdrop-blur-md shadow-2xl overflow-hidden"
+      className={`fixed ${
+        anchorPosition === 'top'
+          ? 'top-14 sm:top-16 end-3 sm:end-5 max-h-[min(70dvh,500px)]'
+          : 'bottom-4 end-4 max-h-[72dvh]'
+      } z-[140] w-[calc(100vw-1.5rem)] sm:w-[376px] flex flex-col rounded-2xl border border-emerald-400/55 bg-[#0D131F]/96 backdrop-blur-md shadow-2xl overflow-hidden`}
     >
       {/* Window Header */}
       <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-emerald-950/60 border-b border-emerald-400/30 shrink-0">
@@ -306,4 +386,10 @@ export const FloatingMatchChatBubble: React.FC<FloatingMatchChatBubbleProps> = (
       </form>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(dialogNode, document.body);
+  }
+
+  return dialogNode;
 };

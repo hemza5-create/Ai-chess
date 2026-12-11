@@ -280,6 +280,35 @@ export function getRealtimeDatabase(): Database | null {
   }
 }
 
+// Tracks the active live match room ID so non-room background sync channels pause during gameplay
+type ExclusiveLiveRoomListener = (roomId: string | null) => void;
+let currentExclusiveLiveRoomId: string | null = null;
+const exclusiveLiveRoomListeners = new Set<ExclusiveLiveRoomListener>();
+
+export function getExclusiveLiveRoomId(): string | null {
+  return currentExclusiveLiveRoomId;
+}
+
+export function setExclusiveLiveRoomId(roomId: string | null): void {
+  const normalized = roomId ? roomId.trim() || null : null;
+  if (currentExclusiveLiveRoomId === normalized) return;
+  currentExclusiveLiveRoomId = normalized;
+  for (const listener of exclusiveLiveRoomListeners) {
+    try {
+      listener(normalized);
+    } catch {
+      // ignore subscriber callback error
+    }
+  }
+}
+
+export function subscribeExclusiveLiveRoom(listener: ExclusiveLiveRoomListener): () => void {
+  exclusiveLiveRoomListeners.add(listener);
+  return () => {
+    exclusiveLiveRoomListeners.delete(listener);
+  };
+}
+
 export { app as firebaseApp, auth };
 
 export function isFirestoreInternalAssertionError(err: unknown): boolean {

@@ -957,7 +957,7 @@ export function subscribeCloudLeaderboard(
         collection(getDb(), path),
         where('elo', '>=', 400),
         orderBy('elo', 'desc'),
-        limit(50)
+        limit(35)
       );
       const onDataChange = (snapshot: QuerySnapshot<DocumentData>) => {
         if (!snapshot.metadata.fromCache) {
@@ -1043,7 +1043,7 @@ export function subscribeCloudQueue(
       const q = query(
         collection(getDb(), path),
         where('status', '==', 'searching'),
-        limit(120)
+        limit(40)
       );
       const onDataChange = (snapshot: QuerySnapshot<DocumentData>) => {
         if (!snapshot.metadata.fromCache) {
@@ -1105,7 +1105,7 @@ export function subscribeCloudPublicMatches(
       const q = query(
         collection(getDb(), path),
         where('isPrivate', '==', false),
-        limit(120)
+        limit(40)
       );
       const onDataChange = (snapshot: QuerySnapshot<DocumentData>) => {
         if (!snapshot.metadata.fromCache) {
@@ -1194,6 +1194,11 @@ export async function fetchCloudMatchSnapshot(matchId: string): Promise<Firestor
   });
 }
 
+export interface CloudSnapshotMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
 export function isCloudMatchSnapshotNewerOrEqual(
   prev: FirestoreMatchDoc | null,
   next: FirestoreMatchDoc
@@ -1203,34 +1208,51 @@ export function isCloudMatchSnapshotNewerOrEqual(
   if (next.moveCount < prev.moveCount) return false;
   if (prev.status === 'finished' && next.status !== 'finished') return false;
   if (prev.status === 'playing' && next.status === 'waiting') return false;
+  if (prev.status === next.status) {
+    const prevUpdated = toMs(prev.updatedAt);
+    const nextUpdated = toMs(next.updatedAt);
+    if (prevUpdated > 0 && nextUpdated > 0 && nextUpdated < prevUpdated) {
+      return false;
+    }
+  }
   return true;
 }
 
 export function subscribeCloudMatch(
   matchId: string,
-  onData: (match: FirestoreMatchDoc | null) => void,
+  onData: (match: FirestoreMatchDoc | null, meta: CloudSnapshotMeta) => void,
   onError?: (err: Error) => void,
   syncCallbacks?: SnapshotSyncCallbacks
 ): Unsubscribe {
   const path = `matches/${matchId}`;
-  return subscribeResilientSnapshot(
+  let disposed = false;
+  const unsubscribe = subscribeResilientSnapshot(
     OperationType.GET,
     path,
     (onErr, onTick) => {
       const onDataChange = (snap: DocumentSnapshot<DocumentData>) => {
+        if (disposed || snap.id !== matchId) return;
+        const meta: CloudSnapshotMeta = {
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites,
+        };
         if (!snap.exists()) {
           // Do not falsely tear down an active room from an unhydrated local cache miss
-          if (snap.metadata.fromCache) {
+          if (meta.fromCache) {
             return;
           }
           onTick();
-          onData(null);
+          onData(null, meta);
           return;
         }
-        if (!snap.metadata.fromCache) {
+        const data = snap.data() as FirestoreMatchDoc;
+        if (data.matchId && data.matchId !== matchId) {
+          return;
+        }
+        if (!meta.fromCache) {
           onTick();
         }
-        onData(snap.data() as FirestoreMatchDoc);
+        onData(data, meta);
       };
       return onSnapshot(
         doc(getDb(), 'matches', matchId),
@@ -1239,10 +1261,18 @@ export function subscribeCloudMatch(
         onErr
       );
     },
-    onError,
+    (err) => {
+      if (!disposed) {
+        onError?.(err);
+      }
+    },
     syncCallbacks,
     6
   );
+  return () => {
+    disposed = true;
+    unsubscribe();
+  };
 }
 
 export function subscribeCloudMatchChat(
@@ -1252,12 +1282,14 @@ export function subscribeCloudMatchChat(
   syncCallbacks?: SnapshotSyncCallbacks
 ): Unsubscribe {
   const path = `matches/${matchId}/chat`;
-  return subscribeResilientSnapshot(
+  let disposed = false;
+  const unsubscribe = subscribeResilientSnapshot(
     OperationType.LIST,
     path,
     (onErr, onTick) => {
-      const q = query(collection(getDb(), 'matches', matchId, 'chat'), orderBy('createdAt', 'asc'), limit(60));
+      const q = query(collection(getDb(), 'matches', matchId, 'chat'), orderBy('createdAt', 'asc'), limit(40));
       const onDataChange = (snap: QuerySnapshot<DocumentData>) => {
+        if (disposed) return;
         if (!snap.metadata.fromCache) {
           onTick();
         }
@@ -1276,9 +1308,17 @@ export function subscribeCloudMatchChat(
       };
       return onSnapshot(q, { includeMetadataChanges: true }, onDataChange, onErr);
     },
-    onError,
+    (err) => {
+      if (!disposed) {
+        onError?.(err);
+      }
+    },
     syncCallbacks
   );
+  return () => {
+    disposed = true;
+    unsubscribe();
+  };
 }
 
 export type CloudJoinFailureReason =
@@ -1599,7 +1639,7 @@ export async function startCloudQueueSearch(
       'matchmakingQueue',
       () =>
         getDocsPreferServer(
-          query(collection(getDb(), 'matchmakingQueue'), where('status', '==', 'searching'), limit(120))
+          query(collection(getDb(), 'matchmakingQueue'), where('status', '==', 'searching'), limit(40))
         ),
       3
     );
@@ -1635,7 +1675,7 @@ export async function startCloudQueueSearch(
       'matches',
       () =>
         getDocsPreferServer(
-          query(collection(getDb(), 'matches'), where('isPrivate', '==', false), limit(120))
+          query(collection(getDb(), 'matches'), where('isPrivate', '==', false), limit(40))
         ),
       3
     );
@@ -2222,16 +2262,37 @@ export async function resignCloudMatch(
   resigningSide: 'w' | 'b',
   endReason: 'resignation' | 'abandoned' = 'resignation'
 ): Promise<void> {
+  if (!matchId) return;
   const path = `matches/${matchId}`;
-  await withFirestoreRetry(OperationType.UPDATE, path, async () => {
-    await updateDoc(doc(getDb(), 'matches', matchId), {
-      status: 'finished',
-      winner: resigningSide === 'w' ? 'b' : 'w',
-      endReason,
-      drawOfferBy: '',
-      updatedAt: serverTimestamp(),
+  const matchRef = doc(getDb(), 'matches', matchId);
+  try {
+    await withFirestoreRetry(OperationType.UPDATE, path, async () => {
+      await updateDoc(doc(getDb(), 'matches', matchId), {
+        status: 'finished',
+        winner: resigningSide === 'w' ? 'b' : 'w',
+        endReason,
+        drawOfferBy: '',
+        updatedAt: serverTimestamp(),
+      });
     });
-  });
+  } catch (error) {
+    const details = extractCloudErrorDetails(error);
+    if (details.code === 'not-found') {
+      return;
+    }
+    if (details.code === 'permission-denied') {
+      // Simultaneous resign/abandon by opponent transitions status to 'finished' first, which blocks a second write
+      const existingSnap = await getDoc(matchRef).catch(() => null);
+      if (!existingSnap || !existingSnap.exists()) {
+        return;
+      }
+      const existingData = existingSnap.data() as Partial<FirestoreMatchDoc>;
+      if (existingData.status === 'finished') {
+        return;
+      }
+    }
+    throw error;
+  }
 }
 
 export async function claimCloudTimeout(
@@ -2517,22 +2578,12 @@ export async function deleteFinishedCloudMatchWhenReady(
     return;
   }
 
-  // Brief check so online opponent's Elo settlement succeeds before immediate deletion
-  const waitOffsets = match.endReason === 'abandoned' ? [150, 200] : [150, 250, 350];
-  for (const stepMs of waitOffsets) {
-    await delayMs(stepMs);
-    if (!auth.currentUser || auth.currentUser.uid !== selfUid) {
-      return;
-    }
-    const oppRankSnap = await getDocFromServer(doc(getDb(), 'rankings', oppUid)).catch(() => null);
-    if (oppRankSnap?.exists()) {
-      const oppLastMatchId = String((oppRankSnap.data() as Record<string, unknown>).lastMatchId ?? '');
-      if (oppLastMatchId === match.matchId) {
-        break;
-      }
-    }
+  // Give the opponent's live onSnapshot listener a brief grace window to receive the finished result before cleanup
+  await delayMs(1200);
+  if (!auth.currentUser || auth.currentUser.uid !== selfUid) {
+    return;
   }
-
+  await getDoc(doc(getDb(), 'rankings', oppUid)).catch(() => null);
   await deleteCloudMatchAndArtifacts(match.matchId, match.code);
 }
 

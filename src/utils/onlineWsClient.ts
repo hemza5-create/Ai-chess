@@ -108,6 +108,18 @@ export class OnlineChessWsClient {
     if (next.platform !== undefined) this.identity.platform = next.platform;
   }
 
+  public setExclusiveRoomId(roomId: string | null): void {
+    const normalized = roomId ? roomId.trim() || null : null;
+    const prev = this.activeRoomId;
+    if (prev === normalized) return;
+    this.activeRoomId = normalized;
+    if (normalized) {
+      this.pendingRoomFrames = this.pendingRoomFrames.filter((item) => item.roomId === normalized);
+    } else if (prev !== null && this.isConnected()) {
+      this.requestSync();
+    }
+  }
+
   public isConnected(): boolean {
     return this.isAuthenticated && this.ws?.readyState === WebSocket.OPEN;
   }
@@ -304,23 +316,41 @@ export class OnlineChessWsClient {
             syncEstimatedServerTimestampMs(frame.serverTime, rtt);
           }
           break;
-        case 'welcome':
+        case 'welcome': {
           this.isAuthenticated = true;
           this.hasConnectedOnce = true;
           this.reconnectAttempt = 0;
-          this.activeRoomId = frame.activeRoom?.roomId ?? null;
+          const prevBoundRoomId = this.activeRoomId;
+          const serverRoom = frame.activeRoom;
+          if (prevBoundRoomId) {
+            this.activeRoomId =
+              serverRoom && serverRoom.roomId === prevBoundRoomId && serverRoom.status !== 'finished'
+                ? serverRoom.roomId
+                : null;
+          } else {
+            this.activeRoomId = serverRoom && serverRoom.status !== 'finished' ? serverRoom.roomId : null;
+          }
           if (typeof frame.serverTime === 'number') {
             syncEstimatedServerTimestampMs(frame.serverTime);
           }
           this.startHeartbeat();
           this.callbacks.onStatusChange?.('connected');
-          this.callbacks.onWelcome?.(frame);
+          this.callbacks.onWelcome?.(
+            prevBoundRoomId && serverRoom && serverRoom.roomId !== prevBoundRoomId
+              ? { ...frame, activeRoom: null }
+              : frame
+          );
           this.flushPendingRoomFrames(this.activeRoomId);
           break;
+        }
         case 'profile:updated':
+          if (this.activeRoomId) break;
           this.callbacks.onProfileUpdated?.(frame.profile);
           break;
         case 'room:state':
+          if (this.activeRoomId && frame.room.roomId !== this.activeRoomId) {
+            break;
+          }
           this.activeRoomId = frame.room.status === 'finished' ? null : frame.room.roomId;
           if (typeof frame.serverTime === 'number') {
             syncEstimatedServerTimestampMs(frame.serverTime);
@@ -328,6 +358,9 @@ export class OnlineChessWsClient {
           this.callbacks.onRoomState?.(frame.room);
           break;
         case 'room:closed':
+          if (this.activeRoomId && frame.roomId !== this.activeRoomId) {
+            break;
+          }
           if (this.activeRoomId === frame.roomId) {
             this.activeRoomId = null;
           }
@@ -335,22 +368,32 @@ export class OnlineChessWsClient {
           this.callbacks.onRoomClosed?.(frame.roomId, frame.reason);
           break;
         case 'match:found':
-          this.activeRoomId = frame.room.roomId;
+          if (this.activeRoomId && frame.room.roomId !== this.activeRoomId) {
+            break;
+          }
+          this.activeRoomId = frame.room.status === 'finished' ? null : frame.room.roomId;
+          this.pendingRoomFrames = this.pendingRoomFrames.filter((item) => item.roomId === frame.room.roomId);
           this.callbacks.onMatchFound?.(frame.room);
           break;
         case 'lobby:update':
+          if (this.activeRoomId) break;
           this.callbacks.onLobbyUpdate?.(frame.rooms);
           break;
         case 'leaderboard:update':
+          if (this.activeRoomId) break;
           this.callbacks.onLeaderboardUpdate?.(frame.leaderboard);
           break;
         case 'matchmaking:status':
+          if (this.activeRoomId) break;
           this.callbacks.onMatchmakingStatus?.(frame.status);
           break;
         case 'error':
           if (frame.code === 'account_already_in_use') {
             this.callbacks.onSessionConflict?.(frame.message);
           } else {
+            if (this.activeRoomId && frame.roomId && frame.roomId !== this.activeRoomId) {
+              break;
+            }
             this.callbacks.onServerError?.({
               code: frame.code,
               message: frame.message,
@@ -426,6 +469,9 @@ export class OnlineChessWsClient {
   }
 
   private sendRoomFrameOrQueue(roomId: string, payload: Record<string, unknown>): boolean {
+    if (this.activeRoomId && roomId !== this.activeRoomId) {
+      return false;
+    }
     if (this.isConnected() && this.sendRaw(payload)) {
       return true;
     }
@@ -525,7 +571,8 @@ export class OnlineChessWsClient {
   }
 
   public requestSync(roomId?: string): boolean {
-    return this.sendRaw({ type: 'request_sync', roomId });
+    const scopedRoomId = this.activeRoomId ?? roomId;
+    return this.sendRaw({ type: 'request_sync', roomId: scopedRoomId });
   }
 
   public dispose(leaveActiveRoomFirst = false): void {

@@ -38,6 +38,7 @@ import { AuthModal } from './components/AuthModal.tsx';
 import { TwoFactorModal } from './components/TwoFactorModal.tsx';
 import { LanguageSwitcher } from './components/LanguageSwitcher.tsx';
 import { SmartTopRefreshBar } from './components/SmartTopRefreshBar.tsx';
+import { getExclusiveLiveRoomId } from './firebase/firebaseApp.ts';
 import { WavingAlgeriaFlagBackdrop } from './components/WavingAlgeriaFlagBackdrop.tsx';
 import { useFirebase } from './firebase/FirebaseContext.tsx';
 import { useLanguage } from './i18n/LanguageContext.tsx';
@@ -409,6 +410,9 @@ export default function App() {
   // Probe external server for AI Voice Coach & Online Multiplayer availability (Stockfish stays local)
   const probeAndAutoConnectServer = useCallback(
     async (urlOverride?: string, serverIdOverride?: string) => {
+      if (!urlOverride && !serverIdOverride && getExclusiveLiveRoomId()) {
+        return;
+      }
       const targetUrl = urlOverride ?? externalServerUrl;
       const targetServerId = serverIdOverride ?? externalServerId;
       if (!isOnline) {
@@ -436,6 +440,7 @@ export default function App() {
   useEffect(() => {
     if (!isOnline || remoteServerStatus !== 'unreachable') return;
     const intervalId = globalThis.setInterval(() => {
+      if (getExclusiveLiveRoomId()) return;
       void probeAndAutoConnectServer();
     }, 25000);
     return () => globalThis.clearInterval(intervalId);
