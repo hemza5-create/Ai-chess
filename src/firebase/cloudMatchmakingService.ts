@@ -430,19 +430,6 @@ export function mapMatchDocToRoomState(
   };
 }
 
-export const createCloudRoom = onRequest(async (req, res) => {
-  try {
-    const auth = getAuth();
-    const currentUser = auth.currentUser;
-    
-
-    if (!currentUser) {
-      throw createCodedCloudError('unauthenticated', 'Sign in required');
-    }
-
-    const { uid, name, country, platform } = req.body;
-    if (!uid || uid !== currentUser.uid) {
-      throw createCodedCloudError('permission-denied', 'User mismatch');
     }
 
     const db = getFirestore(app);
