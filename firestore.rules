@@ -25,12 +25,14 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true;
     }
 
     function isAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'hemzaharigui5@gmail.com' ||
+        ('email' in request.auth.token && request.auth.token.email == 'hemzaharigui5@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -224,16 +226,16 @@ service cloud.firestore {
         && data.whiteName is string && data.whiteName.size() <= 32
         && data.whiteCountry is string && data.whiteCountry.size() <= 8
         && isValidPlatform(data.whitePlatform)
-        && data.whiteElo is int && data.whiteElo >= 0 && data.whiteElo <= 3500
+        && data.whiteElo is number && data.whiteElo >= 0 && data.whiteElo <= 3500
         && data.blackUid is string && data.blackUid.size() <= 128
         && data.blackName is string && data.blackName.size() <= 32
         && data.blackCountry is string && data.blackCountry.size() <= 8
         && isValidPlatform(data.blackPlatform)
-        && data.blackElo is int && data.blackElo >= 0 && data.blackElo <= 3500
+        && data.blackElo is number && data.blackElo >= 0 && data.blackElo <= 3500
         && isValidFenFormat(data.fen)
         && data.turn is string && data.turn.size() == 1 && data.turn in ['w', 'b']
-        && data.whiteTimeMs is int && data.whiteTimeMs >= 0 && data.whiteTimeMs <= 3600000
-        && data.blackTimeMs is int && data.blackTimeMs >= 0 && data.blackTimeMs <= 3600000
+        && data.whiteTimeMs is number && data.whiteTimeMs >= 0 && data.whiteTimeMs <= 3600000
+        && data.blackTimeMs is number && data.blackTimeMs >= 0 && data.blackTimeMs <= 3600000
         && isValidSquareOrEmpty(data.lastMoveFrom)
         && isValidSquareOrEmpty(data.lastMoveTo)
         && data.lastMoveSan is string && data.lastMoveSan.size() <= 16
@@ -350,16 +352,15 @@ service cloud.firestore {
       }
 
       function isValidMatchSettlement() {
-        let mId = incoming().lastMatchId;
-        let matchPath = /databases/$(database)/documents/matches/$(mId);
-        return incoming().diff(existing()).affectedKeys().hasOnly([
+        return 'lastMatchId' in incoming().keys()
+          && isValidId(incoming().lastMatchId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
             'elo', 'bestElo', 'wins', 'losses', 'draws', 'gamesPlayed', 'streak', 'lastMatchId', 'updatedAt'
           ])
-          && isValidId(mId)
-          && !exists(/databases/$(database)/documents/rankings/$(uid)/appliedMatches/$(mId))
-          && existsAfter(/databases/$(database)/documents/rankings/$(uid)/appliedMatches/$(mId))
-          && exists(matchPath)
-          && isValidMatchSettlementDoc(get(matchPath).data);
+          && !exists(/databases/$(database)/documents/rankings/$(uid)/appliedMatches/$(incoming().lastMatchId))
+          && existsAfter(/databases/$(database)/documents/rankings/$(uid)/appliedMatches/$(incoming().lastMatchId))
+          && exists(/databases/$(database)/documents/matches/$(incoming().lastMatchId))
+          && isValidMatchSettlementDoc(get(/databases/$(database)/documents/matches/$(incoming().lastMatchId)).data);
       }
 
       allow get: if isSignedIn() && isValidId(uid);
@@ -380,8 +381,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
 
       allow update: if isSignedIn() && isValidId(uid) && isValidRanking(incoming()) && (
-        isAdmin()
-        || (
+        (
           isActorId(uid)
           && incoming().uid == existing().uid
           && incoming().createdAt == existing().createdAt
@@ -394,6 +394,7 @@ service cloud.firestore {
             isValidMatchSettlement()
           )
         )
+        || isAdmin()
       );
 
       allow delete: if isAdmin();
@@ -454,8 +455,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
 
       allow update: if isSignedIn() && isValidId(queueId) && isValidQueueTicket(incoming()) && (
-        isAdmin()
-        || (
+        (
           isActorId(queueId)
           && incoming().uid == existing().uid
           && incoming().createdAt == existing().createdAt
@@ -475,6 +475,7 @@ service cloud.firestore {
           )
         )
         || isValidOpponentClaim()
+        || isAdmin()
       );
 
       allow delete: if isActorId(queueId) || isAdmin();
@@ -489,15 +490,21 @@ service cloud.firestore {
       }
 
       function isMoverSide() {
-        return (existing().turn == 'w' && existing().whiteUid == request.auth.uid)
-          || (existing().turn == 'b' && existing().blackUid == request.auth.uid);
+        return isSignedIn() && (
+          (existing().turn == 'w' && existing().whiteUid == request.auth.uid)
+          || (existing().turn == 'b' && existing().blackUid == request.auth.uid)
+        );
       }
 
       function clocksValidForMove() {
         return existing().turn == 'w'
-          ? (incoming().whiteTimeMs <= existing().whiteTimeMs + 15000
+          ? (incoming().whiteTimeMs is number
+              && incoming().whiteTimeMs >= 0
+              && incoming().whiteTimeMs <= existing().whiteTimeMs + 15000
               && incoming().blackTimeMs == existing().blackTimeMs)
-          : (incoming().blackTimeMs <= existing().blackTimeMs + 15000
+          : (incoming().blackTimeMs is number
+              && incoming().blackTimeMs >= 0
+              && incoming().blackTimeMs <= existing().blackTimeMs + 15000
               && incoming().whiteTimeMs == existing().whiteTimeMs);
       }
 
@@ -600,6 +607,7 @@ service cloud.firestore {
           ])
           && incoming().moveCount == existing().moveCount + 1
           && incoming().turn == (existing().turn == 'w' ? 'b' : 'w')
+          && incoming().fen.split(' ').size() == 6
           && incoming().fen.split(' ')[1] == incoming().turn
           && incoming().winner == ''
           && incoming().endReason == ''
@@ -719,8 +727,7 @@ service cloud.firestore {
         && isValidId(matchId)
         && isValidCloudMatch(incoming())
         && (
-          isAdmin()
-          || (
+          (
             existing().status != 'finished'
             && incoming().matchId == existing().matchId
             && incoming().code == existing().code
@@ -737,14 +744,15 @@ service cloud.firestore {
               || isValidTimeoutClaim()
             )
           )
+          || isAdmin()
         );
 
-      allow delete: if isAdmin() || (
+      allow delete: if (
         isSignedIn() && (
           (existing().status == 'waiting' && existing().createdByUid == request.auth.uid)
           || (existing().status == 'finished' && (existing().whiteUid == request.auth.uid || existing().blackUid == request.auth.uid))
         )
-      );
+      ) || isAdmin();
 
       match /chat/{messageId} {
         function isParentMatchParticipant() {
@@ -767,7 +775,7 @@ service cloud.firestore {
           && incoming().createdAt == request.time;
 
         allow update: if false;
-        allow delete: if isAdmin() || (isSignedIn() && isParentMatchParticipant());
+        allow delete: if (isSignedIn() && isParentMatchParticipant()) || isAdmin();
       }
     }
 
@@ -797,7 +805,7 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/matches/$(incoming().matchId)).data.code == code;
 
       allow update: if false;
-      allow delete: if isAdmin() || (isSignedIn() && canDeleteRoomCode());
+      allow delete: if (isSignedIn() && canDeleteRoomCode()) || isAdmin();
     }
   }
 }

@@ -379,7 +379,11 @@ export function handleFirestoreError(
     path,
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  const wrapped = new Error(JSON.stringify(errInfo)) as Error & { code?: string };
+  if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
+    wrapped.code = (error as { code: string }).code;
+  }
+  throw wrapped;
 }
 
 export interface FirestoreProbeResult {

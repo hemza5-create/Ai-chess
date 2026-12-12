@@ -54,6 +54,7 @@ import {
   deleteFinishedCloudMatchWhenReady,
   deleteWaitingCloudMatch,
   ensureCloudRankingProfile,
+  extractCloudErrorDetails,
   extractNormalizedRoomCode,
   fetchLatestCloudMatchDoc,
   findBestCloudQueueCandidate,
@@ -474,7 +475,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     ? 'bot'
     : 'lobby';
 
-  const currentUid = user?.uid ?? auth.currentUser?.uid ?? profile?.playerId ?? '';
+  const currentUid = user?.uid ?? auth.currentUser?.uid ?? (!authReady ? profile?.playerId ?? '' : '');
   const soundEnabledRef = useRef<boolean>(soundEnabled);
   const optimisticTimeoutRef = useRef<number | null>(null);
   const myCloudSide: 'w' | 'b' | null = useMemo(() => {
@@ -1216,23 +1217,35 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       }
     }
 
-    if (activeMode === 'cloud' && cloudMatch && cloudMatch.status === 'playing' && !optimisticMatch) {
+    if (
+      activeMode === 'cloud' &&
+      cloudMatch &&
+      cloudMatch.status === 'playing' &&
+      Boolean(myCloudSide) &&
+      !optimisticMatch
+    ) {
       const activeMs = cloudMatch.turn === 'w' ? liveClocks.whiteMs : liveClocks.blackMs;
       if (activeMs <= 0 && timeoutClaimedMatchRef.current !== cloudMatch.matchId) {
-        timeoutClaimedMatchRef.current = cloudMatch.matchId;
-        void claimCloudTimeout(
-          cloudMatch.matchId,
-          cloudMatch.turn,
-          liveClocks.whiteMs,
-          liveClocks.blackMs
-        )
+        const targetMatchId = cloudMatch.matchId;
+        timeoutClaimedMatchRef.current = targetMatchId;
+        void claimCloudTimeout(targetMatchId, cloudMatch.turn)
           .then((claimed) => {
             if (claimed && soundEnabled) {
               playTimeoutFlagSound();
+            } else if (!claimed) {
+              window.setTimeout(() => {
+                if (timeoutClaimedMatchRef.current === targetMatchId) {
+                  timeoutClaimedMatchRef.current = null;
+                }
+              }, 2500);
             }
           })
           .catch(() => {
-            timeoutClaimedMatchRef.current = null;
+            window.setTimeout(() => {
+              if (timeoutClaimedMatchRef.current === targetMatchId) {
+                timeoutClaimedMatchRef.current = null;
+              }
+            }, 2500);
           });
       }
     }
@@ -1578,11 +1591,13 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       unlockAudioContext();
       setReviewPly(null);
 
-      if (activeMode === 'cloud' && cloudMatch && effectiveCloudMatch) {
-        if (effectiveCloudMatch.status !== 'playing' || !myCloudSide) return;
-        if (effectiveCloudMatch.turn !== myCloudSide || optimisticMatch) return;
+      const latestCloudMatch = cloudMatchRef.current ?? cloudMatch;
+      if (activeMode === 'cloud' && latestCloudMatch && effectiveCloudMatch) {
+        if (latestCloudMatch.status !== 'playing' || !myCloudSide) return;
+        if (latestCloudMatch.turn !== myCloudSide || optimisticMatch) return;
 
-        const chess = new Chess(cloudMatch.fen);
+        const baseSnapshot = latestCloudMatch;
+        const chess = new Chess(baseSnapshot.fen);
         let moved;
         try {
           moved = chess.move({ from, to, promotion: promotion || 'q' });
@@ -1591,20 +1606,20 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         }
         if (!moved) return;
 
-        const tc = ONLINE_TIME_CONTROLS[cloudMatch.timeControlId] ?? ONLINE_TIME_CONTROLS['10+0'];
+        const tc = ONLINE_TIME_CONTROLS[baseSnapshot.timeControlId] ?? ONLINE_TIME_CONTROLS['10+0'];
         const elapsedMs = liveClocks.elapsedMs;
         const nextWhiteMs =
           myCloudSide === 'w'
-            ? Math.max(0, cloudMatch.whiteTimeMs - elapsedMs) + tc.incrementMs
-            : cloudMatch.whiteTimeMs;
+            ? Math.max(0, baseSnapshot.whiteTimeMs - elapsedMs) + tc.incrementMs
+            : baseSnapshot.whiteTimeMs;
         const nextBlackMs =
           myCloudSide === 'b'
-            ? Math.max(0, cloudMatch.blackTimeMs - elapsedMs) + tc.incrementMs
-            : cloudMatch.blackTimeMs;
+            ? Math.max(0, baseSnapshot.blackTimeMs - elapsedMs) + tc.incrementMs
+            : baseSnapshot.blackTimeMs;
         const outcome = detectChessGameOver(chess);
 
         const nextOptimistic: FirestoreMatchDoc = {
-          ...cloudMatch,
+          ...baseSnapshot,
           fen: chess.fen(),
           turn: chess.turn(),
           whiteTimeMs: nextWhiteMs,
@@ -1612,17 +1627,17 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           lastMoveFrom: moved.from,
           lastMoveTo: moved.to,
           lastMoveSan: moved.san,
-          moveCount: cloudMatch.moveCount + 1,
-          movesSan: [...cloudMatch.movesSan, moved.san],
+          moveCount: baseSnapshot.moveCount + 1,
+          movesSan: [...baseSnapshot.movesSan, moved.san],
           drawOfferBy: '',
           status: outcome ? 'finished' : 'playing',
           winner: outcome ? outcome.winner : '',
           endReason: outcome ? outcome.endReason : '',
         };
 
-        lastSoundMoveKeyRef.current = `${cloudMatch.matchId}:${nextOptimistic.moveCount}`;
+        lastSoundMoveKeyRef.current = `${baseSnapshot.matchId}:${nextOptimistic.moveCount}`;
         cloudTurnAnchorRef.current = {
-          key: `${cloudMatch.matchId}:${nextOptimistic.status}:${nextOptimistic.moveCount}`,
+          key: `${baseSnapshot.matchId}:${nextOptimistic.status}:${nextOptimistic.moveCount}`,
           serverMs: getSynchronizedServerNowMs(),
         };
         setOptimisticMatch(nextOptimistic);
@@ -1632,7 +1647,6 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           playMoveTapSound(Boolean(moved.captured));
         }
 
-        const baseSnapshot = cloudMatch;
         if (optimisticTimeoutRef.current !== null) {
           window.clearTimeout(optimisticTimeoutRef.current);
         }
@@ -1667,17 +1681,49 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
               optimisticTimeoutRef.current = null;
             }
             setOptimisticMatch(null);
-            const code =
-              err && typeof err === 'object' && 'code' in err
-                ? String((err as { code?: unknown }).code ?? '')
-                : '';
+            const details = extractCloudErrorDetails(err);
+            const code = details.code.trim();
+            const compactMsg = details.message
+              .replace(/\s+/g, ' ')
+              .replace(/^Firebase:\s*/i, '')
+              .trim();
+            const shortReason = (code || compactMsg || 'unknown').slice(0, 64);
+
+            console.error('[LiveMatch] Move submission rejected:', {
+              matchId: baseSnapshot.matchId,
+              from,
+              to,
+              promotion: promotion || null,
+              uid: auth.currentUser?.uid ?? null,
+              isAnonymous: auth.currentUser?.isAnonymous ?? null,
+              whiteUid: baseSnapshot.whiteUid,
+              blackUid: baseSnapshot.blackUid,
+              myCloudSide,
+              status: baseSnapshot.status,
+              turn: baseSnapshot.turn,
+              moveCount: baseSnapshot.moveCount,
+              timeControlId: baseSnapshot.timeControlId,
+              code: code || 'unknown',
+              message: details.message,
+              operationType: details.operationType ?? 'update',
+              path: details.path ?? `matches/${baseSnapshot.matchId}`,
+              rawError: err,
+            });
+
             if (code === 'CHESS_NOT_YOUR_TURN') {
               setErrorBanner('ليس دورك الآن. بانتظار نقلة الخصم.');
             } else if (code === 'CHESS_MATCH_NOT_PLAYING') {
-              setErrorBanner('المباراة غير نشطة حالياً.');
+              setErrorBanner(`المباراة غير نشطة حالياً (${shortReason}).`);
+            } else if (code === 'unauthenticated') {
+              setErrorBanner('انتهت جلسة الدخول — أعد الدخول للمتابعة (unauthenticated).');
+            } else if (code === 'not-found') {
+              setErrorBanner('لم تعد غرفة المباراة موجودة (not-found).');
+            } else if (code === 'permission-denied') {
+              setErrorBanner(`رفض Firebase النقلة (${shortReason}). تم تحديث الرقعة.`);
             } else {
-              setErrorBanner('تعذر إرسال النقلة. تم تحديث حالة الرقعة، حاول مجدداً.');
+              setErrorBanner(`تعذر إرسال النقلة (${shortReason}). تم تحديث حالة الرقعة، حاول مجدداً.`);
             }
+
             void fetchLatestCloudMatchDoc(baseSnapshot.matchId).then((fresh) => {
               if (fresh) {
                 setCloudMatch(fresh);
@@ -1762,21 +1808,29 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
             snapshot.status === 'playing' &&
             (myCloudSide === 'w' || myCloudSide === 'b')
           ) {
-            await resignCloudMatch(snapshot.matchId, myCloudSide, 'resignation').catch(
-              () => undefined
-            );
-            const finishedCopy: FirestoreMatchDoc = {
-              ...snapshot,
-              status: 'finished',
-              winner: myCloudSide === 'w' ? 'b' : 'w',
-              endReason: 'resignation',
-            };
+            const resignRes = await resignCloudMatch(
+              snapshot.matchId,
+              myCloudSide,
+              'resignation'
+            ).catch(() => ({ ok: false as const, authoritativeMatch: undefined }));
+            const finishedCopy: FirestoreMatchDoc | null =
+              resignRes.authoritativeMatch ??
+              (resignRes.ok
+                ? {
+                    ...snapshot,
+                    status: 'finished',
+                    winner: myCloudSide === 'w' ? 'b' : 'w',
+                    endReason: 'resignation',
+                  }
+                : null);
             settledMatchIdsRef.current.add(snapshot.matchId);
             void (async () => {
-              await commitCloudMatchRating(finishedCopy, currentUid).catch(() => undefined);
-              await deleteFinishedCloudMatchWhenReady(finishedCopy, currentUid).catch(
-                () => undefined
-              );
+              if (finishedCopy) {
+                await commitCloudMatchRating(finishedCopy, currentUid).catch(() => undefined);
+                await deleteFinishedCloudMatchWhenReady(finishedCopy, currentUid).catch(
+                  () => undefined
+                );
+              }
               await removeRealtimeRoomNode(snapshot.matchId).catch(() => undefined);
             })();
           } else if (snapshot.status === 'finished') {

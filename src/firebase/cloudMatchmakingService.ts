@@ -427,10 +427,13 @@ export function mapMatchDocToRoomState(
 function requireSignedInUid(expectedUid?: string): string {
   const currentUid = auth.currentUser?.uid ?? '';
   if (!currentUid) {
-    throw new Error('unauthenticated: Sign in required to create or join live match rooms.');
+    throw createCodedCloudError(
+      'unauthenticated',
+      'Sign in required to create or join live match rooms.'
+    );
   }
   if (expectedUid && expectedUid !== currentUid) {
-    throw new Error('permission-denied: Authenticated user mismatch.');
+    throw createCodedCloudError('permission-denied', 'Authenticated user mismatch.');
   }
   return currentUid;
 }
@@ -2364,6 +2367,97 @@ export async function joinCloudRoomByIdOrCode(
   }
 }
 
+function buildCloudMoveUpdatePayload(
+  base: FirestoreMatchDoc,
+  from: string,
+  to: string,
+  promotion: string | undefined,
+  elapsedMs: number
+): { payload: Record<string, unknown>; nextMoveCount: number } | null {
+  const chess = new Chess(base.fen);
+  let moved;
+  try {
+    moved = chess.move({ from, to, promotion: promotion || 'q' });
+  } catch {
+    return null;
+  }
+  if (!moved) return null;
+
+  const tc = ONLINE_TIME_CONTROLS[base.timeControlId] ?? ONLINE_TIME_CONTROLS['10+0'];
+  const rawPrevClock = base.turn === 'w' ? base.whiteTimeMs : base.blackTimeMs;
+  const activeTurnPrevMs =
+    typeof rawPrevClock === 'number' && Number.isFinite(rawPrevClock)
+      ? Math.max(0, Math.min(3_600_000, Math.trunc(rawPrevClock)))
+      : tc.initialMs;
+
+  const updatedAtMs = toMs(base.updatedAt);
+  const rawElapsed =
+    Number.isFinite(elapsedMs) && elapsedMs > 0
+      ? elapsedMs
+      : updatedAtMs > 0
+      ? Math.max(0, getSynchronizedServerNowMs() - updatedAtMs)
+      : 0;
+  const safeElapsed = Number.isFinite(rawElapsed) ? Math.max(0, Math.trunc(rawElapsed)) : 0;
+  const boundedElapsed = Math.min(activeTurnPrevMs, safeElapsed);
+  const updatedActiveMs = Math.trunc(
+    Math.max(0, Math.min(3_600_000, activeTurnPrevMs - boundedElapsed + tc.incrementMs))
+  );
+
+  let nextStatus: 'playing' | 'finished' = 'playing';
+  let nextWinner: '' | 'w' | 'b' | 'draw' = '';
+  let nextReason = '';
+
+  if (chess.isCheckmate()) {
+    nextStatus = 'finished';
+    nextWinner = base.turn;
+    nextReason = 'checkmate';
+  } else if (chess.isStalemate()) {
+    nextStatus = 'finished';
+    nextWinner = 'draw';
+    nextReason = 'stalemate';
+  } else if (chess.isThreefoldRepetition()) {
+    nextStatus = 'finished';
+    nextWinner = 'draw';
+    nextReason = 'threefold';
+  } else if (chess.isInsufficientMaterial()) {
+    nextStatus = 'finished';
+    nextWinner = 'draw';
+    nextReason = 'insufficient';
+  } else if (chess.isDraw()) {
+    nextStatus = 'finished';
+    nextWinner = 'draw';
+    nextReason = 'fivefold_or_fifty';
+  }
+
+  const nextMoveCount = (Number.isFinite(base.moveCount) ? Math.trunc(base.moveCount) : 0) + 1;
+  const nextMovesSan = [...(Array.isArray(base.movesSan) ? base.movesSan : []), moved.san].slice(-300);
+
+  // Only mutate the moving side's clock so the opponent's clock stays byte-for-byte unchanged in Firestore rules
+  const clockPatch =
+    base.turn === 'w'
+      ? { whiteTimeMs: updatedActiveMs }
+      : { blackTimeMs: updatedActiveMs };
+
+  return {
+    nextMoveCount,
+    payload: {
+      fen: chess.fen(),
+      turn: chess.turn(),
+      ...clockPatch,
+      lastMoveFrom: moved.from as Square,
+      lastMoveTo: moved.to as Square,
+      lastMoveSan: moved.san,
+      moveCount: nextMoveCount,
+      movesSan: nextMovesSan,
+      drawOfferBy: '',
+      status: nextStatus,
+      winner: nextWinner,
+      endReason: nextReason,
+      updatedAt: serverTimestamp(),
+    },
+  };
+}
+
 export async function submitCloudMove(
   match: FirestoreMatchDoc,
   from: string,
@@ -2371,125 +2465,163 @@ export async function submitCloudMove(
   promotion?: string,
   elapsedMs = 0
 ): Promise<boolean> {
-  const selfUid = requireSignedInUid();
-  const chess = new Chess(match.fen);
-  let moveResult;
-  try {
-    moveResult = chess.move({ from, to, promotion: promotion || 'q' });
-  } catch {
-    return false;
+  if (!auth.currentUser && typeof auth.authStateReady === 'function') {
+    await auth.authStateReady().catch(() => undefined);
   }
-  if (!moveResult) return false;
-
-  const tc = ONLINE_TIME_CONTROLS[match.timeControlId] ?? ONLINE_TIME_CONTROLS['5+0'];
-  const normalizedElapsedMs = Math.max(0, Math.round(elapsedMs));
+  const selfUid = requireSignedInUid();
   const path = `matches/${match.matchId}`;
 
-  // Direct atomic Firestore transaction over active stream (zero pre-commit HTTP round-trip delay;
-  // server-side firestore.rules strictly enforce turn ownership, FEN integrity, moveCount+1, and clocks).
-  return withFirestoreRetry(OperationType.UPDATE, path, async () => {
-    const currentDb = getDb();
-    const matchRef = doc(currentDb, 'matches', match.matchId);
-    let committed = false;
-    await runTransaction(currentDb, async (tx) => {
-      const snap = await tx.get(matchRef);
-      if (!snap.exists()) {
-        throw createCodedCloudError('not-found', 'Match room no longer exists.');
-      }
-      const current = snap.data() as FirestoreMatchDoc;
-      if (current.status !== 'playing') {
-        throw createCodedCloudError('CHESS_MATCH_NOT_PLAYING', 'Match is not currently active.');
-      }
+  const initialBuilt = buildCloudMoveUpdatePayload(match, from, to, promotion, elapsedMs);
+  if (!initialBuilt) {
+    return false;
+  }
 
-      // Idempotent guard if an earlier retry already landed this exact move
-      if (
-        current.moveCount === match.moveCount + 1 &&
-        current.lastMoveFrom === from &&
-        current.lastMoveTo === to
-      ) {
-        committed = true;
-        return;
-      }
+  const currentDb = getDb();
+  const matchRef = doc(currentDb, 'matches', match.matchId);
 
-      const activeUid = current.turn === 'w' ? current.whiteUid : current.blackUid;
-      if (activeUid !== selfUid) {
-        throw createCodedCloudError('CHESS_NOT_YOUR_TURN', 'Not your turn to move.');
-      }
-
-      // Compute authoritative move transition directly against freshest transaction FEN
-      const txChess = new Chess(current.fen);
-      let txMove;
-      try {
-        txMove = txChess.move({ from, to, promotion: promotion || 'q' });
-      } catch {
-        txMove = null;
-      }
-      if (!txMove) {
-        throw createCodedCloudError('ILLEGAL_MOVE', 'Illegal move against latest board state.');
-      }
-      const nextFen = txChess.fen();
-      const nextTurn = txChess.turn();
-      const nextFrom: Square = txMove.from;
-      const nextTo: Square = txMove.to;
-      const nextSan = txMove.san;
-      let nextStatus: 'playing' | 'finished' = 'playing';
-      let nextWinner: '' | 'w' | 'b' | 'draw' = '';
-      let nextReason = '';
-
-      if (txChess.isCheckmate()) {
-        nextStatus = 'finished';
-        nextWinner = current.turn;
-        nextReason = 'checkmate';
-      } else if (txChess.isStalemate()) {
-        nextStatus = 'finished';
-        nextWinner = 'draw';
-        nextReason = 'stalemate';
-      } else if (txChess.isThreefoldRepetition()) {
-        nextStatus = 'finished';
-        nextWinner = 'draw';
-        nextReason = 'threefold';
-      } else if (txChess.isInsufficientMaterial()) {
-        nextStatus = 'finished';
-        nextWinner = 'draw';
-        nextReason = 'insufficient';
-      } else if (txChess.isDraw()) {
-        nextStatus = 'finished';
-        nextWinner = 'draw';
-        nextReason = 'fivefold_or_fifty';
-      }
-
-      const activeTurnPrevMs = current.turn === 'w' ? current.whiteTimeMs : current.blackTimeMs;
-      const computedElapsed =
-        normalizedElapsedMs > 0
-          ? normalizedElapsedMs
-          : Math.max(0, getSynchronizedServerNowMs() - toMs(current.updatedAt));
-      const boundedElapsed = Math.max(0, Math.min(activeTurnPrevMs, computedElapsed));
-      const updatedActiveMs = Math.max(0, activeTurnPrevMs - boundedElapsed) + tc.incrementMs;
-
-      const nextWhiteTimeMs = current.turn === 'w' ? updatedActiveMs : current.whiteTimeMs;
-      const nextBlackTimeMs = current.turn === 'b' ? updatedActiveMs : current.blackTimeMs;
-      const nextMovesSan = [...(current.movesSan ?? []), nextSan].slice(-300);
-
-      tx.update(matchRef, {
-        fen: nextFen,
-        turn: nextTurn,
-        whiteTimeMs: Math.round(nextWhiteTimeMs),
-        blackTimeMs: Math.round(nextBlackTimeMs),
-        lastMoveFrom: nextFrom,
-        lastMoveTo: nextTo,
-        lastMoveSan: nextSan,
-        moveCount: current.moveCount + 1,
-        movesSan: nextMovesSan,
-        drawOfferBy: '',
-        status: nextStatus,
-        winner: nextWinner,
-        endReason: nextReason,
-        updatedAt: serverTimestamp(),
-      });
-      committed = true;
+  // Fast direct updateDoc avoids Firestore multi-RPC runTransaction contention / aborts on mobile networks;
+  // server-side firestore.rules atomically enforce status, turn owner, moveCount == existing + 1, FEN, and clock bounds.
+  try {
+    await updateDoc(matchRef, initialBuilt.payload);
+    markFirestoreHealthy();
+    return true;
+  } catch (firstError) {
+    const firstDetails = extractCloudErrorDetails(firstError);
+    console.error('[submitCloudMove] Primary updateDoc failed:', {
+      matchId: match.matchId,
+      path,
+      selfUid,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
+      from,
+      to,
+      promotion: promotion || null,
+      localStatus: match.status,
+      localTurn: match.turn,
+      localMoveCount: match.moveCount,
+      localWhiteUid: match.whiteUid,
+      localBlackUid: match.blackUid,
+      code: firstDetails.code || 'unknown',
+      message: firstDetails.message,
+      rawError: firstError,
     });
-    return committed;
-  });
+
+    if (
+      (firstDetails.code === 'permission-denied' || firstDetails.code === 'unauthenticated') &&
+      auth.currentUser
+    ) {
+      await getFirebaseIdToken(true).catch(() => null);
+    } else if (
+      firstDetails.code === 'unavailable' ||
+      firstDetails.message.toLowerCase().includes('offline')
+    ) {
+      await enableNetwork(getDb()).catch(() => undefined);
+    }
+
+    // Reconcile against the authoritative Firestore document before retrying once
+    let serverSnap;
+    try {
+      serverSnap = await getDocFromServer(doc(getDb(), 'matches', match.matchId));
+    } catch (readErr) {
+      console.error('[submitCloudMove] Failed to fetch authoritative server doc after move error:', {
+        matchId: match.matchId,
+        code: extractCloudErrorDetails(readErr).code || 'unknown',
+        message: extractCloudErrorDetails(readErr).message,
+      });
+      handleFirestoreError(enrichErrorWithCode(firstError), OperationType.UPDATE, path);
+    }
+
+    if (!serverSnap.exists()) {
+      handleFirestoreError(
+        createCodedCloudError('not-found', 'Match room no longer exists.'),
+        OperationType.UPDATE,
+        path
+      );
+    }
+
+    const current = serverSnap.data() as FirestoreMatchDoc;
+
+    // Idempotent confirmation if the first move actually landed before a transport disconnect
+    if (
+      current.moveCount === match.moveCount + 1 &&
+      current.lastMoveFrom === from &&
+      current.lastMoveTo === to
+    ) {
+      markFirestoreHealthy();
+      return true;
+    }
+
+    if (current.status !== 'playing') {
+      handleFirestoreError(
+        createCodedCloudError(
+          'CHESS_MATCH_NOT_PLAYING',
+          `Match is not currently active (status=${current.status}).`
+        ),
+        OperationType.UPDATE,
+        path
+      );
+    }
+
+    const activeUid = current.turn === 'w' ? current.whiteUid : current.blackUid;
+    if (activeUid !== selfUid) {
+      console.error('[submitCloudMove] Turn/UID mismatch on server doc:', {
+        matchId: match.matchId,
+        selfUid,
+        serverTurn: current.turn,
+        serverWhiteUid: current.whiteUid,
+        serverBlackUid: current.blackUid,
+        serverMoveCount: current.moveCount,
+      });
+      handleFirestoreError(
+        createCodedCloudError(
+          'CHESS_NOT_YOUR_TURN',
+          `Not your turn to move (turn=${current.turn}).`
+        ),
+        OperationType.UPDATE,
+        path
+      );
+    }
+
+    const freshBuilt = buildCloudMoveUpdatePayload(current, from, to, promotion, elapsedMs);
+    if (!freshBuilt) {
+      handleFirestoreError(
+        createCodedCloudError('ILLEGAL_MOVE', 'Illegal move against latest board state.'),
+        OperationType.UPDATE,
+        path
+      );
+    }
+
+    try {
+      await updateDoc(doc(getDb(), 'matches', match.matchId), freshBuilt.payload);
+      markFirestoreHealthy();
+      return true;
+    } catch (retryError) {
+      const retryDetails = extractCloudErrorDetails(retryError);
+      console.error('[submitCloudMove] Authoritative retry updateDoc rejected:', {
+        matchId: match.matchId,
+        path,
+        selfUid,
+        isAnonymous: auth.currentUser?.isAnonymous ?? null,
+        serverStatus: current.status,
+        serverTurn: current.turn,
+        serverMoveCount: current.moveCount,
+        serverWhiteUid: current.whiteUid,
+        serverBlackUid: current.blackUid,
+        serverWhiteTimeMs: current.whiteTimeMs,
+        serverBlackTimeMs: current.blackTimeMs,
+        serverTimeControlId: current.timeControlId,
+        serverFen: current.fen,
+        payloadFen: freshBuilt.payload.fen,
+        payloadTurn: freshBuilt.payload.turn,
+        payloadMoveCount: freshBuilt.payload.moveCount,
+        payloadWhiteTimeMs: freshBuilt.payload.whiteTimeMs,
+        payloadBlackTimeMs: freshBuilt.payload.blackTimeMs,
+        code: retryDetails.code || 'unknown',
+        message: retryDetails.message,
+        rawError: retryError,
+      });
+      handleFirestoreError(enrichErrorWithCode(retryError), OperationType.UPDATE, path);
+    }
+  }
 }
 
 export async function offerOrRespondCloudDraw(
@@ -2521,75 +2653,170 @@ export async function offerOrRespondCloudDraw(
   });
 }
 
+export interface CloudResignResult {
+  ok: boolean;
+  authoritativeMatch?: FirestoreMatchDoc;
+}
+
 export async function resignCloudMatch(
   matchId: string,
   resigningSide: 'w' | 'b',
   endReason: 'resignation' | 'abandoned' = 'resignation'
-): Promise<void> {
-  if (!matchId) return;
+): Promise<CloudResignResult> {
+  if (!matchId) return { ok: false };
+  if (!auth.currentUser && typeof auth.authStateReady === 'function') {
+    await auth.authStateReady().catch(() => undefined);
+  }
+  const selfUid = auth.currentUser?.uid;
+  if (!selfUid) return { ok: false };
+
   const path = `matches/${matchId}`;
   const matchRef = doc(getDb(), 'matches', matchId);
+  const buildPayload = (side: 'w' | 'b') => ({
+    status: 'finished' as const,
+    winner: (side === 'w' ? 'b' : 'w') as 'w' | 'b',
+    endReason,
+    drawOfferBy: '',
+    updatedAt: serverTimestamp(),
+  });
+
   try {
-    await withFirestoreRetry(OperationType.UPDATE, path, async () => {
-      await updateDoc(doc(getDb(), 'matches', matchId), {
-        status: 'finished',
-        winner: resigningSide === 'w' ? 'b' : 'w',
-        endReason,
-        drawOfferBy: '',
-        updatedAt: serverTimestamp(),
-      });
-    });
+    await updateDoc(matchRef, buildPayload(resigningSide));
+    markFirestoreHealthy();
+    return { ok: true };
   } catch (error) {
     const details = extractCloudErrorDetails(error);
     if (details.code === 'not-found') {
-      return;
+      return { ok: false };
     }
-    if (details.code === 'permission-denied') {
-      // Simultaneous resign/abandon by opponent transitions status to 'finished' first, which blocks a second write
-      const existingSnap = await getDoc(matchRef).catch(() => null);
+    if (details.code === 'permission-denied' || details.code === 'unauthenticated') {
+      if (auth.currentUser) {
+        await getFirebaseIdToken(true).catch(() => null);
+      }
+      const existingSnap = await getDocFromServer(doc(getDb(), 'matches', matchId))
+        .catch(() => getDoc(matchRef))
+        .catch(() => null);
       if (!existingSnap || !existingSnap.exists()) {
-        return;
+        return { ok: false };
       }
-      const existingData = existingSnap.data() as Partial<FirestoreMatchDoc>;
+      const existingData = existingSnap.data() as FirestoreMatchDoc;
       if (existingData.status === 'finished') {
-        return;
+        return { ok: false, authoritativeMatch: existingData };
+      }
+      if (existingData.status === 'waiting') {
+        if (existingData.createdByUid === selfUid) {
+          await deleteWaitingCloudMatch(existingData.matchId || matchId, existingData.code).catch(
+            () => undefined
+          );
+        }
+        return { ok: false };
+      }
+      const actualSide: 'w' | 'b' | null =
+        existingData.whiteUid === selfUid
+          ? 'w'
+          : existingData.blackUid === selfUid
+          ? 'b'
+          : null;
+      if (!actualSide) {
+        return { ok: false };
+      }
+      // Retry once after token refresh / side correction against the authoritative doc
+      try {
+        await updateDoc(doc(getDb(), 'matches', matchId), buildPayload(actualSide));
+        markFirestoreHealthy();
+        return {
+          ok: true,
+          authoritativeMatch: {
+            ...existingData,
+            status: 'finished',
+            winner: actualSide === 'w' ? 'b' : 'w',
+            endReason,
+            drawOfferBy: '',
+          },
+        };
+      } catch (retryError) {
+        const retryDetails = extractCloudErrorDetails(retryError);
+        if (retryDetails.code === 'not-found') {
+          return { ok: false };
+        }
+        const afterSnap = await getDocFromServer(doc(getDb(), 'matches', matchId)).catch(() => null);
+        if (!afterSnap || !afterSnap.exists()) {
+          return { ok: false };
+        }
+        const afterData = afterSnap.data() as FirestoreMatchDoc;
+        if (afterData.status === 'finished') {
+          return { ok: false, authoritativeMatch: afterData };
+        }
+        handleFirestoreError(enrichErrorWithCode(retryError), OperationType.UPDATE, path);
       }
     }
-    throw error;
+    handleFirestoreError(enrichErrorWithCode(error), OperationType.UPDATE, path);
   }
 }
 
 export async function claimCloudTimeout(
   matchId: string,
   timedOutSide: 'w' | 'b',
-  whiteTimeMs: number,
-  blackTimeMs: number
+  _whiteTimeMs?: number,
+  _blackTimeMs?: number
 ): Promise<boolean> {
+  if (!matchId) return false;
+  if (!auth.currentUser && typeof auth.authStateReady === 'function') {
+    await auth.authStateReady().catch(() => undefined);
+  }
+  const selfUid = auth.currentUser?.uid;
+  if (!selfUid) return false;
+
   const path = `matches/${matchId}`;
-  return withFirestoreRetry(OperationType.UPDATE, path, async () => {
-    const currentDb = getDb();
-    const matchRef = doc(currentDb, 'matches', matchId);
-    let claimed = false;
-    await runTransaction(currentDb, async (tx) => {
-      const snap = await tx.get(matchRef);
-      if (!snap.exists()) return;
-      const current = snap.data() as FirestoreMatchDoc;
-      if (current.status !== 'playing' || current.turn !== timedOutSide) {
-        return;
-      }
-      tx.update(matchRef, {
-        status: 'finished',
-        winner: timedOutSide === 'w' ? 'b' : 'w',
-        endReason: 'timeout',
-        drawOfferBy: '',
-        whiteTimeMs: timedOutSide === 'w' ? 0 : Math.max(0, Math.round(whiteTimeMs)),
-        blackTimeMs: timedOutSide === 'b' ? 0 : Math.max(0, Math.round(blackTimeMs)),
-        updatedAt: serverTimestamp(),
-      });
-      claimed = true;
+  const matchRef = doc(getDb(), 'matches', matchId);
+  const snap = await getDocFromServer(matchRef).catch(() => null);
+  if (!snap || !snap.exists()) return false;
+
+  const current = snap.data() as FirestoreMatchDoc;
+  if (current.status !== 'playing' || current.turn !== timedOutSide) {
+    return false;
+  }
+  if (current.whiteUid !== selfUid && current.blackUid !== selfUid) {
+    return false;
+  }
+
+  // Only zero the timed-out player's clock so the opponent's clock remains byte-for-byte unchanged for Firestore rules
+  const clockPatch = timedOutSide === 'w' ? { whiteTimeMs: 0 } : { blackTimeMs: 0 };
+  try {
+    await updateDoc(matchRef, {
+      status: 'finished',
+      winner: timedOutSide === 'w' ? 'b' : 'w',
+      endReason: 'timeout',
+      drawOfferBy: '',
+      ...clockPatch,
+      updatedAt: serverTimestamp(),
     });
-    return claimed;
-  });
+    markFirestoreHealthy();
+    return true;
+  } catch (error) {
+    const details = extractCloudErrorDetails(error);
+    if (details.code === 'not-found') {
+      return false;
+    }
+    if (details.code === 'permission-denied') {
+      // Expected if opponent moved just in time, match already ended/deleted, or local clock is ahead of Firestore request.time
+      const latestSnap = await getDocFromServer(matchRef).catch(() => null);
+      if (!latestSnap || !latestSnap.exists()) {
+        return false;
+      }
+      const latest = latestSnap.data() as FirestoreMatchDoc;
+      if (latest.status !== 'playing' || latest.turn !== timedOutSide) {
+        return false;
+      }
+      const lastUpdateMs = toMs(latest.updatedAt);
+      const activeClockMs = timedOutSide === 'w' ? latest.whiteTimeMs : latest.blackTimeMs;
+      const estimatedElapsedMs = lastUpdateMs > 0 ? getSynchronizedServerNowMs() - lastUpdateMs : 0;
+      if (lastUpdateMs === 0 || estimatedElapsedMs < activeClockMs + 10_000) {
+        return false;
+      }
+    }
+    handleFirestoreError(enrichErrorWithCode(error), OperationType.UPDATE, path);
+  }
 }
 
 export async function sendCloudMatchChat(
@@ -2617,41 +2844,68 @@ export async function commitCloudMatchRating(
   match: FirestoreMatchDoc,
   selfUid: string
 ): Promise<void> {
+  if (!selfUid || !match?.matchId) return;
+  if (!auth.currentUser || auth.currentUser.uid !== selfUid) return;
   if (match.status !== 'finished' || !match.winner) return;
   if (match.whiteUid !== selfUid && match.blackUid !== selfUid) return;
 
-  const isWhite = match.whiteUid === selfUid;
-  const oppElo = isWhite ? match.blackElo : match.whiteElo;
   const path = `rankings/${selfUid}`;
 
   try {
     const currentDb = getDb();
     const markerRef = doc(currentDb, 'rankings', selfUid, 'appliedMatches', match.matchId);
     const rankingRef = doc(currentDb, 'rankings', selfUid);
+    const matchRef = doc(currentDb, 'matches', match.matchId);
 
-    const [markerSnap, snap] = await Promise.all([getDoc(markerRef), getDoc(rankingRef)]);
-    if (markerSnap.exists() || !snap.exists()) return;
+    // Read authoritative server docs so settlement always matches Firestore's recorded winner and skips deleted/already-settled rooms
+    const [markerSnap, snap, matchSnap] = await Promise.all([
+      getDocFromServer(markerRef).catch(() => getDoc(markerRef)),
+      getDocFromServer(rankingRef).catch(() => getDoc(rankingRef)),
+      getDocFromServer(matchRef).catch(() => getDoc(matchRef)),
+    ]);
+    if (markerSnap.exists() || !snap.exists() || !matchSnap.exists()) return;
+
+    const authoritativeMatch = matchSnap.data() as FirestoreMatchDoc;
+    if (authoritativeMatch.status !== 'finished' || !authoritativeMatch.winner) return;
+    const isWhite = authoritativeMatch.whiteUid === selfUid;
+    const isBlack = authoritativeMatch.blackUid === selfUid;
+    if (!isWhite && !isBlack) return;
 
     const data = snap.data() as Record<string, unknown>;
     if (data.lastMatchId === match.matchId) return;
 
-    const currentElo = Number(data.elo ?? 1200);
+    const currentElo = Math.trunc(Number(data.elo ?? 1200));
+    const prevBestElo = Math.trunc(Number(data.bestElo ?? 1200));
+    const prevWins = Math.trunc(Number(data.wins ?? 0));
+    const prevLosses = Math.trunc(Number(data.losses ?? 0));
+    const prevDraws = Math.trunc(Number(data.draws ?? 0));
+    const prevGames = Math.trunc(Number(data.gamesPlayed ?? 0));
+    const prevStreak = Math.trunc(Number(data.streak ?? 0));
+
+    if (
+      !Number.isFinite(currentElo) ||
+      currentElo < 400 ||
+      currentElo > 3500 ||
+      !Number.isFinite(prevBestElo) ||
+      prevBestElo < currentElo ||
+      prevGames !== prevWins + prevLosses + prevDraws
+    ) {
+      return;
+    }
+
+    const oppEloRaw = Number(isWhite ? authoritativeMatch.blackElo : authoritativeMatch.whiteElo);
+    const oppElo = Number.isFinite(oppEloRaw) && oppEloRaw >= 400 ? oppEloRaw : 1200;
     const expected = 1 / (1 + 10 ** ((oppElo - currentElo) / 400));
     const score =
-      match.winner === 'draw'
+      authoritativeMatch.winner === 'draw'
         ? 0.5
-        : (match.winner === 'w' && isWhite) || (match.winner === 'b' && !isWhite)
+        : (authoritativeMatch.winner === 'w' && isWhite) ||
+          (authoritativeMatch.winner === 'b' && isBlack)
         ? 1
         : 0;
     const delta = Math.round(32 * (score - expected));
-    const nextElo = Math.max(400, currentElo + delta);
-    const nextBestElo = Math.max(Number(data.bestElo ?? 1200), nextElo);
-
-    const prevWins = Number(data.wins ?? 0);
-    const prevLosses = Number(data.losses ?? 0);
-    const prevDraws = Number(data.draws ?? 0);
-    const prevGames = Number(data.gamesPlayed ?? 0);
-    const prevStreak = Number(data.streak ?? 0);
+    const nextElo = Math.max(400, Math.min(3500, currentElo + delta));
+    const nextBestElo = nextElo > prevBestElo ? nextElo : prevBestElo;
 
     const batch = writeBatch(currentDb);
     batch.set(markerRef, {
@@ -2680,7 +2934,24 @@ export async function commitCloudMatchRating(
     });
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    const details = extractCloudErrorDetails(error);
+    if (details.code === 'not-found' || details.code === 'permission-denied') {
+      // Quietly ignore if the opponent deleted the finished match room or another tab settled the match while batch.commit() was in flight
+      const currentDb = getDb();
+      const [markerAfter, matchAfter] = await Promise.all([
+        getDocFromServer(doc(currentDb, 'rankings', selfUid, 'appliedMatches', match.matchId)).catch(
+          () => null
+        ),
+        getDocFromServer(doc(currentDb, 'matches', match.matchId)).catch(() => null),
+      ]);
+      if (markerAfter?.exists() || (matchAfter && !matchAfter.exists())) {
+        return;
+      }
+      if (matchAfter?.exists() && (matchAfter.data() as Partial<FirestoreMatchDoc>).status !== 'finished') {
+        return;
+      }
+    }
+    handleFirestoreError(enrichErrorWithCode(error), OperationType.UPDATE, path);
   }
 }
 
@@ -2838,8 +3109,8 @@ export async function deleteFinishedCloudMatchWhenReady(
     return;
   }
 
-  // Give the opponent's live onSnapshot listener a brief grace window to receive the finished result before cleanup
-  await delayMs(1200);
+  // Give the opponent's live onSnapshot listener enough time to receive the finished result and settle Elo before cleanup
+  await delayMs(4000);
   if (!auth.currentUser || auth.currentUser.uid !== selfUid) {
     return;
   }
@@ -2906,32 +3177,41 @@ async function closeSingleStaleOwnMatch(
     const activeClockMs = m.turn === 'b' ? m.blackTimeMs : m.whiteTimeMs;
     if (Number.isFinite(activeClockMs) && activeClockMs - ageMs < -CLOUD_PLAYING_ROOM_CLOCK_GRACE_MS) {
       const timedOutSide: 'w' | 'b' = m.turn === 'b' ? 'b' : 'w';
-      const nextWhiteMs = timedOutSide === 'w' ? 0 : m.whiteTimeMs;
-      const nextBlackMs = timedOutSide === 'b' ? 0 : m.blackTimeMs;
-      await claimCloudTimeout(m.matchId, timedOutSide, nextWhiteMs, nextBlackMs).catch(() => false);
-      const finishedDoc: FirestoreMatchDoc = {
-        ...m,
-        status: 'finished',
-        winner: timedOutSide === 'w' ? 'b' : 'w',
-        endReason: 'timeout',
-        whiteTimeMs: nextWhiteMs,
-        blackTimeMs: nextBlackMs,
-      };
-      await commitCloudMatchRating(finishedDoc, selfUid).catch(() => undefined);
-      await deleteCloudMatchAndArtifacts(m.matchId, m.code);
+      const claimed = await claimCloudTimeout(m.matchId, timedOutSide).catch(() => false);
+      const latestDoc = await fetchLatestCloudMatchDoc(m.matchId).catch(() => null);
+      if (!latestDoc || latestDoc.status !== 'finished') {
+        if (!claimed) return;
+      }
+      const targetFinished: FirestoreMatchDoc = latestDoc?.status === 'finished'
+        ? latestDoc
+        : {
+            ...m,
+            status: 'finished',
+            winner: timedOutSide === 'w' ? 'b' : 'w',
+            endReason: 'timeout',
+            whiteTimeMs: timedOutSide === 'w' ? 0 : m.whiteTimeMs,
+            blackTimeMs: timedOutSide === 'b' ? 0 : m.blackTimeMs,
+          };
+      await commitCloudMatchRating(targetFinished, selfUid).catch(() => undefined);
+      await deleteFinishedCloudMatchWhenReady(targetFinished, selfUid);
       return;
     }
 
     const mySide: 'w' | 'b' = m.whiteUid === selfUid ? 'w' : 'b';
-    await resignCloudMatch(m.matchId, mySide, 'abandoned').catch(() => undefined);
-    const finishedDoc: FirestoreMatchDoc = {
+    const resignRes = await resignCloudMatch(m.matchId, mySide, 'abandoned').catch(
+      (): CloudResignResult => ({ ok: false })
+    );
+    if (!resignRes.ok && !resignRes.authoritativeMatch) {
+      return;
+    }
+    const finishedDoc: FirestoreMatchDoc = resignRes.authoritativeMatch ?? {
       ...m,
       status: 'finished',
       winner: mySide === 'w' ? 'b' : 'w',
       endReason: 'abandoned',
     };
     await commitCloudMatchRating(finishedDoc, selfUid).catch(() => undefined);
-    await deleteCloudMatchAndArtifacts(m.matchId, m.code);
+    await deleteFinishedCloudMatchWhenReady(finishedDoc, selfUid);
   }
 }
 
