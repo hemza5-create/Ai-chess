@@ -430,20 +430,102 @@ export function mapMatchDocToRoomState(
   };
 }
 
-function requireSignedInUid(expectedUid?: string): string {
-  const currentUid = auth.currentUser?.uid ?? '';
-  if (!currentUid) {
-    throw createCodedCloudError(
-      'unauthenticated',
-      'Sign in required to create or join live match rooms.'
-    );
-  }
-  if (expectedUid && expectedUid !== currentUid) {
-    throw createCodedCloudError('permission-denied', 'Authenticated user mismatch.');
-  }
-  return currentUid;
-}
+import 'dart:math';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_core/firebase_core.dart';
 
+Future<void> createChessMatch({
+  required String uid,
+  required String name,
+  required String country, // مثال: 'DZ' أو 'INTL'
+  required String platform, // 'android' | 'ios' | 'web' | 'desktop' | 'pwa'
+}) async {
+  final FirebaseFirestore db = FirebaseFirestore.instanceFor(
+    app: Firebase.app(),
+    databaseId: 'ai-chess-eu-west2',
+  );
+  final String matchId = db.collection('matches').doc().id;
+
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  final random = Random.secure();
+  String roomCode = '';
+  bool isUnique = false;
+  while (!isUnique) {
+    roomCode = List.generate(6, (_) => chars[random.nextInt(chars.length)]).join();
+    final codeDoc = await db.collection('roomCodes').doc(roomCode).get();
+    isUnique = !codeDoc.exists;
+  }
+
+  final DocumentSnapshot userDoc = await db.collection('rankings').doc(uid).get();
+  int rawElo = 1200;
+  if (userDoc.exists) {
+    final data = userDoc.data() as Map<String, dynamic>?;
+    final eloVal = data?['elo'];
+    if (eloVal is int && eloVal >= 400 && eloVal <= 3500) {
+      rawElo = eloVal;
+    }
+  }
+
+  final String safeName = name.trim().isEmpty
+      ? 'Player'
+      : (name.trim().length > 32 ? name.trim().substring(0, 32) : name.trim());
+  final String safeCountry = RegExp(r'^[A-Z]{2,8}$').hasMatch(country.trim().toUpperCase())
+      ? country.trim().toUpperCase()
+      : 'INTL';
+
+  export async function createCloudRoom( uid: string, name: string, country: string, platform: string): Promise<{ matchId: string; code: string }> {
+  const db = getFirestore();
+  const matchId = doc(collection(db, 'matches')).id;
+
+  let code: string;
+  let isUnique = false;
+  do {
+    code = Math.random().toString(36).substring(2, 8).toUpperCase();
+    const codeDoc = await getDoc(doc(db, 'roomCodes', code));
+    isUnique = !codeDoc.exists();
+  } while (!isUnique);
+
+  const matchData = {
+    matchId,
+    code,
+    title: 'Chess Match',
+    timeControl: '10+0',
+    isPrivate: false,
+    status: 'waiting',
+    createdByUid: uid,
+    whiteUid: uid,
+    whiteName: name,
+    whiteCountry: country,
+    whitePlatform: platform,
+    whiteElo: 1200,
+    blackUid: '',
+    blackName: '',
+    blackCountry: '',
+    blackPlatform: '',
+    blackElo: 0,
+    fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    term: 'w',
+    whiteTimeMs: 600000,
+    blackTimeMs: 600000,
+    lastMove: null,
+    moveCount: 0,
+    moves: [],
+    winner: null,
+    endReason: null,
+    drawOfferBy: null,
+},
+  final WriteBatch batch = db.batch();
+
+  batch.set(db.collection('matches').doc(matchId), matchData);
+  batch.set(db.collection('roomCodes').doc(roomCode), {
+    'code': roomCode,
+    'matchId': matchId,
+    'createdByUid': uid,
+    'createdAt': FieldValue.serverTimestamp(),
+  });
+
+  await batch.commit();
+}
 const SERVER_READ_TIMEOUT_MS = 4500;
 
 async function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
