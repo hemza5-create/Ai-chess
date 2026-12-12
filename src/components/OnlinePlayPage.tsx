@@ -1683,11 +1683,16 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
             setOptimisticMatch(null);
             const details = extractCloudErrorDetails(err);
             const code = details.code.trim();
+            const diag =
+              err && typeof err === 'object' && 'diag' in err && typeof (err as { diag?: unknown }).diag === 'string'
+                ? (err as { diag: string }).diag.trim()
+                : '';
             const compactMsg = details.message
               .replace(/\s+/g, ' ')
               .replace(/^Firebase:\s*/i, '')
               .trim();
             const shortReason = (code || compactMsg || 'unknown').slice(0, 64);
+            const reasonWithDiag = diag ? `${shortReason} · ${diag}` : shortReason;
 
             console.error('[LiveMatch] Move submission rejected:', {
               matchId: baseSnapshot.matchId,
@@ -1704,6 +1709,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
               moveCount: baseSnapshot.moveCount,
               timeControlId: baseSnapshot.timeControlId,
               code: code || 'unknown',
+              diag: diag || null,
               message: details.message,
               operationType: details.operationType ?? 'update',
               path: details.path ?? `matches/${baseSnapshot.matchId}`,
@@ -1719,9 +1725,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
             } else if (code === 'not-found') {
               setErrorBanner('لم تعد غرفة المباراة موجودة (not-found).');
             } else if (code === 'permission-denied') {
-              setErrorBanner(`رفض Firebase النقلة (${shortReason}). تم تحديث الرقعة.`);
+              setErrorBanner(`رفض Firebase النقلة (${reasonWithDiag}). تم تحديث الرقعة.`);
             } else {
-              setErrorBanner(`تعذر إرسال النقلة (${shortReason}). تم تحديث حالة الرقعة، حاول مجدداً.`);
+              setErrorBanner(`تعذر إرسال النقلة (${reasonWithDiag}). تم تحديث حالة الرقعة، حاول مجدداً.`);
             }
 
             void fetchLatestCloudMatchDoc(baseSnapshot.matchId).then((fresh) => {

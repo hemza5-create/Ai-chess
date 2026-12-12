@@ -239,7 +239,7 @@ service cloud.firestore {
         && isValidSquareOrEmpty(data.lastMoveFrom)
         && isValidSquareOrEmpty(data.lastMoveTo)
         && data.lastMoveSan is string && data.lastMoveSan.size() <= 16
-        && data.moveCount is int && data.moveCount >= 0 && data.moveCount <= 1000
+        && data.moveCount is number && data.moveCount >= 0 && data.moveCount <= 1000
         && isValidMovesSan(data.movesSan)
         && data.winner is string && data.winner.size() <= 8 && data.winner in ['', 'w', 'b', 'draw']
         && isValidEndReason(data.endReason)
@@ -575,25 +575,36 @@ service cloud.firestore {
           && isAutoSearchPlatform(oppTicket.platform);
       }
 
-      function isValidJoinWaiting() {
-        let joinWhite = existing().whiteUid == ''
+      function canJoinWaitingWhite() {
+        return existing().whiteUid == ''
+          && existing().blackUid != request.auth.uid
+          && incoming().whiteUid == request.auth.uid
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'whiteUid', 'whiteName', 'whiteCountry', 'whitePlatform', 'whiteElo', 'status', 'updatedAt'
           ])
-          && incoming().whiteUid == request.auth.uid
-          && incoming().whiteElo == expectedElo(request.auth.uid)
-          && existing().blackUid != request.auth.uid;
-        let joinBlack = existing().blackUid == ''
+          && incoming().whiteElo == expectedElo(request.auth.uid);
+      }
+
+      function canJoinWaitingBlack() {
+        return existing().blackUid == ''
+          && existing().whiteUid != request.auth.uid
+          && incoming().blackUid == request.auth.uid
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'blackUid', 'blackName', 'blackCountry', 'blackPlatform', 'blackElo', 'status', 'updatedAt'
           ])
-          && incoming().blackUid == request.auth.uid
-          && incoming().blackElo == expectedElo(request.auth.uid)
-          && existing().whiteUid != request.auth.uid;
+          && incoming().blackElo == expectedElo(request.auth.uid);
+      }
+
+      function isValidJoinWaiting() {
         return existing().status == 'waiting'
           && incoming().status == 'playing'
           && incoming().updatedAt == request.time
-          && (joinWhite || joinBlack);
+          && (canJoinWaitingWhite() || canJoinWaitingBlack());
+      }
+
+      function fenMatchesTurn(fen, turn) {
+        return (turn == 'b' && fen.matches('^[pnbrqkPNBRQK1-8/]+ b .*$'))
+          || (turn == 'w' && fen.matches('^[pnbrqkPNBRQK1-8/]+ w .*$'));
       }
 
       function isValidNormalMove() {
@@ -607,8 +618,7 @@ service cloud.firestore {
           ])
           && incoming().moveCount == existing().moveCount + 1
           && incoming().turn == (existing().turn == 'w' ? 'b' : 'w')
-          && incoming().fen.split(' ').size() == 6
-          && incoming().fen.split(' ')[1] == incoming().turn
+          && fenMatchesTurn(incoming().fen, incoming().turn)
           && incoming().winner == ''
           && incoming().endReason == ''
           && incoming().drawOfferBy == ''
@@ -626,6 +636,8 @@ service cloud.firestore {
             'moveCount', 'movesSan', 'drawOfferBy', 'status', 'winner', 'endReason', 'updatedAt'
           ])
           && incoming().moveCount == existing().moveCount + 1
+          && incoming().turn == (existing().turn == 'w' ? 'b' : 'w')
+          && fenMatchesTurn(incoming().fen, incoming().turn)
           && incoming().drawOfferBy == ''
           && clocksValidForMove()
           && incoming().updatedAt == request.time
@@ -736,11 +748,11 @@ service cloud.firestore {
             && incoming().createdByUid == existing().createdByUid
             && incoming().createdAt == existing().createdAt
             && (
-              isValidJoinWaiting()
-              || isValidNormalMove()
+              isValidNormalMove()
               || isValidFinishingMove()
-              || isValidDrawUpdate()
+              || isValidJoinWaiting()
               || isValidResignOrAbandon()
+              || isValidDrawUpdate()
               || isValidTimeoutClaim()
             )
           )

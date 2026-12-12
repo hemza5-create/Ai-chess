@@ -2438,24 +2438,102 @@ function buildCloudMoveUpdatePayload(
       ? { whiteTimeMs: updatedActiveMs }
       : { blackTimeMs: updatedActiveMs };
 
+  const payload: Record<string, unknown> = {
+    fen: chess.fen(),
+    turn: chess.turn(),
+    ...clockPatch,
+    lastMoveFrom: moved.from as Square,
+    lastMoveTo: moved.to as Square,
+    lastMoveSan: moved.san,
+    moveCount: nextMoveCount,
+    movesSan: nextMovesSan,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (base.drawOfferBy) {
+    payload.drawOfferBy = '';
+  }
+  if (nextStatus === 'finished') {
+    payload.status = 'finished';
+    payload.winner = nextWinner;
+    payload.endReason = nextReason;
+    payload.drawOfferBy = '';
+  }
+
   return {
     nextMoveCount,
-    payload: {
-      fen: chess.fen(),
-      turn: chess.turn(),
-      ...clockPatch,
-      lastMoveFrom: moved.from as Square,
-      lastMoveTo: moved.to as Square,
-      lastMoveSan: moved.san,
-      moveCount: nextMoveCount,
-      movesSan: nextMovesSan,
-      drawOfferBy: '',
-      status: nextStatus,
-      winner: nextWinner,
-      endReason: nextReason,
-      updatedAt: serverTimestamp(),
-    },
+    payload,
   };
+}
+
+const EXPECTED_MATCH_DOC_KEYS = [
+  'matchId', 'code', 'title', 'timeControlId', 'isPrivate', 'status', 'createdByUid',
+  'whiteUid', 'whiteName', 'whiteCountry', 'whitePlatform', 'whiteElo',
+  'blackUid', 'blackName', 'blackCountry', 'blackPlatform', 'blackElo',
+  'fen', 'turn', 'whiteTimeMs', 'blackTimeMs',
+  'lastMoveFrom', 'lastMoveTo', 'lastMoveSan', 'moveCount', 'movesSan',
+  'winner', 'endReason', 'drawOfferBy', 'createdAt', 'updatedAt',
+] as const;
+
+const RULE_FEN_RE = /^[pnbrqkPNBRQK1-8/]+ [wb] (-|K?Q?k?q?) (-|[a-h][36]) [0-9]+ [0-9]+$/;
+
+function diagnoseMatchMoveRejection(
+  serverDoc: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  selfUid: string
+): string {
+  const keys = Object.keys(serverDoc);
+  const expectedSet = new Set<string>(EXPECTED_MATCH_DOC_KEYS);
+  const missing = EXPECTED_MATCH_DOC_KEYS.filter((k) => !(k in serverDoc));
+  const extra = keys.filter((k) => !expectedSet.has(k));
+  const merged: Record<string, unknown> = { ...serverDoc, ...payload };
+  const problems: string[] = [];
+
+  if (missing.length > 0) problems.push(`miss:${missing.slice(0, 2).join(',')}`);
+  if (extra.length > 0) problems.push(`ext:${extra.slice(0, 2).join(',')}`);
+  if (serverDoc.status !== 'playing') problems.push(`st:${String(serverDoc.status)}`);
+  const side =
+    selfUid === serverDoc.whiteUid ? 'w' : selfUid === serverDoc.blackUid ? 'b' : 'none';
+  if (side !== serverDoc.turn) problems.push(`side:${side}!=${String(serverDoc.turn)}`);
+  if (typeof merged.fen !== 'string' || !RULE_FEN_RE.test(merged.fen)) problems.push('fen');
+  if (typeof merged.title !== 'string' || merged.title.length < 1 || merged.title.length > 40) {
+    problems.push(`title:${typeof merged.title}:${String(merged.title ?? '').length}`);
+  }
+  if (typeof merged.code !== 'string' || !/^[A-Z0-9]{6}$/.test(merged.code)) {
+    problems.push(`code:${String(merged.code ?? '')}`);
+  }
+  if (!(String(merged.timeControlId ?? '') in ONLINE_TIME_CONTROLS)) {
+    problems.push(`tc:${String(merged.timeControlId ?? '')}`);
+  }
+  if (typeof serverDoc.whiteTimeMs !== 'number' || typeof serverDoc.blackTimeMs !== 'number') {
+    problems.push(`clkT:${typeof serverDoc.whiteTimeMs}/${typeof serverDoc.blackTimeMs}`);
+  }
+  if (typeof serverDoc.moveCount !== 'number') {
+    problems.push(`mcT:${typeof serverDoc.moveCount}`);
+  }
+  if (!serverDoc.createdAt || typeof serverDoc.createdAt !== 'object') {
+    problems.push(`cAt:${typeof serverDoc.createdAt}`);
+  }
+  if (merged.winner !== '' && merged.status === 'playing') problems.push(`win:${String(merged.winner)}`);
+  if (merged.endReason !== '' && merged.status === 'playing') problems.push(`end:${String(merged.endReason)}`);
+  if (merged.drawOfferBy !== '') problems.push(`drw:${String(merged.drawOfferBy)}`);
+
+  const anon = auth.currentUser?.isAnonymous ? 1 : 0;
+  const tag = problems.length > 0 ? problems.slice(0, 3).join('|') : 'rules-ok';
+  return `w2:${tag}|a${anon}|${side}|m${String(serverDoc.moveCount)}>${String(payload.moveCount)}`;
+}
+
+function throwCodedMoveErrorWithDiag(error: unknown, diag: string, path: string): never {
+  const enriched = enrichErrorWithCode(error) as Error & { code?: string; diag?: string };
+  enriched.diag = diag;
+  try {
+    handleFirestoreError(enriched, OperationType.UPDATE, path);
+  } catch (wrapped) {
+    if (wrapped && typeof wrapped === 'object') {
+      (wrapped as { diag?: string }).diag = diag;
+    }
+    throw wrapped;
+  }
 }
 
 export async function submitCloudMove(
@@ -2522,12 +2600,14 @@ export async function submitCloudMove(
     try {
       serverSnap = await getDocFromServer(doc(getDb(), 'matches', match.matchId));
     } catch (readErr) {
+      const readDetails = extractCloudErrorDetails(readErr);
       console.error('[submitCloudMove] Failed to fetch authoritative server doc after move error:', {
         matchId: match.matchId,
-        code: extractCloudErrorDetails(readErr).code || 'unknown',
-        message: extractCloudErrorDetails(readErr).message,
+        code: readDetails.code || 'unknown',
+        message: readDetails.message,
       });
-      handleFirestoreError(enrichErrorWithCode(firstError), OperationType.UPDATE, path);
+      const diag = `r1:${readDetails.code || 'err'}|a${auth.currentUser?.isAnonymous ? 1 : 0}|p${match.isPrivate ? 1 : 0}`;
+      throwCodedMoveErrorWithDiag(firstError, diag, path);
     }
 
     if (!serverSnap.exists()) {
@@ -2596,7 +2676,13 @@ export async function submitCloudMove(
       return true;
     } catch (retryError) {
       const retryDetails = extractCloudErrorDetails(retryError);
+      const diag = diagnoseMatchMoveRejection(
+        current as unknown as Record<string, unknown>,
+        freshBuilt.payload,
+        selfUid
+      );
       console.error('[submitCloudMove] Authoritative retry updateDoc rejected:', {
+        diag,
         matchId: match.matchId,
         path,
         selfUid,
@@ -2619,7 +2705,7 @@ export async function submitCloudMove(
         message: retryDetails.message,
         rawError: retryError,
       });
-      handleFirestoreError(enrichErrorWithCode(retryError), OperationType.UPDATE, path);
+      throwCodedMoveErrorWithDiag(retryError, diag, path);
     }
   }
 }
