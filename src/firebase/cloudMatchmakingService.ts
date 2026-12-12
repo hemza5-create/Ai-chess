@@ -430,35 +430,81 @@ export function mapMatchDocToRoomState(
   };
 }
 
-import 'dart:math';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_core/firebase_core.dart';
+export const createCloudRoom = onRequest(async (req, res) => {
+  try {
+    const auth = getAuth();
+    const currentUser = auth.currentUser;
+    
 
-Future<void> createChessMatch({
-  required String uid,
-  required String name,
-  required String country, // مثال: 'DZ' أو 'INTL'
-  required String platform, // 'android' | 'ios' | 'web' | 'desktop' | 'pwa'
-}) async {
-  final FirebaseFirestore db = FirebaseFirestore.instanceFor(
-    app: Firebase.app(),
-    databaseId: 'ai-chess-eu-west2',
-  );
-  final String matchId = db.collection('matches').doc().id;
+    if (!currentUser) {
+      throw createCodedCloudError('unauthenticated', 'Sign in required');
+    }
 
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-  final random = Random.secure();
-  String roomCode = '';
-  bool isUnique = false;
-  while (!isUnique) {
-    roomCode = List.generate(6, (_) => chars[random.nextInt(chars.length)]).join();
-    final codeDoc = await db.collection('roomCodes').doc(roomCode).get();
-    isUnique = !codeDoc.exists;
+    const { uid, name, country, platform } = req.body;
+    if (!uid || uid !== currentUser.uid) {
+      throw createCodedCloudError('permission-denied', 'User mismatch');
+    }
+
+    const db = getFirestore(app);
+    const batch = db.batch();
+
+    let roomCode = '';
+    let isUnique = false;
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+
+    while (!isUnique) {
+      roomCode = Array.from({ length: 6 }, () =>
+        chars.charAt(Math.floor(Math.random() * chars.length))
+      ).join('');
+
+      const codeRef = db.collection('codes').doc(roomCode);
+      const doc = await codeRef.get();
+      if (!doc.exists) {
+        isUnique = true;
+      }
+    }
+
+    const matchRef = db.collection('matches').doc();
+
+    const matchData = {
+      code: roomCode,
+      title: 'Chess Match',
+      timeControlId: '10+0',
+      isPrivate: false,
+      status: 'waiting',
+      createdById: uid,
+      whiteUid: uid,
+      whiteName: name,
+      whiteCountry: country,
+      whitePlatform: platform,
+      whiteElo: 0,
+      blackUid: '',
+      blackName: '',
+      blackCountry: '',
+      blackPlatform: '',
+      blackElo: 0,
+      fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+      turn: 'w',
+      whiteTimeMs: 600000,
+      blackTimeMs: 600000,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+      matchId: matchRef.id,
+      gameMode: 'ranked',
+      rated: false,
+      variant: 'standard',
+    };
+
+    batch.set(matchRef, matchData);
+    batch.set(db.collection('codes').doc(roomCode), { matchId: matchRef.id });
+
+    await batch.commit();
+
+    res.status(200).json({ status: 'success', matchId: matchRef.id, code: roomCode });
+  } catch (error: any) {
+    res.status(500).json({ status: 'error', code: error.code || 'unknown', message: error.message });
   }
-
-  final DocumentSnapshot userDoc = await db.collection('rankings').doc(uid).get();
-  int rawElo = 1200;
-  if (userDoc.exists) {
+  );
     final data = userDoc.data() as Map<String, dynamic>?;
     final eloVal = data?['elo'];
     if (eloVal is int && eloVal >= 400 && eloVal <= 3500) {
