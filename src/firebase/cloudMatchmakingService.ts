@@ -1,9 +1,12 @@
-
 import {
   doc,
   getDoc,
   setDoc,
   updateDoc,
+  onSnapshot,
+  query,
+  collection,
+  where,
 } from 'firebase/firestore';
 import { db } from './firebaseConfig';
 
@@ -45,4 +48,47 @@ export const fetchCloudMatchSnapshot = async (id: string) => {
   return docSnap.exists()
     ? (docSnap.data() as MatchmakingRequest)
     : null;
+};
+
+export const subscribeCloudWatch = (
+  id: string,
+  onData: (data: MatchmakingRequest | null) => void
+) => {
+  const docRef = doc(db, 'matchmaking', id);
+  return onSnapshot(docRef, (docSnap) => {
+    onData(docSnap.exists() ? (docSnap.data() as MatchmakingRequest) : null);
+  });
+};
+
+export const subscribeCloudPublicMatches = (
+  onData: (matches: MatchmakingRequest[]) => void
+) => {
+  const q = query(
+    collection(db, 'matchmaking'),
+    where('status', '==', 'searching')
+  );
+  return onSnapshot(q, (snapshot) => {
+    const matches: MatchmakingRequest[] = [];
+    snapshot.forEach((docSnap) => {
+      matches.push(docSnap.data() as MatchmakingRequest);
+    });
+    onData(matches);
+  });
+};
+
+export const subscribeCloudQueue = (
+  playerId: string,
+  onData: (matches: MatchmakingRequest[]) => void
+) => {
+  const q = query(
+    collection(db, 'matchmaking'),
+    where('playerId', '==', playerId)
+  );
+  return onSnapshot(q, (snapshot) => {
+    const matches: MatchmakingRequest[] = [];
+    snapshot.forEach((docSnap) => {
+      matches.push(docSnap.data() as MatchmakingRequest);
+    });
+    onData(matches);
+  });
 };
