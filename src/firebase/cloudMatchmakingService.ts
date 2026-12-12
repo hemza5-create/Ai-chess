@@ -210,6 +210,10 @@ function calibrateFirestoreClockFromCommit(ts: unknown, localInitiatedMs: number
   }
 }
 
+export function calibrateClockFromKnownServerTimestamp(ts: unknown, localInitiatedMs: number): void {
+  calibrateFirestoreClockFromCommit(ts, localInitiatedMs);
+}
+
 export function extractNormalizedRoomCode(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -238,7 +242,7 @@ function toMs(ts: unknown): number {
   if (ts && typeof ts === 'object' && 'toMillis' in ts && typeof (ts as Timestamp).toMillis === 'function') {
     return (ts as Timestamp).toMillis();
   }
-  return getSynchronizedServerNowMs();
+  return 0;
 }
 
 export const CLOUD_WAITING_ROOM_IDLE_TTL_MS = 10 * 60_000;
@@ -305,6 +309,7 @@ export function isCloudMatchDocLive(
   if (!hasWhite && !hasBlack) return false;
 
   const lastActivityMs = Math.max(toMs(d.createdAt), toMs(d.updatedAt));
+  if (lastActivityMs === 0) return false;
   if (d.status === 'waiting') {
     if (hasWhite === hasBlack) return false;
     return nowMs - lastActivityMs <= CLOUD_WAITING_ROOM_IDLE_TTL_MS;
@@ -325,8 +330,9 @@ export function isCloudMatchDocLive(
 }
 
 function mapMatchDocToSummary(d: FirestoreMatchDoc): OnlineRoomSummary {
-  const createdAt = toMs(d.createdAt);
-  const updatedAt = toMs(d.updatedAt ?? d.createdAt);
+  const nowFallback = getSynchronizedServerNowMs();
+  const createdAt = toMs(d.createdAt) || nowFallback;
+  const updatedAt = toMs(d.updatedAt ?? d.createdAt) || nowFallback;
   return {
     roomId: d.matchId,
     code: d.code,
@@ -492,6 +498,49 @@ async function getDocsPreferServer<T>(q: Query<T>) {
   }
 }
 
+function resolveAuthoritativeRankElo(data: Record<string, unknown> | undefined | null): number {
+  if (!data) return 1200;
+  const rawElo = Number(data.elo);
+  return Number.isInteger(rawElo) && rawElo >= 400 && rawElo <= 3500 ? rawElo : 1200;
+}
+
+function hasValidRankingSchemaFields(data: Record<string, unknown>, expectedUid: string): boolean {
+  const elo = data.elo;
+  const bestElo = data.bestElo;
+  const wins = data.wins;
+  const losses = data.losses;
+  const draws = data.draws;
+  const gamesPlayed = data.gamesPlayed;
+  const streak = data.streak;
+  return (
+    data.uid === expectedUid &&
+    typeof elo === 'number' &&
+    Number.isInteger(elo) &&
+    elo >= 400 &&
+    elo <= 3500 &&
+    typeof bestElo === 'number' &&
+    Number.isInteger(bestElo) &&
+    bestElo >= elo &&
+    bestElo <= 3500 &&
+    typeof wins === 'number' &&
+    Number.isInteger(wins) &&
+    wins >= 0 &&
+    typeof losses === 'number' &&
+    Number.isInteger(losses) &&
+    losses >= 0 &&
+    typeof draws === 'number' &&
+    Number.isInteger(draws) &&
+    draws >= 0 &&
+    typeof gamesPlayed === 'number' &&
+    Number.isInteger(gamesPlayed) &&
+    gamesPlayed === wins + losses + draws &&
+    typeof streak === 'number' &&
+    Number.isInteger(streak) &&
+    Boolean(data.createdAt && typeof data.createdAt === 'object') &&
+    (!('lastMatchId' in data) || (typeof data.lastMatchId === 'string' && data.lastMatchId.length >= 2))
+  );
+}
+
 async function fetchAuthoritativeElo(uid: string): Promise<number> {
   let timeoutId: ReturnType<typeof globalThis.setTimeout> | null = null;
   try {
@@ -503,10 +552,7 @@ async function fetchAuthoritativeElo(uid: string): Promise<number> {
       }),
     ]);
     if (typeof snapOrTimeout !== 'symbol' && snapOrTimeout.exists()) {
-      const rawElo = Number((snapOrTimeout.data() as Record<string, unknown>).elo);
-      if (Number.isFinite(rawElo) && rawElo >= 400 && rawElo <= 3500) {
-        return Math.round(rawElo);
-      }
+      return resolveAuthoritativeRankElo(snapOrTimeout.data() as Record<string, unknown>);
     }
   } catch {
     // Fallback to default starting Elo if ranking profile is not created yet
@@ -532,7 +578,7 @@ export async function ensureCloudRankingProfile(
 
   return withFirestoreRetry(OperationType.WRITE, path, async () => {
     const ref = doc(getDb(), 'rankings', uid);
-    const snap = await getDoc(ref);
+    const snap = await getDocPreferServer(ref);
     if (!snap.exists()) {
       await setDoc(ref, {
         uid,
@@ -567,24 +613,33 @@ export async function ensureCloudRankingProfile(
 
     const data = snap.data() as Record<string, unknown>;
     if (
-      data.displayName !== displayName ||
-      data.country !== country ||
-      data.platform !== platform
+      hasValidRankingSchemaFields(data, uid) &&
+      (data.displayName !== displayName ||
+        data.country !== country ||
+        data.platform !== platform)
     ) {
-      await updateDoc(ref, {
-        displayName,
-        country,
-        platform,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(ref, {
+          displayName,
+          country,
+          platform,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (updateErr) {
+        const details = extractCloudErrorDetails(updateErr);
+        if (details.code !== 'permission-denied') {
+          throw updateErr;
+        }
+        console.warn('[CloudProfile] Skipped ranking metadata sync due to legacy document constraints.');
+      }
     }
 
     return {
       playerId: playerIdentity.uid,
-      name: displayName,
-      country,
-      platform,
-      elo: Number(data.elo ?? 1200),
+      name: typeof data.displayName === 'string' && data.displayName ? data.displayName : displayName,
+      country: typeof data.country === 'string' && data.country ? data.country : country,
+      platform: typeof data.platform === 'string' && data.platform ? sanitizePlatform(data.platform) : platform,
+      elo: resolveAuthoritativeRankElo(data),
       bestElo: Number(data.bestElo ?? 1200),
       wins: Number(data.wins ?? 0),
       losses: Number(data.losses ?? 0),
@@ -1103,7 +1158,7 @@ function mapQueueTicketDoc(id: string, raw: Record<string, unknown>): CloudQueue
     status: raw.status === 'matched' ? 'matched' : 'searching',
     matchedMatchId: String(raw.matchedMatchId ?? ''),
     matchedByUid: String(raw.matchedByUid ?? ''),
-    updatedAtMs: toMs(raw.updatedAt),
+    updatedAtMs: toMs(raw.updatedAt) || getSynchronizedServerNowMs(),
   };
 }
 
@@ -1624,21 +1679,13 @@ export async function claimQueueCandidateAtomically(
             return null;
           }
 
-          const rawSelfElo = selfRankSnap.exists()
-            ? Number((selfRankSnap.data() as Record<string, unknown>).elo)
+          const selfElo = selfRankSnap.exists()
+            ? resolveAuthoritativeRankElo(selfRankSnap.data() as Record<string, unknown>)
             : 1200;
-          const selfElo =
-            Number.isFinite(rawSelfElo) && rawSelfElo >= 400 && rawSelfElo <= 3500
-              ? Math.round(rawSelfElo)
-              : 1200;
 
-          const rawCandElo = candRankSnap.exists()
-            ? Number((candRankSnap.data() as Record<string, unknown>).elo)
-            : Number(candData.elo ?? candidate.elo ?? 1200);
-          const candElo =
-            Number.isFinite(rawCandElo) && rawCandElo >= 400 && rawCandElo <= 3500
-              ? Math.round(rawCandElo)
-              : 1200;
+          const candElo = candRankSnap.exists()
+            ? resolveAuthoritativeRankElo(candRankSnap.data() as Record<string, unknown>)
+            : 1200;
 
           const candTimeControlRaw = String(candData.timeControlId ?? candidate.timeControlId ?? '5+0') as OnlineTimeControlId;
           const timeControlId: OnlineTimeControlId =
@@ -1962,13 +2009,9 @@ export async function startCloudQueueSearch(
             tx.get(ticketRef),
             tx.get(rankingRef),
           ]);
-          const liveEloRaw = rankSnap.exists()
-            ? Number((rankSnap.data() as Record<string, unknown>).elo)
+          const liveElo = rankSnap.exists()
+            ? resolveAuthoritativeRankElo(rankSnap.data() as Record<string, unknown>)
             : 1200;
-          const liveElo =
-            Number.isFinite(liveEloRaw) && liveEloRaw >= 400 && liveEloRaw <= 3500
-              ? Math.round(liveEloRaw)
-              : 1200;
 
           if (existingSnap.exists()) {
             const prev = existingSnap.data() as Record<string, unknown>;
@@ -2213,11 +2256,9 @@ async function joinCloudMatchDocument(
         return 'room_full_or_started';
       }
 
-      const rawElo = rankSnap.exists()
-        ? Number((rankSnap.data() as Record<string, unknown>).elo)
+      const authoritativeElo = rankSnap.exists()
+        ? resolveAuthoritativeRankElo(rankSnap.data() as Record<string, unknown>)
         : 1200;
-      const authoritativeElo =
-        Number.isFinite(rawElo) && rawElo >= 400 && rawElo <= 3500 ? Math.round(rawElo) : 1200;
 
       if (current.whiteUid === '') {
         tx.update(matchRef, {
@@ -2477,33 +2518,23 @@ const EXPECTED_MATCH_DOC_KEYS = [
 
 const RULE_FEN_RE = /^[pnbrqkPNBRQK1-8/]+ [wb] (-|K?Q?k?q?) (-|[a-h][36]) [0-9]+ [0-9]+$/;
 
-function diagnoseMatchMoveRejection(
-  serverDoc: Record<string, unknown>,
-  payload: Record<string, unknown>,
-  selfUid: string
-): string {
+function diagnoseMatchDocSchemaProblems(serverDoc: Record<string, unknown>): string[] {
   const keys = Object.keys(serverDoc);
   const expectedSet = new Set<string>(EXPECTED_MATCH_DOC_KEYS);
   const missing = EXPECTED_MATCH_DOC_KEYS.filter((k) => !(k in serverDoc));
   const extra = keys.filter((k) => !expectedSet.has(k));
-  const merged: Record<string, unknown> = { ...serverDoc, ...payload };
   const problems: string[] = [];
 
   if (missing.length > 0) problems.push(`miss:${missing.slice(0, 2).join(',')}`);
   if (extra.length > 0) problems.push(`ext:${extra.slice(0, 2).join(',')}`);
-  if (serverDoc.status !== 'playing') problems.push(`st:${String(serverDoc.status)}`);
-  const side =
-    selfUid === serverDoc.whiteUid ? 'w' : selfUid === serverDoc.blackUid ? 'b' : 'none';
-  if (side !== serverDoc.turn) problems.push(`side:${side}!=${String(serverDoc.turn)}`);
-  if (typeof merged.fen !== 'string' || !RULE_FEN_RE.test(merged.fen)) problems.push('fen');
-  if (typeof merged.title !== 'string' || merged.title.length < 1 || merged.title.length > 40) {
-    problems.push(`title:${typeof merged.title}:${String(merged.title ?? '').length}`);
+  if (typeof serverDoc.title !== 'string' || serverDoc.title.length < 1 || serverDoc.title.length > 80) {
+    problems.push(`title:${typeof serverDoc.title}:${String(serverDoc.title ?? '').length}`);
   }
-  if (typeof merged.code !== 'string' || !/^[A-Z0-9]{6}$/.test(merged.code)) {
-    problems.push(`code:${String(merged.code ?? '')}`);
+  if (typeof serverDoc.code !== 'string' || !/^[A-Z0-9]{6}$/.test(serverDoc.code)) {
+    problems.push(`code:${String(serverDoc.code ?? '')}`);
   }
-  if (!(String(merged.timeControlId ?? '') in ONLINE_TIME_CONTROLS)) {
-    problems.push(`tc:${String(merged.timeControlId ?? '')}`);
+  if (!(String(serverDoc.timeControlId ?? '') in ONLINE_TIME_CONTROLS)) {
+    problems.push(`tc:${String(serverDoc.timeControlId ?? '')}`);
   }
   if (typeof serverDoc.whiteTimeMs !== 'number' || typeof serverDoc.blackTimeMs !== 'number') {
     problems.push(`clkT:${typeof serverDoc.whiteTimeMs}/${typeof serverDoc.blackTimeMs}`);
@@ -2514,6 +2545,25 @@ function diagnoseMatchMoveRejection(
   if (!serverDoc.createdAt || typeof serverDoc.createdAt !== 'object') {
     problems.push(`cAt:${typeof serverDoc.createdAt}`);
   }
+  if (!serverDoc.updatedAt || typeof serverDoc.updatedAt !== 'object') {
+    problems.push(`uAt:${typeof serverDoc.updatedAt}`);
+  }
+  return problems;
+}
+
+function diagnoseMatchMoveRejection(
+  serverDoc: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  selfUid: string
+): string {
+  const merged: Record<string, unknown> = { ...serverDoc, ...payload };
+  const problems = diagnoseMatchDocSchemaProblems(serverDoc);
+
+  if (serverDoc.status !== 'playing') problems.push(`st:${String(serverDoc.status)}`);
+  const side =
+    selfUid === serverDoc.whiteUid ? 'w' : selfUid === serverDoc.blackUid ? 'b' : 'none';
+  if (side !== serverDoc.turn) problems.push(`side:${side}!=${String(serverDoc.turn)}`);
+  if (typeof merged.fen !== 'string' || !RULE_FEN_RE.test(merged.fen)) problems.push('fen');
   if (merged.winner !== '' && merged.status === 'playing') problems.push(`win:${String(merged.winner)}`);
   if (merged.endReason !== '' && merged.status === 'playing') problems.push(`end:${String(merged.endReason)}`);
   if (merged.drawOfferBy !== '') problems.push(`drw:${String(merged.drawOfferBy)}`);
@@ -2631,19 +2681,15 @@ export async function submitCloudMove(
     }
 
     if (current.status !== 'playing') {
-      handleFirestoreError(
-        createCodedCloudError(
-          'CHESS_MATCH_NOT_PLAYING',
-          `Match is not currently active (status=${current.status}).`
-        ),
-        OperationType.UPDATE,
-        path
+      throw createCodedCloudError(
+        'CHESS_MATCH_NOT_PLAYING',
+        `Match is not currently active (status=${current.status}).`
       );
     }
 
     const activeUid = current.turn === 'w' ? current.whiteUid : current.blackUid;
     if (activeUid !== selfUid) {
-      console.error('[submitCloudMove] Turn/UID mismatch on server doc:', {
+      console.warn('[submitCloudMove] Turn/UID mismatch on server doc:', {
         matchId: match.matchId,
         selfUid,
         serverTurn: current.turn,
@@ -2651,23 +2697,15 @@ export async function submitCloudMove(
         serverBlackUid: current.blackUid,
         serverMoveCount: current.moveCount,
       });
-      handleFirestoreError(
-        createCodedCloudError(
-          'CHESS_NOT_YOUR_TURN',
-          `Not your turn to move (turn=${current.turn}).`
-        ),
-        OperationType.UPDATE,
-        path
+      throw createCodedCloudError(
+        'CHESS_NOT_YOUR_TURN',
+        `Not your turn to move (turn=${current.turn}).`
       );
     }
 
     const freshBuilt = buildCloudMoveUpdatePayload(current, from, to, promotion, elapsedMs);
     if (!freshBuilt) {
-      handleFirestoreError(
-        createCodedCloudError('ILLEGAL_MOVE', 'Illegal move against latest board state.'),
-        OperationType.UPDATE,
-        path
-      );
+      throw createCodedCloudError('ILLEGAL_MOVE', 'Illegal move against latest board state.');
     }
 
     try {
@@ -2713,29 +2751,55 @@ export async function submitCloudMove(
 export async function offerOrRespondCloudDraw(
   matchId: string,
   action: { type: 'offer'; side: 'w' | 'b' } | { type: 'respond'; accept: boolean }
-): Promise<void> {
+): Promise<boolean> {
+  const selfUid = requireSignedInUid();
   const path = `matches/${matchId}`;
-  await withFirestoreRetry(OperationType.UPDATE, path, async () => {
-    const matchRef = doc(getDb(), 'matches', matchId);
-    if (action.type === 'offer') {
-      await updateDoc(matchRef, {
-        drawOfferBy: action.side,
-        updatedAt: serverTimestamp(),
-      });
-    } else if (action.accept) {
-      await updateDoc(matchRef, {
-        status: 'finished',
-        winner: 'draw',
-        endReason: 'draw_agreement',
+  return withFirestoreRetry(OperationType.UPDATE, path, async () => {
+    const currentDb = getDb();
+    const matchRef = doc(currentDb, 'matches', matchId);
+    return runTransaction(currentDb, async (tx) => {
+      const snap = await tx.get(matchRef);
+      if (!snap.exists()) return false;
+      const current = snap.data() as FirestoreMatchDoc;
+      if (current.status !== 'playing') return false;
+
+      const actualSide: 'w' | 'b' | null =
+        current.whiteUid === selfUid ? 'w' : current.blackUid === selfUid ? 'b' : null;
+      if (!actualSide) return false;
+      const oppSide: 'w' | 'b' = actualSide === 'w' ? 'b' : 'w';
+
+      if (action.type === 'offer') {
+        if (current.drawOfferBy === actualSide) return true;
+        tx.update(matchRef, {
+          drawOfferBy: actualSide,
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      }
+
+      if (action.accept) {
+        if (current.drawOfferBy !== oppSide) {
+          return false;
+        }
+        tx.update(matchRef, {
+          status: 'finished',
+          winner: 'draw',
+          endReason: 'draw_agreement',
+          drawOfferBy: '',
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      }
+
+      if (!current.drawOfferBy) {
+        return false;
+      }
+      tx.update(matchRef, {
         drawOfferBy: '',
         updatedAt: serverTimestamp(),
       });
-    } else {
-      await updateDoc(matchRef, {
-        drawOfferBy: '',
-        updatedAt: serverTimestamp(),
-      });
-    }
+      return true;
+    });
   });
 }
 
@@ -2747,7 +2811,8 @@ export interface CloudResignResult {
 export async function resignCloudMatch(
   matchId: string,
   resigningSide: 'w' | 'b',
-  endReason: 'resignation' | 'abandoned' = 'resignation'
+  endReason: 'resignation' | 'abandoned' = 'resignation',
+  options?: { suppressPermissionDeniedLog?: boolean }
 ): Promise<CloudResignResult> {
   if (!matchId) return { ok: false };
   if (!auth.currentUser && typeof auth.authStateReady === 'function') {
@@ -2833,8 +2898,15 @@ export async function resignCloudMatch(
         if (afterData.status === 'finished') {
           return { ok: false, authoritativeMatch: afterData };
         }
+        if (options?.suppressPermissionDeniedLog && retryDetails.code === 'permission-denied') {
+          console.warn('[resignCloudMatch] Background resign/abandon skipped due to permission-denied:', matchId);
+          return { ok: false };
+        }
         handleFirestoreError(enrichErrorWithCode(retryError), OperationType.UPDATE, path);
       }
+    }
+    if (options?.suppressPermissionDeniedLog && details.code === 'permission-denied') {
+      return { ok: false };
     }
     handleFirestoreError(enrichErrorWithCode(error), OperationType.UPDATE, path);
   }
@@ -2844,7 +2916,8 @@ export async function claimCloudTimeout(
   matchId: string,
   timedOutSide: 'w' | 'b',
   _whiteTimeMs?: number,
-  _blackTimeMs?: number
+  _blackTimeMs?: number,
+  options?: { suppressPermissionDeniedLog?: boolean }
 ): Promise<boolean> {
   if (!matchId) return false;
   if (!auth.currentUser && typeof auth.authStateReady === 'function') {
@@ -2894,10 +2967,26 @@ export async function claimCloudTimeout(
       if (latest.status !== 'playing' || latest.turn !== timedOutSide) {
         return false;
       }
+      const schemaProblems = diagnoseMatchDocSchemaProblems(latest as unknown as Record<string, unknown>);
       const lastUpdateMs = toMs(latest.updatedAt);
       const activeClockMs = timedOutSide === 'w' ? latest.whiteTimeMs : latest.blackTimeMs;
-      const estimatedElapsedMs = lastUpdateMs > 0 ? getSynchronizedServerNowMs() - lastUpdateMs : 0;
-      if (lastUpdateMs === 0 || estimatedElapsedMs < activeClockMs + 10_000) {
+      if (schemaProblems.length === 0) {
+        // Server doc passed schema checks, so Firestore rejected ONLY because server request.time hasn't passed updatedAt + activeClockMs - 5000.
+        // Clamp local synchronized server clock below the earliest eligible timeout instant so the display clock recovers cleanly.
+        if (lastUpdateMs > 0 && Number.isFinite(activeClockMs)) {
+          const maxServerNowMs = lastUpdateMs + Math.max(0, activeClockMs - 5_500);
+          const localNowMs = Date.now();
+          if (getSynchronizedServerNowMs(localNowMs) > maxServerNowMs) {
+            firestoreClockOffsetMs = maxServerNowMs - localNowMs;
+          }
+        }
+        return false;
+      }
+      if (options?.suppressPermissionDeniedLog) {
+        console.warn('[claimCloudTimeout] Background timeout cleanup rejected by server rules:', {
+          matchId,
+          schemaProblems,
+        });
         return false;
       }
     }
@@ -3215,7 +3304,7 @@ async function closeSingleStaleOwnMatch(
   if (!isParticipant && !isCreator) return;
 
   const lastActivityMs = Math.max(toMs(m.createdAt), toMs(m.updatedAt));
-  const ageMs = Math.max(0, nowMs - lastActivityMs);
+  const ageMs = lastActivityMs > 0 ? Math.max(0, nowMs - lastActivityMs) : Number.MAX_SAFE_INTEGER;
 
   const shouldCloseFinished = m.status === 'finished' && isParticipant;
   const shouldCloseWaiting =
@@ -3263,41 +3352,52 @@ async function closeSingleStaleOwnMatch(
     const activeClockMs = m.turn === 'b' ? m.blackTimeMs : m.whiteTimeMs;
     if (Number.isFinite(activeClockMs) && activeClockMs - ageMs < -CLOUD_PLAYING_ROOM_CLOCK_GRACE_MS) {
       const timedOutSide: 'w' | 'b' = m.turn === 'b' ? 'b' : 'w';
-      const claimed = await claimCloudTimeout(m.matchId, timedOutSide).catch(() => false);
+      const claimed = await claimCloudTimeout(m.matchId, timedOutSide, undefined, undefined, {
+        suppressPermissionDeniedLog: true,
+      }).catch(() => false);
       const latestDoc = await fetchLatestCloudMatchDoc(m.matchId).catch(() => null);
-      if (!latestDoc || latestDoc.status !== 'finished') {
-        if (!claimed) return;
+      if (latestDoc?.status === 'finished' || claimed) {
+        const targetFinished: FirestoreMatchDoc =
+          latestDoc?.status === 'finished'
+            ? latestDoc
+            : {
+                ...m,
+                status: 'finished',
+                winner: timedOutSide === 'w' ? 'b' : 'w',
+                endReason: 'timeout',
+                whiteTimeMs: timedOutSide === 'w' ? 0 : m.whiteTimeMs,
+                blackTimeMs: timedOutSide === 'b' ? 0 : m.blackTimeMs,
+              };
+        await commitCloudMatchRating(targetFinished, selfUid).catch(() => undefined);
+        await deleteFinishedCloudMatchWhenReady(targetFinished, selfUid);
+        return;
       }
-      const targetFinished: FirestoreMatchDoc = latestDoc?.status === 'finished'
-        ? latestDoc
-        : {
-            ...m,
-            status: 'finished',
-            winner: timedOutSide === 'w' ? 'b' : 'w',
-            endReason: 'timeout',
-            whiteTimeMs: timedOutSide === 'w' ? 0 : m.whiteTimeMs,
-            blackTimeMs: timedOutSide === 'b' ? 0 : m.blackTimeMs,
-          };
-      await commitCloudMatchRating(targetFinished, selfUid).catch(() => undefined);
-      await deleteFinishedCloudMatchWhenReady(targetFinished, selfUid);
-      return;
     }
 
     const mySide: 'w' | 'b' = m.whiteUid === selfUid ? 'w' : 'b';
-    const resignRes = await resignCloudMatch(m.matchId, mySide, 'abandoned').catch(
-      (): CloudResignResult => ({ ok: false })
-    );
-    if (!resignRes.ok && !resignRes.authoritativeMatch) {
+    const resignRes = await resignCloudMatch(m.matchId, mySide, 'abandoned', {
+      suppressPermissionDeniedLog: true,
+    }).catch((): CloudResignResult => ({ ok: false }));
+    if (resignRes.ok || resignRes.authoritativeMatch) {
+      const finishedDoc: FirestoreMatchDoc = resignRes.authoritativeMatch ?? {
+        ...m,
+        status: 'finished',
+        winner: mySide === 'w' ? 'b' : 'w',
+        endReason: 'abandoned',
+      };
+      await commitCloudMatchRating(finishedDoc, selfUid).catch(() => undefined);
+      await deleteFinishedCloudMatchWhenReady(finishedDoc, selfUid);
       return;
     }
-    const finishedDoc: FirestoreMatchDoc = resignRes.authoritativeMatch ?? {
-      ...m,
-      status: 'finished',
-      winner: mySide === 'w' ? 'b' : 'w',
-      endReason: 'abandoned',
-    };
-    await commitCloudMatchRating(finishedDoc, selfUid).catch(() => undefined);
-    await deleteFinishedCloudMatchWhenReady(finishedDoc, selfUid);
+
+    // Final cleanup for orphaned/legacy playing rooms idle > 1 hour that cannot be settled via update
+    if (ageMs >= 3_600_000) {
+      await deleteDoc(doc(getDb(), 'matches', m.matchId)).catch(() => undefined);
+      if (m.code && /^[A-Z0-9]{6}$/.test(m.code)) {
+        await deleteDoc(doc(getDb(), 'roomCodes', m.code)).catch(() => undefined);
+      }
+      await removeRealtimeRoomNode(m.matchId).catch(() => undefined);
+    }
   }
 }
 

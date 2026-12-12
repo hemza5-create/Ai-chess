@@ -19,7 +19,7 @@ interface ChessPieceSvgProps {
   className?: string;
 }
 
-export const ChessPieceSvg: React.FC<ChessPieceSvgProps> = ({ piece, className = 'w-full h-full' }) => {
+const ChessPieceSvgInner: React.FC<ChessPieceSvgProps> = ({ piece, className = 'w-full h-full' }) => {
   const uid = useId().replace(/:/g, '');
   const isWhite = piece.startsWith('w');
   const whiteGradId = `chess-w-${uid}`;
@@ -29,8 +29,8 @@ export const ChessPieceSvg: React.FC<ChessPieceSvgProps> = ({ piece, className =
   const stroke = isWhite ? '#090D16' : '#020617';
   const detailStroke = isWhite ? '#1E293B' : '#F8FAFC';
   const outerFilterClass = isWhite
-    ? 'drop-shadow-[0_2px_2.5px_rgba(2,6,23,0.58)]'
-    : 'drop-shadow-[0_0_1.35px_rgba(248,250,252,0.72)] drop-shadow-[0_2px_3px_rgba(0,0,0,0.78)]';
+    ? 'drop-shadow-[0_1.5px_2px_rgba(2,6,23,0.45)]'
+    : 'drop-shadow-[0_1.5px_2px_rgba(0,0,0,0.6)]';
 
   const type = piece[1];
 
@@ -199,3 +199,5 @@ export const ChessPieceSvg: React.FC<ChessPieceSvgProps> = ({ piece, className =
     </svg>
   );
 };
+
+export const ChessPieceSvg = React.memo(ChessPieceSvgInner);

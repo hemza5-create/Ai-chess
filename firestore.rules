@@ -66,7 +66,7 @@ service cloud.firestore {
     }
 
     function isValidRoomTitle(val) {
-      return val is string && val.size() >= 1 && val.size() <= 40;
+      return val is string && val.size() >= 1 && val.size() <= 80;
     }
 
     function isValidTimeControl(val) {
@@ -118,8 +118,13 @@ service cloud.firestore {
     }
 
     function expectedElo(uid) {
-      return exists(/databases/$(database)/documents/rankings/$(uid))
-        ? get(/databases/$(database)/documents/rankings/$(uid)).data.elo
+      let rankPath = /databases/$(database)/documents/rankings/$(uid);
+      return exists(rankPath)
+        && 'elo' in get(rankPath).data
+        && get(rankPath).data.elo is int
+        && get(rankPath).data.elo >= 400
+        && get(rankPath).data.elo <= 3500
+        ? get(rankPath).data.elo
         : 1200;
     }
 
@@ -225,12 +230,12 @@ service cloud.firestore {
         && data.whiteUid is string && data.whiteUid.size() <= 128
         && data.whiteName is string && data.whiteName.size() <= 32
         && data.whiteCountry is string && data.whiteCountry.size() <= 8
-        && isValidPlatform(data.whitePlatform)
+        && ((data.whiteUid == '' && data.whitePlatform == '') || isValidPlatform(data.whitePlatform))
         && data.whiteElo is number && data.whiteElo >= 0 && data.whiteElo <= 3500
         && data.blackUid is string && data.blackUid.size() <= 128
         && data.blackName is string && data.blackName.size() <= 32
         && data.blackCountry is string && data.blackCountry.size() <= 8
-        && isValidPlatform(data.blackPlatform)
+        && ((data.blackUid == '' && data.blackPlatform == '') || isValidPlatform(data.blackPlatform))
         && data.blackElo is number && data.blackElo >= 0 && data.blackElo <= 3500
         && isValidFenFormat(data.fen)
         && data.turn is string && data.turn.size() == 1 && data.turn in ['w', 'b']
@@ -693,7 +698,10 @@ service cloud.firestore {
       }
 
       function isValidTimeoutClaim() {
-        let elapsedPlusGraceMs = (request.time.toMillis() - existing().updatedAt.toMillis()) + 5000;
+        let hasTimestamp = existing().updatedAt is timestamp;
+        let elapsedPlusGraceMs = hasTimestamp
+          ? (request.time.toMillis() - existing().updatedAt.toMillis()) + 5000
+          : 0;
         let timedOutWhite = existing().turn == 'w'
           && incoming().winner == 'b'
           && incoming().whiteTimeMs == 0
@@ -704,7 +712,8 @@ service cloud.firestore {
           && incoming().blackTimeMs == 0
           && incoming().whiteTimeMs == existing().whiteTimeMs
           && elapsedPlusGraceMs >= existing().blackTimeMs;
-        return existing().status == 'playing'
+        return hasTimestamp
+          && existing().status == 'playing'
           && incoming().status == 'finished'
           && isParticipant()
           && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -763,6 +772,11 @@ service cloud.firestore {
         isSignedIn() && (
           (existing().status == 'waiting' && existing().createdByUid == request.auth.uid)
           || (existing().status == 'finished' && (existing().whiteUid == request.auth.uid || existing().blackUid == request.auth.uid))
+          || (existing().status == 'playing'
+              && (existing().whiteUid == request.auth.uid || existing().blackUid == request.auth.uid)
+              && (!('updatedAt' in existing().keys())
+                  || !(existing().updatedAt is timestamp)
+                  || request.time >= existing().updatedAt + duration.value(3600, 's')))
         )
       ) || isAdmin();
 

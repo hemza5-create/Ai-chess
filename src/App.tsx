@@ -42,7 +42,6 @@ import { getExclusiveLiveRoomId } from './firebase/firebaseApp.ts';
 import { WavingAlgeriaFlagBackdrop } from './components/WavingAlgeriaFlagBackdrop.tsx';
 import { useFirebase } from './firebase/FirebaseContext.tsx';
 import { useLanguage } from './i18n/LanguageContext.tsx';
-import type { TranslationDictionary } from './i18n/translations.ts';
 import { playMoveTapSound, unlockAudioContext } from './utils/soundEffects.ts';
 import {
   localStockfishEngine,
@@ -53,10 +52,8 @@ import {
   buildApiUrl,
   checkRemoteServerHealth,
   ensureClientFirstRunDefaults,
-  getAuthorizedClientHeaders,
   getStoredExternalServerId,
   getStoredExternalServerUrl,
-  isCapacitorNativeRuntime,
   saveExternalServerId,
   saveExternalServerUrl,
   useOnlineStatus,
@@ -68,34 +65,6 @@ import type {
   MoveRecord,
   StockfishAnalysisResult,
 } from './types/chess.ts';
-
-async function parseJsonResponse<T>(
-  res: Response,
-  fallbackError: string,
-  t: TranslationDictionary
-): Promise<T> {
-  const rawText = await res.text();
-  if (!rawText.trim()) {
-    throw new Error(t.emptyServerResponse(fallbackError, res.status));
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    if (isCapacitorNativeRuntime() || rawText.trimStart().startsWith('<')) {
-      throw new Error(t.cloudFeatureRequiresServer);
-    }
-    throw new Error(t.invalidServerJson(res.status));
-  }
-  if (!res.ok) {
-    const errMsg =
-      parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
-        ? (parsed as { error: string }).error
-        : fallbackError;
-    throw new Error(errMsg);
-  }
-  return parsed as T;
-}
 
 export default function App() {
   const { language, meta, t } = useLanguage();
@@ -189,15 +158,6 @@ export default function App() {
     useState<LocalEngineVerificationResult | null>(null);
   const [isVerifyingEngine, setIsVerifyingEngine] = useState<boolean>(false);
 
-  // Gemini Explanation & Browser Speech Synthesis State (on-demand toggle)
-  const [voiceCoachEnabled, setVoiceCoachEnabled] = useState<boolean>(false);
-  const [explanationText, setExplanationText] = useState<string | null>(null);
-  const [isGeneratingExplanation, setIsGeneratingExplanation] = useState<boolean>(false);
-  const [isPlayingAudio, setIsPlayingAudio] = useState<boolean>(false);
-  const [voiceError, setVoiceError] = useState<string | null>(null);
-  const [autoSpeak, setAutoSpeak] = useState<boolean>(false);
-  const autoSpeakPendingRef = useRef<boolean>(false);
-
   // Hidden AI_CHESS portal & shared in-memory Key Vault admin session
   const [showDeveloperPortal, setShowDeveloperPortal] = useState<boolean>(false);
   const [showHeaderAuthModal, setShowHeaderAuthModal] = useState<boolean>(false);
@@ -242,104 +202,11 @@ export default function App() {
     [activeWorkspaceTab, isLiveMatchLocked, requestWorkspaceTab]
   );
 
-  const speechSupported =
-    typeof window !== 'undefined' &&
-    'speechSynthesis' in window &&
-    typeof window.SpeechSynthesisUtterance === 'function';
-
-  const stopAudioPlayback = useCallback(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // ignore speech synthesis cancellation errors
-      }
-    }
-    setIsPlayingAudio(false);
-  }, []);
-
-  const speakExplanationText = useCallback(
-    (text: string) => {
-      stopAudioPlayback();
-      if (!speechSupported || !text.trim()) {
-        return;
-      }
-      try {
-        const utterance = new window.SpeechSynthesisUtterance(text);
-        utterance.lang = meta.locale;
-        utterance.onend = () => setIsPlayingAudio(false);
-        utterance.onerror = () => {
-          setIsPlayingAudio(false);
-        };
-        setIsPlayingAudio(true);
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        setIsPlayingAudio(false);
-      }
-    },
-    [meta.locale, speechSupported, stopAudioPlayback]
-  );
-
-  // Run Gemini Text Explanation + Browser Speech Playback
-  const triggerExplainAndSpeak = useCallback(
-    async (
-      targetAnalysis: StockfishAnalysisResult,
-      moveCtx: { san: string; uci: string } | null
-    ) => {
-      setVoiceError(null);
-      const explainUrl = buildApiUrl(API_ROUTES.explain, externalServerUrl);
-      if (!isOnline || !explainUrl) {
-        setVoiceError(t.voiceCloudRequired);
-        return;
-      }
-
-      setIsGeneratingExplanation(true);
-      try {
-        const authHeaders = await getAuthorizedClientHeaders(externalServerUrl, externalServerId);
-        const expRes = await fetch(explainUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...authHeaders,
-          },
-          body: JSON.stringify({
-            fen: targetAnalysis.fen,
-            lastMoveSan: moveCtx?.san,
-            lastMoveUci: moveCtx?.uci,
-            bestMoveSan: targetAnalysis.bestMoveSan,
-            bestMoveUci: targetAnalysis.bestMove,
-            evaluationLabel: targetAnalysis.evaluationLabel,
-            turn: targetAnalysis.turn,
-            topLineSan: targetAnalysis.lines[0]?.pvSan ?? [],
-            playerElo,
-            language,
-          }),
-        });
-        const expData = await parseJsonResponse<{ explanation: string }>(
-          expRes,
-          t.voiceExplainFailed,
-          t
-        );
-
-        const text = expData.explanation;
-        setExplanationText(text);
-        speakExplanationText(text);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : t.voiceGenericError;
-        setVoiceError(msg);
-      } finally {
-        setIsGeneratingExplanation(false);
-      }
-    },
-    [externalServerId, externalServerUrl, isOnline, language, playerElo, speakExplanationText, t]
-  );
-
   // Run Stockfish 19 UCI analysis strictly locally via WebAssembly (or JS fallback)
   const runStockfishAnalysis = useCallback(
     async (
       targetFen: string,
-      depth: number,
-      moveCtxForSpeech: { san: string; uci: string } | null
+      depth: number
     ): Promise<StockfishAnalysisResult | null> => {
       const seqId = ++analyzeSeqRef.current;
 
@@ -370,17 +237,12 @@ export default function App() {
           return updated;
         });
 
-        if (autoSpeakPendingRef.current) {
-          autoSpeakPendingRef.current = false;
-          void triggerExplainAndSpeak(typed, moveCtxForSpeech);
-        }
         return typed;
       } catch (err) {
         if (analyzeSeqRef.current !== seqId) {
           return null;
         }
         setAnalysisError(err instanceof Error ? err.message : t.stockfishStartFailed);
-        autoSpeakPendingRef.current = false;
         return null;
       } finally {
         if (analyzeSeqRef.current === seqId) {
@@ -388,7 +250,7 @@ export default function App() {
         }
       }
     },
-    [autoDepthByElo, playerElo, t.stockfishStartFailed, triggerExplainAndSpeak]
+    [autoDepthByElo, playerElo, t.stockfishStartFailed]
   );
 
   const handleVerifyLocalEngine = useCallback(async () => {
@@ -472,17 +334,10 @@ export default function App() {
   // Initial Stockfish analysis & re-run on depth / Elo change
   useEffect(() => {
     const timer = globalThis.setTimeout(() => {
-      void runStockfishAnalysis(fen, searchDepth, null);
-    }, 150);
+      void runStockfishAnalysis(fen, searchDepth);
+    }, 35);
     return () => globalThis.clearTimeout(timer);
   }, [searchDepth, playerElo, autoDepthByElo]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Cleanup audio playback on unmount
-  useEffect(() => {
-    return () => {
-      stopAudioPlayback();
-    };
-  }, [stopAudioPlayback]);
 
   // Commit a move onto the digital board
   const commitSynchronizedMove = useCallback(
@@ -527,16 +382,13 @@ export default function App() {
           ...prev,
         ]);
 
-        if (voiceCoachEnabled && autoSpeak) {
-          autoSpeakPendingRef.current = true;
-        }
-        void runStockfishAnalysis(nextFen, searchDepth, { san: move.san, uci });
+        void runStockfishAnalysis(nextFen, searchDepth);
         return true;
       } catch {
         return false;
       }
     },
-    [autoSpeak, meta.locale, runStockfishAnalysis, searchDepth, voiceCoachEnabled]
+    [meta.locale, runStockfishAnalysis, searchDepth]
   );
 
   const handleResetAll = () => {
@@ -545,9 +397,7 @@ export default function App() {
     setFen(fresh.fen());
     setLastMove(null);
     setMoveHistory([]);
-    setExplanationText(null);
-    stopAudioPlayback();
-    void runStockfishAnalysis(fresh.fen(), searchDepth, null);
+    void runStockfishAnalysis(fresh.fen(), searchDepth);
   };
 
   const handleUndoMove = () => {
@@ -557,7 +407,7 @@ export default function App() {
     setFen(nextFen);
     setLastMove(null);
     setMoveHistory((prev) => prev.slice(1));
-    void runStockfishAnalysis(nextFen, searchDepth, null);
+    void runStockfishAnalysis(nextFen, searchDepth);
   };
 
   const applyCustomFen = useCallback(
@@ -570,7 +420,7 @@ export default function App() {
         setLastMove(null);
         setMoveHistory([]);
         if (!skipAnalysis) {
-          void runStockfishAnalysis(canonical, searchDepth, null);
+          void runStockfishAnalysis(canonical, searchDepth);
         }
         return true;
       } catch {
@@ -666,12 +516,9 @@ export default function App() {
       }
 
       // 3. Flush only Stockfish's transient in-RAM hash table (worker & engine files stay intact)
-      // and reset transient UI audio/text buffers.
+      // and reset transient analysis errors.
       localStockfishEngine.clearCache();
-      setVoiceError(null);
       setAnalysisError(null);
-      setExplanationText(null);
-      stopAudioPlayback();
 
       setCacheNotice(
         clearedCount > 0 ? t.cacheClearedCount(clearedCount) : t.cacheClearedSuccess
@@ -684,12 +531,15 @@ export default function App() {
         setCacheNotice(null);
       }, 4000);
     }
-  }, [stopAudioPlayback, t]);
+  }, [t]);
 
   return (
     <div className="relative min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
       {/* Full-Height Vertical Background Artwork */}
-      <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden" aria-hidden="true">
+      <div
+        className="fixed inset-0 z-0 pointer-events-none overflow-hidden transform-gpu will-change-transform"
+        aria-hidden="true"
+      >
         <img
           src="/assets/aistudio/FB_IMG_1795486450572_eb120a57.jpg"
           alt=""
@@ -701,26 +551,26 @@ export default function App() {
       {/* Empty Fixed Black Top Bar */}
       <header
         aria-hidden="true"
-        className="fixed top-0 inset-x-0 z-40 h-12 sm:h-14 bg-black border-b border-neutral-800 shadow-[0_8px_24px_-8px_rgba(0,0,0,0.85)]"
+        className="fixed top-0 inset-x-0 z-40 app-header-bar bg-black border-b border-neutral-800 shadow-[0_8px_24px_-8px_rgba(0,0,0,0.85)]"
       />
 
       {/* Main Workspace Container */}
       <main
-        className={`relative z-10 flex-1 w-full mx-auto px-2 sm:px-6 pt-16 sm:pt-18 pb-4 sm:pb-6 space-y-4 sm:space-y-6 ${
+        className={`relative z-10 flex-1 app-shell-container ${
           activeWorkspaceTab === 'online' ||
           activeWorkspaceTab === 'analyzer' ||
           activeWorkspaceTab === 'coach'
-            ? 'max-w-[1720px]'
-            : 'max-w-[1440px]'
+            ? ''
+            : 'app-shell-container--compact'
         }`}
       >
         {/* Unified Brand, Control & Protection Bar */}
         <section
           aria-label={t.tabAnalyzer}
-          className="relative z-20 rounded-2xl border border-slate-400/35 bg-[#0D1119]/35 backdrop-blur-md shadow-xl p-3 sm:p-4 space-y-3"
+          className="relative z-20 rounded-2xl border border-slate-400/35 bg-[#0D1119]/35 backdrop-blur-md shadow-xl app-control-card"
         >
           {/* Row 1: Logo & App Name + Engine Depth/Elo Summary */}
-          <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-6">
+          <div className="app-brand-row">
             <a
               href="#board-stage"
               onClick={handleBrandSecretTap}
@@ -735,20 +585,20 @@ export default function App() {
             </a>
 
             <div className="shrink-0 flex flex-wrap items-center gap-2 text-xs sm:text-sm font-mono font-semibold text-slate-200" dir="ltr">
-              <span className="px-2.5 py-1 rounded-lg bg-slate-900/80 border border-slate-700/80 text-cyan-200">
+              <span className="px-2.5 py-1 rounded-lg bg-slate-900/80 border border-slate-700/80 text-cyan-200 tabular-nums">
                 Stockfish UCI · {t.depthShort} {searchDepth} · Elo {playerElo}
               </span>
             </div>
           </div>
 
           {/* Row 2: Protection, Language, Cache Controls + Quick Navigation */}
-          <div className="pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="app-actions-row">
+            <div className="app-actions-group">
               <button
                 type="button"
                 onClick={() => setShowDeveloperPortal(true)}
                 aria-label="AI_CHESS"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-mono font-bold rounded-lg border transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-mono font-bold rounded-lg border ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
                   isVaultAdminUnlocked
                     ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border-emerald-400/60'
                     : 'bg-slate-900/90 hover:bg-slate-800 text-slate-200 border-slate-700/80'
@@ -769,7 +619,7 @@ export default function App() {
                 onClick={() => void handleClearAppCache()}
                 disabled={isClearingCache || (activeWorkspaceTab === 'online' && isLiveMatchLocked)}
                 title={t.clearCacheTooltip}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-sm font-bold text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-sm font-bold text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 disabled:opacity-50 disabled:pointer-events-none rounded-lg ui-smooth whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {isClearingCache ? (
                   <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin" />
@@ -808,7 +658,7 @@ export default function App() {
                         fa: 'احراز هویت دو مرحله‌ای (2FA)',
                       }[language] ?? 'Two-Factor Authentication (2FA)')
                     }
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-bold rounded-lg border transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-bold rounded-lg border ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
                       enrolledMfaFactors.length > 0
                         ? 'text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/50'
                         : 'text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/50'
@@ -822,7 +672,7 @@ export default function App() {
                     disabled={authBusy || (activeWorkspaceTab === 'online' && isLiveMatchLocked)}
                     onClick={() => void signOutUser()}
                     title={firebaseUser.email || firebaseUser.displayName || 'Firebase Auth'}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-200 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-200 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:pointer-events-none rounded-lg ui-smooth whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5 text-rose-300 shrink-0" />
                     <span className="max-w-[120px] truncate">
@@ -835,7 +685,7 @@ export default function App() {
                   type="button"
                   disabled={!authReady || authBusy}
                   onClick={() => setShowHeaderAuthModal(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-200 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-200 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:pointer-events-none rounded-lg ui-smooth whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <LogIn className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
                   <span>
@@ -899,12 +749,12 @@ export default function App() {
           {/* Row 3: Workspace Mode Tabs */}
           <nav
             aria-label={t.tabAnalyzer}
-            className="pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5 sm:gap-2"
+            className="app-workspace-tabs"
           >
             <button
               type="button"
               onClick={() => requestWorkspaceTab('analyzer')}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
                 activeWorkspaceTab === 'analyzer'
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
                   : activeWorkspaceTab === 'online' && isLiveMatchLocked
@@ -923,7 +773,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => requestWorkspaceTab('coach')}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
                 activeWorkspaceTab === 'coach'
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
                   : activeWorkspaceTab === 'online' && isLiveMatchLocked
@@ -942,7 +792,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => requestWorkspaceTab('puzzles')}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
                 activeWorkspaceTab === 'puzzles'
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
                   : activeWorkspaceTab === 'online' && isLiveMatchLocked
@@ -961,7 +811,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => requestWorkspaceTab('traps')}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
                 activeWorkspaceTab === 'traps'
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
                   : activeWorkspaceTab === 'online' && isLiveMatchLocked
@@ -980,7 +830,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => requestWorkspaceTab('tactics')}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
                 activeWorkspaceTab === 'tactics'
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
                   : activeWorkspaceTab === 'online' && isLiveMatchLocked
@@ -999,7 +849,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => requestWorkspaceTab('bestMove')}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
                 activeWorkspaceTab === 'bestMove'
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
                   : activeWorkspaceTab === 'online' && isLiveMatchLocked
@@ -1019,7 +869,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => requestWorkspaceTab('keyVault')}
-                className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
                   activeWorkspaceTab === 'keyVault'
                     ? 'bg-cyan-400 text-slate-950 shadow-sm'
                     : activeWorkspaceTab === 'online' && isLiveMatchLocked
@@ -1054,7 +904,7 @@ export default function App() {
             }
           }}
           onEngineUpdated={() => {
-            void runStockfishAnalysis(chessRef.current.fen(), searchDepth, null);
+            void runStockfishAnalysis(chessRef.current.fen(), searchDepth);
           }}
           onOpenDeveloperPortal={() => setShowDeveloperPortal(true)}
         />
@@ -1098,24 +948,24 @@ export default function App() {
         )}
 
         {/* Online Multiplayer Quick Entry Banner */}
-        <div className="max-w-4xl mx-auto">
+        <div className="promo-banner-wrap">
           <div className="relative overflow-hidden rounded-2xl border border-slate-400/35 bg-[#111827]/30 backdrop-blur-sm shadow-2xl group">
             <img
               src="/assets/aistudio/1795736425245_8118926f.jpg"
               alt={t.brandName}
               onClick={() => setActiveWorkspaceTab('online')}
-              className="w-full aspect-video object-cover object-center block select-none cursor-pointer transition-transform duration-300 group-hover:scale-[1.01]"
+              className="promo-banner-img select-none cursor-pointer transition-transform duration-200 transform-gpu group-hover:scale-[1.01]"
             />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-24 sm:h-28 bg-gradient-to-t from-slate-950/80 via-slate-950/35 to-transparent"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-20 sm:h-28 bg-gradient-to-t from-slate-950/80 via-slate-950/35 to-transparent"
             />
-            <div className="absolute inset-x-0 bottom-3 sm:bottom-4 z-10 flex justify-center px-4">
+            <div className="absolute inset-x-0 bottom-2.5 sm:bottom-4 z-10 flex justify-center px-3 sm:px-4">
               <button
                 type="button"
                 data-testid="play-live-vertical-button"
                 onClick={() => setActiveWorkspaceTab('online')}
-                className="group/flagbtn relative overflow-hidden inline-flex items-center justify-center gap-2 min-w-[200px] sm:min-w-[240px] px-7 sm:px-9 py-2.5 sm:py-3 rounded-xl active:scale-[0.985] border border-orange-400/75 hover:border-orange-300 shadow-[0_10px_28px_-6px_rgba(0,0,0,0.65)] font-bold text-sm sm:text-base tracking-wide transition-all duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
+                className="group/flagbtn relative overflow-hidden inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[180px] sm:min-w-[240px] px-6 sm:px-9 py-2.5 sm:py-3 rounded-xl active:scale-[0.985] border border-orange-400/75 hover:border-orange-300 shadow-[0_10px_28px_-6px_rgba(0,0,0,0.65)] font-bold text-sm sm:text-base tracking-wide ui-smooth cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
               >
                 <WavingAlgeriaFlagBackdrop />
                 <Swords className="relative z-10 w-4 h-4 sm:w-5 sm:h-5 shrink-0 text-orange-400 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]" />
@@ -1169,9 +1019,9 @@ export default function App() {
         {activeWorkspaceTab === 'analyzer' && (
           <>
             {/* Maximized Digital Board + Stockfish UCI Analysis Grid */}
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-5 items-start">
+            <div className="analyzer-workspace-grid">
               {/* Column 1: Maximized Interactive Digital Chessboard */}
-              <div id="board-stage" className="xl:col-span-8">
+              <div id="board-stage" className="analyzer-board-col">
                 <DigitalBoard
                   fen={fen}
                   orientation={orientation}
@@ -1193,8 +1043,8 @@ export default function App() {
                 />
               </div>
 
-              {/* Column 2: Stockfish UCI Engine + AI Voice Coach + Move History */}
-              <div className="xl:col-span-4">
+              {/* Column 2: Stockfish UCI Engine + Move History */}
+              <div className="analyzer-sidebar-col">
                 <AnalysisAndVoicePanel
                   analysis={analysis}
                   isAnalyzing={isAnalyzing}
@@ -1207,41 +1057,7 @@ export default function App() {
                     setManualSearchDepth(nextDepth);
                   }}
                   onRestoreAutoDepth={() => setAutoDepthByElo(true)}
-                  voiceCoachEnabled={voiceCoachEnabled}
-                  onToggleVoiceCoach={() => {
-                    setVoiceCoachEnabled((prev) => {
-                      const next = !prev;
-                      if (!next) {
-                        setAutoSpeak(false);
-                        autoSpeakPendingRef.current = false;
-                        stopAudioPlayback();
-                      }
-                      return next;
-                    });
-                  }}
-                  explanationText={explanationText}
-                  isGeneratingExplanation={isGeneratingExplanation}
-                  isPlayingAudio={isPlayingAudio}
-                  voiceError={voiceError}
-                  autoSpeak={autoSpeak}
-                  hasAudioReady={Boolean(explanationText && speechSupported)}
                   moveHistory={moveHistory}
-                  onToggleAutoSpeak={() => setAutoSpeak((v) => !v)}
-                  onGenerateAndSpeak={() => {
-                    if (analysis) {
-                      void triggerExplainAndSpeak(
-                        analysis,
-                        lastMove ? { san: lastMove.san, uci: lastMove.uci } : null
-                      );
-                    }
-                  }}
-                  onReplayOrStopAudio={() => {
-                    if (isPlayingAudio) {
-                      stopAudioPlayback();
-                    } else if (explanationText) {
-                      speakExplanationText(explanationText);
-                    }
-                  }}
                   onApplyPvMove={(uci) => commitSynchronizedMove(uci, 'engine')}
                 />
               </div>
@@ -1294,7 +1110,7 @@ export default function App() {
         isVerifyingEngine={isVerifyingEngine}
         onVerifyLocalEngine={() => void handleVerifyLocalEngine()}
         onEngineAutoUpdated={() => {
-          void runStockfishAnalysis(chessRef.current.fen(), searchDepth, null);
+          void runStockfishAnalysis(chessRef.current.fen(), searchDepth);
         }}
         remoteServerStatus={remoteServerStatus}
         onSaveExternalServerUrl={handleSaveExternalServerUrl}

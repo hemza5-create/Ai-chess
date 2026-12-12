@@ -176,7 +176,7 @@
         "title": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 40
+          "maxLength": 80
         },
         "timeControlId": {
           "type": "string",
@@ -209,7 +209,7 @@
         },
         "whitePlatform": {
           "type": "string",
-          "enum": ["web", "android", "ios", "desktop", "pwa"]
+          "enum": ["web", "android", "ios", "desktop", "pwa", ""]
         },
         "whiteElo": {
           "type": "number"
@@ -228,7 +228,7 @@
         },
         "blackPlatform": {
           "type": "string",
-          "enum": ["web", "android", "ios", "desktop", "pwa"]
+          "enum": ["web", "android", "ios", "desktop", "pwa", ""]
         },
         "blackElo": {
           "type": "number"

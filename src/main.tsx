@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import { MotionConfig } from 'motion/react';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { MobileAuthBridgePage } from './components/MobileAuthBridgePage.tsx';
@@ -42,17 +43,19 @@ if (isCapacitorNativeRuntime()) {
 }
 
 createRoot(document.getElementById('root')!).render(
-  isMobileAuthBridgeRoute ? (
-    <LanguageProvider>
-      <MobileAuthBridgePage />
-    </LanguageProvider>
-  ) : (
-    <FirebaseErrorBoundary>
-      <FirebaseProvider>
-        <LanguageProvider>
-          <App />
-        </LanguageProvider>
-      </FirebaseProvider>
-    </FirebaseErrorBoundary>
-  )
+  <MotionConfig reducedMotion="never">
+    {isMobileAuthBridgeRoute ? (
+      <LanguageProvider>
+        <MobileAuthBridgePage />
+      </LanguageProvider>
+    ) : (
+      <FirebaseErrorBoundary>
+        <FirebaseProvider>
+          <LanguageProvider>
+            <App />
+          </LanguageProvider>
+        </FirebaseProvider>
+      </FirebaseErrorBoundary>
+    )}
+  </MotionConfig>
 );

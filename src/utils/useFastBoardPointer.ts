@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import { Chess } from 'chess.js';
 import type { Square } from 'chess.js';
@@ -49,6 +49,11 @@ function getSquareFromPoint(
   return `${FILES[boardCol]}${RANKS[boardRow]}`;
 }
 
+function buildOverlayTransform(clientX: number, clientY: number, squareSizePx: number): string {
+  const half = Math.max(36, squareSizePx) / 2;
+  return `translate3d(${(clientX - half).toFixed(1)}px, ${(clientY - half).toFixed(1)}px, 0) scale(1.12)`;
+}
+
 export function useFastBoardPointer({
   fen,
   orientation,
@@ -60,14 +65,25 @@ export function useFastBoardPointer({
   onCommitMove,
 }: UseFastBoardPointerOptions) {
   const boardGridRef = useRef<HTMLDivElement | null>(null);
+  const dragOverlayRef = useRef<HTMLDivElement | null>(null);
+  const cachedRectRef = useRef<DOMRect | null>(null);
   const [dragState, setDragState] = useState<DragOverlayState | null>(null);
   const dragRef = useRef<DragOverlayState | null>(null);
   const dragLegalTargetsRef = useRef<Set<string>>(new Set());
   const dragPromoTargetsRef = useRef<Set<string>>(new Set());
   const deselectOnUpRef = useRef<string | null>(null);
 
+  const parsedChess = useMemo(() => {
+    try {
+      return new Chess(fen);
+    } catch {
+      return null;
+    }
+  }, [fen]);
+
   useEffect(() => {
     dragRef.current = null;
+    cachedRectRef.current = null;
     dragLegalTargetsRef.current = new Set();
     dragPromoTargetsRef.current = new Set();
     deselectOnUpRef.current = null;
@@ -78,9 +94,9 @@ export function useFastBoardPointer({
     (sqName: string): { targets: Set<string>; promos: Set<string> } => {
       const targets = new Set<string>();
       const promos = new Set<string>();
+      if (!parsedChess) return { targets, promos };
       try {
-        const chess = new Chess(fen);
-        const moves = chess.moves({ square: sqName as Square, verbose: true });
+        const moves = parsedChess.moves({ square: sqName as Square, verbose: true });
         for (const m of moves) {
           targets.add(m.to);
           if (m.promotion) promos.add(m.to);
@@ -90,24 +106,24 @@ export function useFastBoardPointer({
       }
       return { targets, promos };
     },
-    [fen]
+    [parsedChess]
   );
 
   const getSquarePiece = useCallback(
     (sqName: string): { piece: PieceCode; isOwn: boolean } | null => {
+      if (!parsedChess) return null;
       try {
-        const chess = new Chess(fen);
-        const piece = chess.get(sqName as Square);
+        const piece = parsedChess.get(sqName as Square);
         if (!piece) return null;
         return {
           piece: `${piece.color}${piece.type.toUpperCase()}` as PieceCode,
-          isOwn: piece.color === chess.turn(),
+          isOwn: piece.color === parsedChess.turn(),
         };
       } catch {
         return null;
       }
     },
-    [fen]
+    [parsedChess]
   );
 
   const handlePointerDown = useCallback(
@@ -119,6 +135,7 @@ export function useFastBoardPointer({
       if (!gridEl) return;
 
       const rect = gridEl.getBoundingClientRect();
+      cachedRectRef.current = rect;
       const sq = getSquareFromPoint(rect, e.clientX, e.clientY, orientation);
       if (!sq) return;
 
@@ -130,6 +147,7 @@ export function useFastBoardPointer({
         setSelectedSquare(null);
         deselectOnUpRef.current = null;
         dragRef.current = null;
+        cachedRectRef.current = null;
         setDragState(null);
         return;
       }
@@ -165,7 +183,6 @@ export function useFastBoardPointer({
           squareSizePx: rect.width / 8,
         };
         dragRef.current = nextDrag;
-        setDragState(nextDrag);
         return;
       }
 
@@ -193,10 +210,13 @@ export function useFastBoardPointer({
       const gridEl = boardGridRef.current;
       if (!gridEl) return;
 
+      const rect = cachedRectRef.current ?? gridEl.getBoundingClientRect();
+      cachedRectRef.current = rect;
+
       const dist = Math.hypot(e.clientX - current.startX, e.clientY - current.startY);
-      const hasMoved = current.hasMoved || dist > 5;
-      const rect = gridEl.getBoundingClientRect();
+      const hasMoved = current.hasMoved || dist > 4;
       const hoverSq = getSquareFromPoint(rect, e.clientX, e.clientY, orientation);
+      const squareSizePx = rect.width / 8;
 
       const updated: DragOverlayState = {
         ...current,
@@ -204,11 +224,23 @@ export function useFastBoardPointer({
         clientY: e.clientY,
         hasMoved,
         hoverSq,
-        squareSizePx: rect.width / 8,
+        squareSizePx,
       };
       dragRef.current = updated;
+
       if (hasMoved) {
-        setDragState(updated);
+        // Direct GPU transform update for 60–120fps tracking with zero React re-renders
+        if (dragOverlayRef.current) {
+          dragOverlayRef.current.style.transform = buildOverlayTransform(
+            e.clientX,
+            e.clientY,
+            squareSizePx
+          );
+        }
+        // Only trigger a React render when drag begins or the hovered square changes
+        if (!current.hasMoved || current.hoverSq !== hoverSq) {
+          setDragState(updated);
+        }
       }
     },
     [orientation]
@@ -220,6 +252,7 @@ export function useFastBoardPointer({
       if (!current || current.pointerId !== e.pointerId) return;
 
       const gridEl = boardGridRef.current;
+      const rect = cachedRectRef.current ?? gridEl?.getBoundingClientRect() ?? null;
       try {
         if (gridEl?.hasPointerCapture?.(e.pointerId)) {
           gridEl.releasePointerCapture(e.pointerId);
@@ -229,6 +262,7 @@ export function useFastBoardPointer({
       }
 
       dragRef.current = null;
+      cachedRectRef.current = null;
       setDragState(null);
 
       if (cancelled || disabled) {
@@ -236,8 +270,7 @@ export function useFastBoardPointer({
         return;
       }
 
-      if (current.hasMoved && gridEl) {
-        const rect = gridEl.getBoundingClientRect();
+      if (current.hasMoved && rect) {
         const dropSq = getSquareFromPoint(rect, e.clientX, e.clientY, orientation);
         if (
           dropSq &&
@@ -290,6 +323,7 @@ export function useFastBoardPointer({
 
   return {
     boardGridRef,
+    dragOverlayRef,
     activeDrag: dragState?.hasMoved ? dragState : null,
     gridPointerProps: {
       onPointerDown: handlePointerDown,

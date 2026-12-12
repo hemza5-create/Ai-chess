@@ -33,6 +33,7 @@ import {
 import {
   ONLINE_TIME_CONTROLS,
   type OnlinePlayerProfile,
+  type OnlineRoomChatMessage,
   type OnlineRoomSummary,
   type OnlineTimeControlId,
 } from '../types/onlineChess.ts';
@@ -45,6 +46,7 @@ import {
 import {
   CLOUD_WAITING_ROOM_IDLE_TTL_MS,
   bindCloudRoomOnDisconnectCleanup,
+  calibrateClockFromKnownServerTimestamp,
   cancelCloudQueueSearch,
   claimCloudTimeout,
   claimQueueCandidateAtomically,
@@ -66,8 +68,10 @@ import {
   reconcileOwnStaleCloudMatches,
   removeRealtimeRoomNode,
   resignCloudMatch,
+  sendCloudMatchChat,
   startCloudQueueSearch,
   subscribeCloudMatch,
+  subscribeCloudMatchChat,
   subscribeCloudPublicMatches,
   subscribeCloudQueue,
   submitCloudMove,
@@ -89,6 +93,7 @@ import {
   unlockAudioContext,
 } from '../utils/soundEffects.ts';
 import { LiveChessBoard } from './LiveChessBoard.tsx';
+import { LiveMatchChatPanel } from './LiveMatchChatPanel.tsx';
 
 export type OnlineWorkspaceTabTarget =
   | 'analyzer'
@@ -432,6 +437,11 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   const [botMatch, setBotMatch] = useState<BotMatchState | null>(null);
   const [botThinking, setBotThinking] = useState<boolean>(false);
 
+  // Live match chat messages (cloud + local bot)
+  const [cloudChatMessages, setCloudChatMessages] = useState<OnlineRoomChatMessage[]>([]);
+  const [botChatMessages, setBotChatMessages] = useState<OnlineRoomChatMessage[]>([]);
+  const botChatTimeoutRef = useRef<number | null>(null);
+
   // Live match UI controls
   const [clockTick, setClockTick] = useState<number>(() => Date.now());
   const [reviewPly, setReviewPly] = useState<number | null>(null);
@@ -478,6 +488,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   const currentUid = user?.uid ?? auth.currentUser?.uid ?? (!authReady ? profile?.playerId ?? '' : '');
   const soundEnabledRef = useRef<boolean>(soundEnabled);
   const optimisticTimeoutRef = useRef<number | null>(null);
+  const pendingCloudWriteAtRef = useRef<{ key: string; initiatedAt: number } | null>(null);
   const myCloudSide: 'w' | 'b' | null = useMemo(() => {
     if (!effectiveCloudMatch || !currentUid) return null;
     if (effectiveCloudMatch.whiteUid === currentUid) return 'w';
@@ -511,6 +522,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
     return () => {
       if (optimisticTimeoutRef.current !== null) {
         window.clearTimeout(optimisticTimeoutRef.current);
+      }
+      if (botChatTimeoutRef.current !== null) {
+        window.clearTimeout(botChatTimeoutRef.current);
       }
     };
   }, []);
@@ -652,6 +666,8 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       setPendingLeave(null);
       setReviewPly(null);
       setOptimisticMatch(null);
+      setCloudChatMessages([]);
+      setBotChatMessages([]);
       timeoutClaimedMatchRef.current = null;
       cloudTurnAnchorRef.current = {
         key: `${matchId}:${initialDoc?.status ?? ''}:${initialDoc?.moveCount ?? 0}`,
@@ -785,6 +801,13 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         }
 
         const turnKey = `${docData.matchId}:${docData.status}:${docData.moveCount}`;
+        if (!meta.fromCache && !meta.hasPendingWrites && pendingCloudWriteAtRef.current?.key === turnKey) {
+          calibrateClockFromKnownServerTimestamp(
+            docData.updatedAt,
+            pendingCloudWriteAtRef.current.initiatedAt
+          );
+          pendingCloudWriteAtRef.current = null;
+        }
         if (cloudTurnAnchorRef.current.key !== turnKey) {
           const docUpdatedMs = timestampToMs(docData.updatedAt);
           cloudTurnAnchorRef.current = {
@@ -856,6 +879,32 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       unsubscribe();
     };
   }, [cloudMatchId, showToast]);
+
+  // Real-time Firestore chat listener for the active cloud match
+  useEffect(() => {
+    if (!cloudMatchId) {
+      setCloudChatMessages([]);
+      return;
+    }
+    let active = true;
+    const unsubscribe = subscribeCloudMatchChat(
+      cloudMatchId,
+      (messages) => {
+        if (!active) return;
+        setCloudChatMessages((prev) => {
+          if (messages.length === 0 && cloudMatchRef.current?.status === 'finished' && prev.length > 0) {
+            return prev;
+          }
+          return messages;
+        });
+      },
+      () => undefined
+    );
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [cloudMatchId]);
 
   // Settle Elo rating and automatically delete completed cloud matches from Firestore & RTDB
   useEffect(() => {
@@ -1099,7 +1148,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         (current.whiteUid === uid || current.blackUid === uid)
       ) {
         const side: 'w' | 'b' = current.whiteUid === uid ? 'w' : 'b';
-        void resignCloudMatch(current.matchId, side, 'abandoned').catch(() => undefined);
+        void resignCloudMatch(current.matchId, side, 'abandoned', {
+          suppressPermissionDeniedLog: true,
+        }).catch(() => undefined);
         void removeRealtimeRoomNode(current.matchId).catch(() => undefined);
       }
     };
@@ -1237,7 +1288,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                 if (timeoutClaimedMatchRef.current === targetMatchId) {
                   timeoutClaimedMatchRef.current = null;
                 }
-              }, 2500);
+              }, 5000);
             }
           })
           .catch(() => {
@@ -1245,7 +1296,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
               if (timeoutClaimedMatchRef.current === targetMatchId) {
                 timeoutClaimedMatchRef.current = null;
               }
-            }, 2500);
+            }, 5000);
           });
       }
     }
@@ -1482,6 +1533,17 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       setCloudMatchId(null);
       setCloudMatch(null);
       setOptimisticMatch(null);
+      setCloudChatMessages([]);
+      setBotChatMessages([
+        {
+          id: `bot-welcome-${Date.now()}`,
+          playerId: `bot:${chosenBot.id}`,
+          name: chosenBot.name,
+          country: 'INTL',
+          text: `👋 أهلاً بك! جاهز لمباراة ممتعة (${chosenBot.elo}) ♟️`,
+          timestamp: Date.now(),
+        },
+      ]);
       setBotThinking(false);
       setClockTick(Date.now());
       setBotMatch({
@@ -1636,8 +1698,10 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         };
 
         lastSoundMoveKeyRef.current = `${baseSnapshot.matchId}:${nextOptimistic.moveCount}`;
+        const optimisticTurnKey = `${baseSnapshot.matchId}:${nextOptimistic.status}:${nextOptimistic.moveCount}`;
+        pendingCloudWriteAtRef.current = { key: optimisticTurnKey, initiatedAt: Date.now() };
         cloudTurnAnchorRef.current = {
-          key: `${baseSnapshot.matchId}:${nextOptimistic.status}:${nextOptimistic.moveCount}`,
+          key: optimisticTurnKey,
           serverMs: getSynchronizedServerNowMs(),
         };
         setOptimisticMatch(nextOptimistic);
@@ -1861,6 +1925,12 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         setCloudMatch(null);
         setOptimisticMatch(null);
         setBotMatch(null);
+        setCloudChatMessages([]);
+        setBotChatMessages([]);
+        if (botChatTimeoutRef.current !== null) {
+          window.clearTimeout(botChatTimeoutRef.current);
+          botChatTimeoutRef.current = null;
+        }
         setReviewPly(null);
         setSettingsOpen(false);
         setPendingLeave(null);
@@ -1901,8 +1971,10 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       return;
     }
     try {
-      await offerOrRespondCloudDraw(cloudMatch.matchId, { type: 'offer', side: myCloudSide });
-      showToast('تم إرسال عرض التعادل إلى الخصم.');
+      const ok = await offerOrRespondCloudDraw(cloudMatch.matchId, { type: 'offer', side: myCloudSide });
+      if (ok) {
+        showToast('تم إرسال عرض التعادل إلى الخصم.');
+      }
     } catch {
       setErrorBanner('تعذر إرسال عرض التعادل.');
     }
@@ -1918,6 +1990,86 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       }
     },
     [activeMode, cloudMatch]
+  );
+
+  const handleSendMatchChat = useCallback(
+    async (text: string): Promise<boolean> => {
+      const cleaned = text.replace(/[\r\n\t]/g, ' ').trim().slice(0, 180);
+      if (!cleaned) return false;
+
+      if (activeMode === 'cloud' && cloudMatchId) {
+        try {
+          const readyProfile = await ensureReadyProfile();
+          await sendCloudMatchChat(cloudMatchId, readyProfile, cleaned);
+          return true;
+        } catch {
+          showToast('تعذر إرسال الرسالة، حاول مجدداً.');
+          return false;
+        }
+      }
+
+      if (activeMode === 'bot' && botMatch) {
+        const senderId = currentUid || 'local-player';
+        const userMsg: OnlineRoomChatMessage = {
+          id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          playerId: senderId,
+          name: profile?.name || getOrCreateGuestDisplayName(),
+          country: profile?.country || 'INTL',
+          text: cleaned,
+          timestamp: Date.now(),
+        };
+        setBotChatMessages((prev) => [...prev.slice(-39), userMsg]);
+
+        if (botChatTimeoutRef.current !== null) {
+          window.clearTimeout(botChatTimeoutRef.current);
+        }
+
+        const replyText = (() => {
+          if (cleaned.includes('⚔️') || cleaned.includes('كش')) {
+            return '🛡️ دفاعي جاهز! لنرَ نقلتك القادمة ♔';
+          }
+          if (cleaned.includes('🏰') || cleaned.includes('تبييت')) {
+            return '🏰 تحصين ممتاز للملك! المعركة بدأت تشتعل 🔥';
+          }
+          if (cleaned.includes('💥') || cleaned.includes('تضحية')) {
+            return '😮 تضحية جريئة جداً! أحترم شجاعتك 🎯';
+          }
+          if (cleaned.includes('♘') || cleaned.includes('♞') || cleaned.includes('حصان')) {
+            return '♘ الحصان دائماً مليء بالمفاجآت على الرقعة! ✨';
+          }
+          if (cleaned.includes('♕') || cleaned.includes('♛') || cleaned.includes('وزير')) {
+            return '♕ الوزير يفرض هيبته! حذارِ من التكتيك ⚡';
+          }
+          if (cleaned.includes('👋') || cleaned.includes('بالتوفيق')) {
+            return '🤝 بالتوفيق لك أيضاً! أتمنى لك مباراة رائعة 🏆';
+          }
+          if (cleaned.includes('🔄') || cleaned.includes('مجدداً')) {
+            return '🔄 أنا جاهز دائماً لجولة جديدة! 💪';
+          }
+          return '👏 نقلة وروح رياضية رائعة! لنواصل التركيز 🧠';
+        })();
+
+        const targetBot = botMatch.bot;
+        botChatTimeoutRef.current = window.setTimeout(() => {
+          setBotChatMessages((prev) => [
+            ...prev.slice(-39),
+            {
+              id: `bot-reply-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              playerId: `bot:${targetBot.id}`,
+              name: targetBot.name,
+              country: 'INTL',
+              text: replyText,
+              timestamp: Date.now(),
+            },
+          ]);
+        }, 620);
+
+        return true;
+      }
+
+      return false;
+    },
+    [activeMode, cloudMatchId, botMatch, ensureReadyProfile, showToast, currentUid, profile]
   );
 
   // Derived display fields for the active match viewport
@@ -2021,11 +2173,11 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       : 'bg-[#1f1e1b] text-[#9b9894] border border-white/[0.08]';
 
     return (
-      <div className="flex items-center justify-between gap-3 py-2 px-1">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="online-player-strip">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
           <div
             className={[
-              'w-10 h-10 rounded-md flex items-center justify-center shrink-0 font-extrabold text-sm border',
+              'w-9 h-9 sm:w-10 sm:h-10 rounded-md flex items-center justify-center shrink-0 font-extrabold text-sm border',
               params.isBot
                 ? 'bg-[#363431] text-[#81b64c] border-[#81b64c]/35'
                 : params.isWaitingSlot
@@ -2043,19 +2195,19 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-sm sm:text-[15px] font-bold text-white truncate">
+              <span className="text-xs sm:text-[15px] font-bold text-white truncate">
                 {params.name}
               </span>
               {!params.isWaitingSlot && (
-                <span className="text-xs font-semibold text-[#a8a5a0] tabular-nums shrink-0">
+                <span className="text-[11px] sm:text-xs font-semibold text-[#a8a5a0] tabular-nums shrink-0">
                   ({params.elo})
                 </span>
               )}
             </div>
             {((params.platform && !params.isWaitingSlot) || params.turnLabel) && (
-              <div className="flex items-center gap-2 text-[11px] text-[#8e8b86] mt-0.5">
+              <div className="flex items-center gap-2 text-[11px] text-[#8e8b86] mt-0.5 truncate">
                 {params.platform && !params.isWaitingSlot && (
-                  <span className="inline-flex items-center gap-1">
+                  <span className="inline-flex items-center gap-1 shrink-0">
                     {params.platform === 'android' ? (
                       <Smartphone className="w-3 h-3 text-[#81b64c]" />
                     ) : (
@@ -2065,7 +2217,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                   </span>
                 )}
                 {params.turnLabel && (
-                  <span className="font-bold text-[#81b64c]">{params.turnLabel}</span>
+                  <span className="font-bold text-[#81b64c] truncate">{params.turnLabel}</span>
                 )}
               </div>
             )}
@@ -2075,7 +2227,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         <div
           dir="ltr"
           className={[
-            'min-w-[98px] sm:min-w-[116px] px-3 py-1.5 rounded-md font-mono font-extrabold text-lg sm:text-[22px] leading-tight tracking-tight text-center tabular-nums transition-colors shrink-0',
+            'online-player-clock rounded-md font-mono font-extrabold leading-tight tracking-tight text-center tabular-nums transition-colors shrink-0',
             clockClass,
           ].join(' ')}
         >
@@ -2225,9 +2377,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
       {activeMode === 'lobby' ? (
         /* ==================== NEW GAME START SCREEN ==================== */
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_400px] xl:grid-cols-[1fr_420px] min-h-[560px]">
-          {/* Chess.com right-side (in RTL left-side) board showcase on desktop */}
-          <div className="hidden lg:flex flex-col items-center justify-center bg-[#262421] p-6 xl:p-8">
+        <div className="online-lobby-grid">
+          {/* Chess.com right-side (in RTL left-side) board showcase on tablet & desktop */}
+          <div className="online-lobby-showcase bg-[#262421]">
             <div className="w-full max-w-[520px]">
               {renderPlayerStrip({
                 name: 'الخصم المباشر',
@@ -2246,7 +2398,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           </div>
 
           {/* Primary Chess.com dark control panel */}
-          <div className="bg-[#21201d] lg:border-s border-white/[0.07] p-5 sm:p-6 flex flex-col justify-between gap-5">
+          <div className="online-lobby-controls bg-[#21201d]">
             <div className="space-y-4">
               {/* Header */}
               <div className="flex items-center justify-between gap-3">
@@ -2514,7 +2666,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         /* ==================== LIVE MATCH SCREEN (CHESS.COM LAYOUT) ==================== */
         <div className="flex flex-col bg-[#262421]">
           {/* Top bar: Back/Resign, horizontal scrollable move strip, connection indicator, settings gear */}
-          <div className="h-13 bg-[#21201d] border-b border-white/[0.08] px-2 sm:px-3 flex items-center gap-2">
+          <div className="online-match-topbar bg-[#21201d] border-b border-white/[0.08]">
             <button
               type="button"
               onClick={handleRequestLeaveToLobby}
@@ -2710,8 +2862,9 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
             </div>
           )}
 
-          {/* Main centered Chess.com board column */}
-          <div className="w-full px-1.5 sm:px-4 py-2 sm:py-4 flex flex-col items-center">
+          {/* Responsive Live Match Grid: Centered board on phone/tablet + Side Move Panel on desktop */}
+          <div className="online-match-stage">
+          <div className="online-board-column">
             <div className={`w-full ${BOARD_ZOOM_WIDTH_CLASS[boardZoom]} transition-all duration-150`}>
               {/* Opponent bar above board */}
               {matchPlayers && renderPlayerStrip(matchPlayers.top)}
@@ -2871,15 +3024,213 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
               {/* Player bar below board */}
               {matchPlayers && renderPlayerStrip(matchPlayers.bottom)}
+
+              {/* Interactive Live Match Chat directly below the board */}
+              <LiveMatchChatPanel
+                matchKey={
+                  activeMode === 'cloud'
+                    ? cloudMatchId ?? 'cloud'
+                    : botMatch
+                    ? `bot:${botMatch.bot.id}:${botMatch.playerSide}:${botMatch.timeControlId}`
+                    : 'lobby'
+                }
+                messages={activeMode === 'cloud' ? cloudChatMessages : botChatMessages}
+                activePlayerId={currentUid || 'local-player'}
+                playerSide={orientation}
+                roomStatus={
+                  activeMode === 'cloud'
+                    ? effectiveCloudMatch?.status ?? 'waiting'
+                    : botMatch?.status ?? 'playing'
+                }
+                canSend={
+                  activeMode === 'bot' ||
+                  Boolean(
+                    cloudMatchId &&
+                      currentUid &&
+                      effectiveCloudMatch &&
+                      (effectiveCloudMatch.whiteUid === currentUid ||
+                        effectiveCloudMatch.blackUid === currentUid)
+                  )
+                }
+                isBotMatch={activeMode === 'bot'}
+                opponentName={
+                  activeMode === 'bot'
+                    ? botMatch?.bot.name
+                    : orientation === 'w'
+                    ? effectiveCloudMatch?.blackName
+                    : effectiveCloudMatch?.whiteName
+                }
+                onSendMessage={handleSendMatchChat}
+              />
             </div>
+          </div>
+
+          {/* Desktop Match Move Sheet & Action Panel */}
+          <aside className="online-match-sidepanel rounded-xl bg-[#21201d] border border-white/[0.08] p-4 shadow-xl">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/[0.08]">
+              <div className="min-w-0">
+                <h3 className="text-sm font-extrabold text-white truncate">
+                  {activeMode === 'bot'
+                    ? `ضد ${botMatch?.bot.name ?? 'Stockfish'}`
+                    : 'سجل المباراة المباشرة'}
+                </h3>
+                <p className="text-xs text-[#a8a5a0] tabular-nums">
+                  {getTimeControlLabel(
+                    activeMode === 'cloud'
+                      ? effectiveCloudMatch?.timeControlId ?? selectedTimeControl
+                      : selectedTimeControl
+                  )}{' '}
+                  · {activeMovesSan.length} نقلة
+                </p>
+              </div>
+              {reviewPly !== null && (
+                <button
+                  type="button"
+                  onClick={() => setReviewPly(null)}
+                  className="px-2.5 py-1 rounded-md bg-[#81b64c] hover:bg-[#93c55f] text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  مباشر
+                </button>
+              )}
+            </div>
+
+            <div className="rounded-lg bg-[#191815] border border-white/[0.06] max-h-[340px] min-h-[180px] overflow-y-auto p-2">
+              {movePairs.length === 0 ? (
+                <div className="h-36 flex items-center justify-center text-xs text-[#8e8b86] text-center px-3">
+                  {isWaitingForFriend
+                    ? `شارك كود الغرفة (${waitingShareCode}) لبدء اللعب`
+                    : 'بانتظار النقلة الأولى على الرقعة'}
+                </div>
+              ) : (
+                <div dir="ltr" className="space-y-1">
+                  {movePairs.map((pair) => (
+                    <div
+                      key={`desk-${pair.moveNumber}`}
+                      className="grid grid-cols-[36px_1fr_1fr] items-center gap-1 text-xs font-mono"
+                    >
+                      <span className="text-[#7d7a75] tabular-nums px-1">{pair.moveNumber}.</span>
+                      {pair.white ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReviewPly(
+                              pair.white!.ply === timeline.length - 1 ? null : pair.white!.ply
+                            )
+                          }
+                          className={[
+                            'px-2 py-1.5 rounded text-left font-semibold transition-colors cursor-pointer',
+                            (reviewPly ?? timeline.length - 1) === pair.white.ply
+                              ? 'bg-[#81b64c] text-white'
+                              : 'text-[#e8e6e3] hover:bg-white/10',
+                          ].join(' ')}
+                        >
+                          {pair.white.san}
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+                      {pair.black ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReviewPly(
+                              pair.black!.ply === timeline.length - 1 ? null : pair.black!.ply
+                            )
+                          }
+                          className={[
+                            'px-2 py-1.5 rounded text-left font-semibold transition-colors cursor-pointer',
+                            (reviewPly ?? timeline.length - 1) === pair.black.ply
+                              ? 'bg-[#81b64c] text-white'
+                              : 'text-[#e8e6e3] hover:bg-white/10',
+                          ].join(' ')}
+                        >
+                          {pair.black.san}
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={toggleSound}
+                className="h-10 px-3 rounded-lg bg-[#363431] hover:bg-[#43403c] text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {soundEnabled ? (
+                  <Volume2 className="w-4 h-4 text-[#81b64c] shrink-0" />
+                ) : (
+                  <VolumeX className="w-4 h-4 text-[#9e9b96] shrink-0" />
+                )}
+                <span>{soundEnabled ? 'الصوت مفعّل' : 'الصوت صامت'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={cycleBoardZoom}
+                className="h-10 px-3 rounded-lg bg-[#363431] hover:bg-[#43403c] text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {boardZoom === 'large' ? (
+                  <Minimize2 className="w-4 h-4 text-[#c7c5c2] shrink-0" />
+                ) : (
+                  <Maximize2 className="w-4 h-4 text-[#c7c5c2] shrink-0" />
+                )}
+                <span className="truncate">{zoomActionLabel}</span>
+              </button>
+              {activeMode === 'cloud' && effectiveCloudMatch?.status === 'playing' && myCloudSide && (
+                <button
+                  type="button"
+                  onClick={() => void handleOfferDraw()}
+                  className="h-10 px-3 rounded-lg bg-[#363431] hover:bg-[#43403c] text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Handshake className="w-4 h-4 text-[#e6b450] shrink-0" />
+                  <span>عرض التعادل</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (isActivePlayingMatch) {
+                    setPendingLeave({ type: 'lobby' });
+                  } else {
+                    handleRequestLeaveToLobby();
+                  }
+                }}
+                className={[
+                  'h-10 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer',
+                  isActivePlayingMatch
+                    ? 'bg-[#4a2321] hover:bg-[#5c2c29] text-[#ffd8d6]'
+                    : 'bg-[#363431] hover:bg-[#43403c] text-white',
+                  !(activeMode === 'cloud' && effectiveCloudMatch?.status === 'playing' && myCloudSide)
+                    ? 'col-span-2'
+                    : '',
+                ].join(' ')}
+              >
+                {isActivePlayingMatch ? (
+                  <>
+                    <Flag className="w-4 h-4 shrink-0" />
+                    <span>الاستسلام</span>
+                  </>
+                ) : (
+                  <>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                    <span>العودة للقائمة</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </aside>
           </div>
         </div>
       )}
 
       {/* ==================== MODAL: PLAY A FRIEND ==================== */}
       {activeModal === 'friend' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[2px] p-4">
-          <div className="w-full max-w-[420px] rounded-2xl bg-[#262421] border border-white/12 p-5 shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[2px] p-3 sm:p-4">
+          <div className="online-modal-panel max-w-[420px] rounded-2xl bg-[#262421] border border-white/12 p-4 sm:p-5 shadow-2xl space-y-4 sm:space-y-5">
             <div className="flex items-center justify-between gap-3">
               <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
                 <Users className="w-5 h-5 text-[#e6b450]" />
@@ -2971,8 +3322,8 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
       {/* ==================== MODAL: OPEN CHALLENGES ==================== */}
       {activeModal === 'challenges' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[2px] p-4">
-          <div className="w-full max-w-[460px] max-h-[82vh] rounded-2xl bg-[#262421] border border-white/12 p-5 shadow-2xl flex flex-col gap-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[2px] p-3 sm:p-4">
+          <div className="online-modal-panel max-w-[460px] max-h-[85dvh] rounded-2xl bg-[#262421] border border-white/12 p-4 sm:p-5 shadow-2xl flex flex-col gap-4">
             <div className="flex items-center justify-between gap-3">
               <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
                 <Globe className="w-5 h-5 text-[#66b2ff]" />
@@ -3064,8 +3415,8 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
       {/* ==================== MODAL: PLAY BOTS (STOCKFISH) ==================== */}
       {activeModal === 'bots' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[2px] p-4">
-          <div className="w-full max-w-[430px] rounded-2xl bg-[#262421] border border-white/12 p-5 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[2px] p-3 sm:p-4">
+          <div className="online-modal-panel max-w-[430px] rounded-2xl bg-[#262421] border border-white/12 p-4 sm:p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between gap-3">
               <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
                 <Bot className="w-5 h-5 text-[#81b64c]" />
@@ -3145,8 +3496,8 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
 
       {/* ==================== MODAL: CONFIRM RESIGN / LEAVE ==================== */}
       {pendingLeave && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-[2px] p-4">
-          <div className="w-full max-w-[360px] rounded-2xl bg-[#262421] border border-white/14 p-5 shadow-2xl space-y-4 text-center">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-[2px] p-3 sm:p-4">
+          <div className="online-modal-panel max-w-[360px] rounded-2xl bg-[#262421] border border-white/14 p-4 sm:p-5 shadow-2xl space-y-4 text-center">
             <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-[#4a2321] text-[#ff8b86]">
               <Flag className="w-6 h-6" />
             </div>

@@ -13,28 +13,48 @@ export const WavingAlgeriaFlagBackdrop: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
     let disposed = false;
     let rafId = 0;
+    let cachedW = 0;
+    let cachedH = 0;
     const img = new Image();
     img.referrerPolicy = 'no-referrer';
     img.src = FLAG_IMAGE_SRC;
 
     const syncCanvasSize = () => {
+      if (cachedW > 0 && cachedH > 0) {
+        return { w: cachedW, h: cachedH };
+      }
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const dpr = window.devicePixelRatio || 1;
       const targetW = Math.max(240, Math.round(rect.width * dpr));
       const targetH = Math.max(48, Math.round(rect.height * dpr));
       if (canvas.width !== targetW || canvas.height !== targetH) {
         canvas.width = targetW;
         canvas.height = targetH;
       }
-      return { w: canvas.width, h: canvas.height };
+      cachedW = canvas.width;
+      cachedH = canvas.height;
+      return { w: cachedW, h: cachedH };
     };
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver((entries) => {
+            const entry = entries[0];
+            if (!entry) return;
+            const dpr = window.devicePixelRatio || 1;
+            const targetW = Math.max(240, Math.round(entry.contentRect.width * dpr));
+            const targetH = Math.max(48, Math.round(entry.contentRect.height * dpr));
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+              canvas.width = targetW;
+              canvas.height = targetH;
+            }
+            cachedW = canvas.width;
+            cachedH = canvas.height;
+          })
+        : null;
+    resizeObserver?.observe(canvas);
 
     const drawFrame = (timeMs: number) => {
       if (disposed || !img.complete || img.naturalWidth === 0) return;
@@ -60,11 +80,6 @@ export const WavingAlgeriaFlagBackdrop: React.FC = () => {
       } else {
         sh = img.naturalWidth / targetRatio;
         sy = (img.naturalHeight - sh) * 0.5;
-      }
-
-      if (prefersReducedMotion) {
-        ctx.drawImage(img, sx, sy, sw, sh, 0, -overscanY, w, drawH);
-        return;
       }
 
       const t = timeMs * 0.0036;
@@ -111,20 +126,23 @@ export const WavingAlgeriaFlagBackdrop: React.FC = () => {
     const tick = (now: number) => {
       if (disposed) return;
       drawFrame(now);
-      if (!prefersReducedMotion) {
-        rafId = window.requestAnimationFrame(tick);
-      }
+      rafId = window.requestAnimationFrame(tick);
     };
 
-    img.onload = () => {
+    const startAnimation = () => {
       if (disposed) return;
       setImageReady(true);
       setImageFailed(false);
       drawFrame(performance.now());
-      if (!prefersReducedMotion) {
+      if (!rafId) {
         rafId = window.requestAnimationFrame(tick);
       }
     };
+
+    img.onload = startAnimation;
+    if (img.complete && img.naturalWidth > 0) {
+      startAnimation();
+    }
 
     img.onerror = () => {
       if (disposed) return;
@@ -133,6 +151,7 @@ export const WavingAlgeriaFlagBackdrop: React.FC = () => {
 
     return () => {
       disposed = true;
+      resizeObserver?.disconnect();
       if (rafId) window.cancelAnimationFrame(rafId);
     };
   }, []);

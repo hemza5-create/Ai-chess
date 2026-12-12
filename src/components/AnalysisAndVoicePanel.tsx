@@ -1,15 +1,8 @@
 import React, { useState } from 'react';
 import {
-  Volume2,
-  VolumeX,
   Terminal,
   ChevronDown,
   ChevronUp,
-  MessageSquareText,
-  Play,
-  Square,
-  Loader2,
-  Power,
 } from 'lucide-react';
 import type {
   MoveRecord,
@@ -27,18 +20,7 @@ interface AnalysisAndVoicePanelProps {
   autoDepthByElo: boolean;
   onChangeSearchDepth: (depth: number) => void;
   onRestoreAutoDepth: () => void;
-  voiceCoachEnabled: boolean;
-  onToggleVoiceCoach: () => void;
-  explanationText: string | null;
-  isGeneratingExplanation: boolean;
-  isPlayingAudio: boolean;
-  voiceError: string | null;
-  autoSpeak: boolean;
-  hasAudioReady: boolean;
   moveHistory: MoveRecord[];
-  onToggleAutoSpeak: () => void;
-  onGenerateAndSpeak: () => void;
-  onReplayOrStopAudio: () => void;
   onApplyPvMove: (uci: string) => void;
 }
 
@@ -51,18 +33,7 @@ export const AnalysisAndVoicePanel: React.FC<AnalysisAndVoicePanelProps> = ({
   autoDepthByElo,
   onChangeSearchDepth,
   onRestoreAutoDepth,
-  voiceCoachEnabled,
-  onToggleVoiceCoach,
-  explanationText,
-  isGeneratingExplanation,
-  isPlayingAudio,
-  voiceError,
-  autoSpeak,
-  hasAudioReady,
   moveHistory,
-  onToggleAutoSpeak,
-  onGenerateAndSpeak,
-  onReplayOrStopAudio,
   onApplyPvMove,
 }) => {
   const { language, t } = useLanguage();
@@ -82,7 +53,7 @@ export const AnalysisAndVoicePanel: React.FC<AnalysisAndVoicePanelProps> = ({
       : 'text-white';
 
   return (
-    <div className="flex flex-col gap-3 sm:gap-4">
+    <div className="analysis-panels-grid">
       {/* 1. Stockfish UCI Engine Card */}
       <section className="border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl overflow-hidden shadow-lg">
         <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 sm:py-3.5 border-b border-slate-400/35 bg-[#0B0E14]/20">
@@ -136,7 +107,7 @@ export const AnalysisAndVoicePanel: React.FC<AnalysisAndVoicePanelProps> = ({
           )}
 
           {/* Primary Evaluation Row */}
-          <div className="grid grid-cols-3 gap-2 sm:gap-3 pb-2.5 sm:pb-3.5 border-b border-slate-600/60">
+          <div className="analysis-metrics-grid pb-2.5 sm:pb-3.5 border-b border-slate-600/60">
             <div>
               <div className="text-[11px] sm:text-sm font-medium text-slate-200 mb-0.5 sm:mb-1">{t.evaluationLabel}</div>
               <div className={`text-xl sm:text-3xl font-mono font-bold tabular-nums ${scoreTone}`} dir="ltr">
@@ -264,123 +235,7 @@ export const AnalysisAndVoicePanel: React.FC<AnalysisAndVoicePanelProps> = ({
         </div>
       </section>
 
-      {/* 2. Gemini LLM Explanation & Spoken Multilingual Commentary (On-Demand Toggle) */}
-      <section className="border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl overflow-hidden shadow-lg">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 sm:py-3.5 border-b border-slate-400/35 bg-[#0B0E14]/20">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-            <MessageSquareText
-              className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${voiceCoachEnabled ? 'text-cyan-300' : 'text-slate-200'}`}
-            />
-            <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold text-white whitespace-nowrap">
-                {t.voiceCoachTitle}
-              </h2>
-              {!voiceCoachEnabled && (
-                <p className="text-[11px] sm:text-sm text-slate-200 truncate">
-                  {t.voiceCoachStoppedHint}
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
-            {voiceCoachEnabled && (
-              <button
-                type="button"
-                onClick={onToggleAutoSpeak}
-                className={`inline-flex items-center gap-1 px-2 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-sm font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 ${
-                  autoSpeak
-                    ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
-                    : 'border-slate-500/70 bg-slate-900/60 text-slate-100 hover:text-white'
-                }`}
-              >
-                {autoSpeak ? (
-                  <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                ) : (
-                  <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                )}
-                <span>{t.autoSpeakBtn}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={onToggleVoiceCoach}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 sm:px-3.5 sm:py-1.5 text-[11px] sm:text-sm font-bold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                voiceCoachEnabled
-                  ? 'bg-slate-800 hover:bg-rose-600/25 text-white hover:text-rose-200 border border-slate-500 hover:border-rose-400/60'
-                  : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
-              }`}
-            >
-              <Power className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              <span>{voiceCoachEnabled ? t.powerOff : t.powerOn}</span>
-            </button>
-          </div>
-        </div>
-
-        {voiceCoachEnabled && (
-          <div className="p-3 sm:p-4 space-y-2.5 sm:space-y-3">
-            {voiceError && (
-              <div className="px-3.5 py-2.5 rounded-lg border border-rose-400/60 bg-rose-950/75 text-sm font-medium text-rose-100">
-                {voiceError}
-              </div>
-            )}
-
-            <div className="min-h-[72px] sm:min-h-[92px] p-2.5 sm:p-3.5 rounded-lg bg-[#070B12]/35 border border-slate-400/45 text-xs sm:text-base leading-relaxed text-white">
-              {isGeneratingExplanation ? (
-                <span className="inline-flex items-center gap-2 text-slate-100 text-xs sm:text-sm">
-                  <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin text-cyan-300" />
-                  <span>{t.generatingExplanation}</span>
-                </span>
-              ) : explanationText ? (
-                explanationText
-              ) : (
-                <span className="text-slate-100 text-[11px] sm:text-sm">
-                  {t.voiceCoachEmptyText}
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={onGenerateAndSpeak}
-                disabled={isGeneratingExplanation || !analysis}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-4 sm:py-2 text-[11px] sm:text-sm font-bold bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 disabled:pointer-events-none text-slate-950 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                {isGeneratingExplanation ? (
-                  <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin" />
-                ) : (
-                  <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                )}
-                <span>{t.explainAndSpeakBtn}</span>
-              </button>
-
-              {hasAudioReady && (
-                <button
-                  type="button"
-                  onClick={onReplayOrStopAudio}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-sm font-semibold text-white bg-slate-800/75 hover:bg-slate-700 border border-slate-400/50 rounded-md transition-colors whitespace-nowrap shrink-0"
-                >
-                  {isPlayingAudio ? (
-                    <>
-                      <Square className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-300" />
-                      <span>{t.stopAudioBtn}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-300" />
-                      <span>{t.replayAudioBtn}</span>
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* 3. Detected Move Log */}
+      {/* 2. Detected Move Log */}
       <section className="border border-slate-400/40 bg-[#0F1522]/25 backdrop-blur-sm rounded-xl overflow-hidden shadow-lg">
         <div className="flex items-center justify-between px-3 sm:px-4 py-2.5 sm:py-3 border-b border-slate-400/35 bg-[#0B0E14]/20">
           <h3 className="text-xs sm:text-base font-bold text-white">{t.moveLogTitle}</h3>

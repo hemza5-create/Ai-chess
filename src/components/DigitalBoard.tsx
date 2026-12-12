@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Chess } from 'chess.js';
 import type { Square } from 'chess.js';
-import { motion, useReducedMotion } from 'motion/react';
+import { motion } from 'motion/react';
 import {
   RotateCcw,
   ArrowUpDown,
@@ -135,7 +135,6 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
   const [editingFen, setEditingFen] = useState<boolean>(false);
   const [fenDraft, setFenDraft] = useState<string>(fen);
   const [fenError, setFenError] = useState<string | null>(null);
-  const prefersReducedMotion = useReducedMotion();
 
   useFullscreenBodyScrollLock(isFullscreenBoard);
 
@@ -217,16 +216,21 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
     [onManualMove]
   );
 
-  const { boardGridRef, activeDrag, gridPointerProps, handleKeyboardSquareClick } =
-    useFastBoardPointer({
-      fen,
-      orientation,
-      selectedSquare,
-      setSelectedSquare,
-      legalTargets,
-      promotionMoves,
-      onCommitMove: commitMove,
-    });
+  const {
+    boardGridRef,
+    dragOverlayRef,
+    activeDrag,
+    gridPointerProps,
+    handleKeyboardSquareClick,
+  } = useFastBoardPointer({
+    fen,
+    orientation,
+    selectedSquare,
+    setSelectedSquare,
+    legalTargets,
+    promotionMoves,
+    onCommitMove: commitMove,
+  });
 
   const winPercentages = useMemo(
     () => resolveBoardWinPercentages(fen, analysis?.winProbabilityWhite ?? 50),
@@ -471,8 +475,8 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
         />
       )}
 
-      {/* Vertical column below the timer: Back/Undo, Fullscreen Toggle, and Zoom Controls */}
-      <div className="w-full flex flex-col items-stretch gap-1.5 pt-1 border-t border-slate-700/60">
+      {/* Responsive Grid below the timer: Back/Undo, Fullscreen Toggle, and Zoom Controls */}
+      <div className="w-full analyzer-controls-grid pt-1 border-t border-slate-700/60">
         <button
           type="button"
           onClick={onUndoMove}
@@ -756,9 +760,9 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
         />
       )}
 
-      {/* Vertical column directly below the Timer: Back/Undo, Fullscreen Toggle, and Zoom Controls */}
+      {/* Responsive Grid directly below the Timer: Back/Undo, Fullscreen Toggle, and Zoom Controls */}
       {!isFullscreenBoard && (
-        <div className="px-2.5 sm:px-4 py-2 border-b border-slate-400/30 bg-[#0A0F1A]/55 flex flex-col items-stretch gap-2 shrink-0">
+        <div className="px-2.5 sm:px-4 py-2 border-b border-slate-400/30 bg-[#0A0F1A]/55 analyzer-controls-grid shrink-0">
           <button
             type="button"
             onClick={onUndoMove}
@@ -979,7 +983,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
                     {alternativeArrow && (
                       <motion.g
                         key={`alt-${alternativeArrow.moveKey}`}
-                        initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.94 }}
+                        initial={{ opacity: 0, scale: 0.94 }}
                         animate={{ opacity: 1, scale: 1 }}
                         transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
                         style={{
@@ -1020,7 +1024,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
                     {bestArrow && (
                       <motion.g
                         key={bestArrow.moveKey}
-                        initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.94 }}
+                        initial={{ opacity: 0, scale: 0.94 }}
                         animate={{ opacity: 1, scale: 1 }}
                         transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
                         style={{ transformOrigin: `${bestArrow.from.x}% ${bestArrow.from.y}%` }}
@@ -1083,8 +1087,9 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
       {/* Floating dragged piece overlay for instant touch/pointer dragging */}
       {activeDrag && (
         <div
+          ref={dragOverlayRef}
           aria-hidden="true"
-          className="fixed top-0 left-0 pointer-events-none z-[120]"
+          className="fixed top-0 left-0 pointer-events-none z-[120] will-change-transform"
           style={{
             width: `${Math.max(36, activeDrag.squareSizePx)}px`,
             height: `${Math.max(36, activeDrag.squareSizePx)}px`,
@@ -1093,7 +1098,7 @@ export const DigitalBoard: React.FC<DigitalBoardProps> = ({
             }px, 0) scale(1.12)`,
           }}
         >
-          <ChessPieceSvg piece={activeDrag.piece} className="w-full h-full drop-shadow-xl" />
+          <ChessPieceSvg piece={activeDrag.piece} className="w-full h-full" />
         </div>
       )}
 

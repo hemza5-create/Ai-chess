@@ -171,9 +171,9 @@ export const ResourceTradeoffConsole: React.FC<ResourceTradeoffConsoleProps> = (
         </div>
       </div>
 
-      <div className="p-3 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-center">
+      <div className="p-3 sm:p-5 tradeoff-console-grid">
         {/* Player Rating (Elo) & Automatic Stockfish Depth Mapping */}
-        <div className="lg:col-span-7 space-y-3">
+        <div className="tradeoff-console-controls space-y-3">
           <div className="flex items-center justify-between gap-2 text-xs sm:text-sm">
             <label htmlFor="elo-number" className="text-white font-semibold">
               {t.playerEloLabel}
@@ -252,7 +252,7 @@ export const ResourceTradeoffConsole: React.FC<ResourceTradeoffConsoleProps> = (
         </div>
 
         {/* Engine Metrics Grid */}
-        <div className="lg:col-span-5 grid grid-cols-2 gap-2.5 sm:gap-3">
+        <div className="tradeoff-metrics-grid">
           <div className="p-3 rounded-lg bg-[#070B12]/40 border border-slate-400/40">
             <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-slate-300 mb-1">
               <Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" />

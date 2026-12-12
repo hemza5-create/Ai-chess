@@ -214,7 +214,8 @@ export const FittedBoardBox: React.FC<FittedBoardBoxProps> = ({
             top: 0,
             left: 0,
             transformOrigin: '0 0',
-            transform: metrics ? `scale(${scale})` : undefined,
+            transform: metrics ? `translate3d(0, 0, 0) scale(${scale})` : 'translate3d(0, 0, 0)',
+            willChange: metrics ? 'transform' : undefined,
           }}
         >
           {children}

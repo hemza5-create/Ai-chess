@@ -412,10 +412,10 @@ class LocalStockfishEngine {
         } else if (line === 'uciok' && !gotUciOk) {
           gotUciOk = true;
           try {
-            const hashMb = candidate.profile === 'full' ? 32 : 16;
+            const hashMb = candidate.profile === 'full' ? 64 : 32;
             const threads =
               candidate.threaded && typeof navigator !== 'undefined'
-                ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2))
+                ? Math.max(1, navigator.hardwareConcurrency || 4)
                 : 1;
             if (threads > 1) {
               worker.postMessage(`setoption name Threads value ${threads}`);

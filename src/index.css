@@ -10,9 +10,16 @@
   :root {
     color-scheme: dark;
     -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
     text-size-adjust: 100%;
     scrollbar-width: thin;
     scrollbar-color: #1F2937 #0B0E14;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    overscroll-behavior-y: contain;
+    touch-action: manipulation;
   }
 
   body {
@@ -21,13 +28,50 @@
     color: #F1F5F9;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    touch-action: manipulation;
     overflow-x: clip;
   }
 
   button,
   [role="button"],
-  a {
+  a,
+  input,
+  select,
+  textarea,
+  label,
+  summary,
+  [tabindex] {
     touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  [role="button"],
+  a[href] {
+    transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 110ms ease,
+      border-color 110ms ease,
+      color 110ms ease,
+      opacity 110ms ease;
+  }
+
+  button:active:not(:disabled),
+  [role="button"]:active:not([aria-disabled="true"]) {
+    transform: scale(0.985);
+  }
+
+  [data-chess-square="true"]:active:not(:disabled) {
+    transform: none;
+  }
+
+  .overflow-y-auto,
+  .overflow-x-auto,
+  .overflow-auto {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    scroll-behavior: smooth;
   }
 
   .font-mono {
@@ -42,6 +86,465 @@
   /* Custom precision range sliders */
   input[type="range"] {
     accent-color: #06B6D4;
+    touch-action: pan-x;
+  }
+}
+
+/* ============================================================================
+ * Responsive Layout Architecture: Flexbox, CSS Grid & Explicit Media Queries
+ * Breakpoints:
+ *   - Phone:        <= 639px (plus <= 390px compact touch guards)
+ *   - Tablet:       640px – 1023px
+ *   - Desktop:      >= 1024px
+ *   - Wide Desktop: >= 1280px
+ * ========================================================================== */
+@layer components {
+  .app-header-bar {
+    height: 3rem;
+  }
+
+  .app-shell-container {
+    width: 100%;
+    max-width: 1720px;
+    margin-inline: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.875rem;
+    padding: 3.75rem 0.625rem 1.25rem;
+  }
+
+  .app-shell-container--compact {
+    max-width: 1480px;
+  }
+
+  .app-control-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.75rem;
+  }
+
+  .app-brand-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.625rem 1.25rem;
+  }
+
+  .app-actions-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.625rem 1rem;
+    padding-top: 0.625rem;
+    border-top: 1px solid rgba(30, 41, 59, 0.8);
+  }
+
+  .app-actions-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .app-workspace-tabs {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding-top: 0.625rem;
+    border-top: 1px solid rgba(30, 41, 59, 0.8);
+    flex-wrap: wrap;
+  }
+
+  .app-workspace-tabs > button {
+    min-height: 44px;
+  }
+
+  .refresh-bar-layout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.625rem 1rem;
+  }
+
+  .promo-banner-wrap {
+    width: 100%;
+    max-width: 58rem;
+    margin-inline: auto;
+  }
+
+  .promo-banner-img {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    object-position: center;
+    display: block;
+  }
+
+  /* Analyzer Workspace Grid */
+  .analyzer-workspace-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+  }
+
+  .analyzer-board-col,
+  .analyzer-sidebar-col {
+    min-width: 0;
+  }
+
+  .analyzer-controls-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    align-items: stretch;
+  }
+
+  .analyzer-controls-grid > :last-child {
+    grid-column: span 2;
+  }
+
+  .analysis-panels-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.875rem;
+  }
+
+  .analysis-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem 0.75rem;
+  }
+
+  .tradeoff-console-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    align-items: center;
+  }
+
+  .tradeoff-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.625rem;
+  }
+
+  /* Online Live Play Responsive Grids */
+  .online-lobby-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-height: auto;
+  }
+
+  .online-lobby-showcase {
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .online-lobby-controls {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 1.25rem;
+    padding: 1rem;
+  }
+
+  .online-match-topbar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 52px;
+    padding: 0.375rem 0.5rem;
+  }
+
+  .online-match-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+    padding: 0.5rem;
+    align-items: start;
+  }
+
+  .online-board-column {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 0;
+  }
+
+  .online-match-sidepanel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+  }
+
+  .online-player-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.625rem;
+    padding: 0.5rem 0.25rem;
+  }
+
+  .online-player-clock {
+    min-width: 96px;
+    padding: 0.375rem 0.75rem;
+    font-size: clamp(1rem, 3.6vw, 1.375rem);
+  }
+
+  .online-modal-panel {
+    width: 100%;
+    max-height: 90dvh;
+    overflow-y: auto;
+  }
+
+  /* ---- Mobile / Phone (<= 639px) ---- */
+  @media (max-width: 639px) {
+    .app-shell-container {
+      padding: 3.5rem 0.5rem 1.25rem;
+      gap: 0.75rem;
+    }
+
+    .app-workspace-tabs {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      touch-action: pan-x;
+      scroll-snap-type: x proximity;
+      scrollbar-width: none;
+      padding-bottom: 0.25rem;
+    }
+
+    .app-workspace-tabs > button {
+      scroll-snap-align: start;
+    }
+
+    .app-workspace-tabs::-webkit-scrollbar {
+      display: none;
+    }
+
+    .promo-banner-img {
+      aspect-ratio: 16 / 9;
+      max-height: 220px;
+    }
+
+    .analysis-metrics-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .analysis-metrics-grid > :last-child {
+      grid-column: span 2;
+    }
+
+    .online-match-sidepanel {
+      display: none;
+    }
+  }
+
+  @media (max-width: 390px) {
+    .online-player-strip {
+      gap: 0.375rem;
+    }
+
+    .online-player-clock {
+      min-width: 82px;
+      padding: 0.35rem 0.5rem;
+      font-size: 1rem;
+    }
+
+    .tradeoff-metrics-grid {
+      gap: 0.5rem;
+    }
+  }
+
+  /* ---- Tablet (640px – 1023px) ---- */
+  @media (min-width: 640px) and (max-width: 1023px) {
+    .app-header-bar {
+      height: 3.5rem;
+    }
+
+    .app-shell-container {
+      padding: 4.5rem 1.25rem 1.75rem;
+      gap: 1.125rem;
+    }
+
+    .app-control-card {
+      padding: 1rem;
+      gap: 0.875rem;
+    }
+
+    .promo-banner-img {
+      aspect-ratio: 16 / 7;
+      max-height: 300px;
+    }
+
+    .analyzer-controls-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .analyzer-controls-grid > :last-child {
+      grid-column: span 1;
+    }
+
+    .analysis-panels-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem;
+    }
+
+    .analysis-panels-grid > :first-child {
+      grid-column: span 2;
+    }
+
+    .tradeoff-console-grid {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 1.25rem;
+    }
+
+    .tradeoff-console-controls {
+      grid-column: span 7;
+    }
+
+    .tradeoff-metrics-grid {
+      grid-column: span 5;
+    }
+
+    .online-lobby-grid {
+      grid-template-columns: minmax(0, 1fr) 340px;
+      min-height: 500px;
+    }
+
+    .online-lobby-showcase {
+      display: flex;
+      padding: 1.25rem;
+    }
+
+    .online-lobby-controls {
+      padding: 1.25rem;
+      border-inline-start: 1px solid rgba(255, 255, 255, 0.07);
+    }
+
+    .online-match-stage {
+      padding: 1rem 1.25rem;
+    }
+
+    .online-match-sidepanel {
+      display: none;
+    }
+
+    .online-player-clock {
+      min-width: 112px;
+      font-size: 1.3rem;
+    }
+  }
+
+  /* ---- Desktop (>= 1024px) ---- */
+  @media (min-width: 1024px) {
+    .app-header-bar {
+      height: 3.5rem;
+    }
+
+    .app-shell-container {
+      padding: 4.5rem 1.5rem 2rem;
+      gap: 1.25rem;
+    }
+
+    .app-control-card {
+      padding: 1rem 1.25rem;
+    }
+
+    .analyzer-workspace-grid {
+      grid-template-columns: minmax(0, 1.45fr) minmax(340px, 1fr);
+      gap: 1.25rem;
+    }
+
+    .analyzer-controls-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .analyzer-controls-grid > :last-child {
+      grid-column: span 1;
+    }
+
+    .tradeoff-console-grid {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 1.5rem;
+    }
+
+    .tradeoff-console-controls {
+      grid-column: span 7;
+    }
+
+    .tradeoff-metrics-grid {
+      grid-column: span 5;
+    }
+
+    .online-lobby-grid {
+      grid-template-columns: minmax(0, 1fr) 400px;
+      min-height: 560px;
+    }
+
+    .online-lobby-showcase {
+      display: flex;
+      padding: 1.5rem;
+    }
+
+    .online-lobby-controls {
+      padding: 1.5rem;
+      border-inline-start: 1px solid rgba(255, 255, 255, 0.07);
+    }
+
+    .online-match-topbar {
+      padding: 0.5rem 1rem;
+    }
+
+    .online-match-stage {
+      grid-template-columns: minmax(0, 1fr) 310px;
+      gap: 1.25rem;
+      padding: 1.25rem;
+      align-items: start;
+    }
+
+    .online-player-clock {
+      min-width: 116px;
+      font-size: 1.375rem;
+    }
+  }
+
+  /* ---- Wide Desktop (>= 1280px) ---- */
+  @media (min-width: 1280px) {
+    .app-shell-container {
+      padding: 4.5rem 2rem 2.25rem;
+      gap: 1.5rem;
+    }
+
+    .analyzer-workspace-grid {
+      grid-template-columns: minmax(0, 1.75fr) minmax(380px, 1fr);
+      gap: 1.5rem;
+    }
+
+    .online-lobby-grid {
+      grid-template-columns: minmax(0, 1fr) 430px;
+      min-height: 600px;
+    }
+
+    .online-lobby-showcase {
+      padding: 2rem;
+    }
+
+    .online-match-stage {
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: 1.5rem;
+      padding: 1.5rem;
+    }
   }
 }
 
@@ -52,16 +555,6 @@
   transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
 
 /* Subtle scrollbar for move lists and UCI log (WebKit/Chromium alongside standard CSS properties) */
 ::-webkit-scrollbar {

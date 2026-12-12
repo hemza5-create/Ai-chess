@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Chess, type Square } from 'chess.js';
 import { ChessPieceSvg, type PieceCode } from './ChessPieces.tsx';
 
@@ -7,7 +8,7 @@ const FILES_BLACK = ['h', 'g', 'f', 'e', 'd', 'c', 'b', 'a'] as const;
 const RANKS_WHITE = ['8', '7', '6', '5', '4', '3', '2', '1'] as const;
 const RANKS_BLACK = ['1', '2', '3', '4', '5', '6', '7', '8'] as const;
 const PROMOTION_OPTIONS = ['q', 'r', 'b', 'n'] as const;
-const DRAG_THRESHOLD_PX = 6;
+const DRAG_THRESHOLD_PX = 4;
 
 type PromotionPiece = (typeof PROMOTION_OPTIONS)[number];
 
@@ -20,8 +21,12 @@ interface PendingPromotion {
 interface ActivePointerGesture {
   pointerId: number;
   from: Square;
+  pieceCode: PieceCode;
   startX: number;
   startY: number;
+  clientX: number;
+  clientY: number;
+  squareSizePx: number;
   wasAlreadySelected: boolean;
   moved: boolean;
 }
@@ -40,6 +45,11 @@ function toPieceCode(color: 'w' | 'b', type: string): PieceCode {
   return `${color}${type.toUpperCase()}` as PieceCode;
 }
 
+function buildLiveOverlayTransform(clientX: number, clientY: number, squareSizePx: number): string {
+  const half = Math.max(36, squareSizePx) / 2;
+  return `translate3d(${(clientX - half).toFixed(1)}px, ${(clientY - half).toFixed(1)}px, 0) scale(1.15)`;
+}
+
 export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
   fen,
   orientation,
@@ -50,12 +60,22 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
   onMove,
 }) => {
   const gridRef = useRef<HTMLDivElement | null>(null);
+  const cachedRectRef = useRef<DOMRect | null>(null);
+  const dragOverlayRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<ActivePointerGesture | null>(null);
 
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
-  const [draggingFrom, setDraggingFrom] = useState<Square | null>(null);
+  const [draggingGesture, setDraggingGesture] = useState<{
+    from: Square;
+    pieceCode: PieceCode;
+    clientX: number;
+    clientY: number;
+    squareSizePx: number;
+  } | null>(null);
   const [hoverSquare, setHoverSquare] = useState<Square | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<PendingPromotion | null>(null);
+
+  const draggingFrom = draggingGesture?.from ?? null;
 
   const files = orientation === 'w' ? FILES_WHITE : FILES_BLACK;
   const ranks = orientation === 'w' ? RANKS_WHITE : RANKS_BLACK;
@@ -74,8 +94,9 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
   // Clear transient selection/drag whenever the board state or side changes
   useEffect(() => {
     gestureRef.current = null;
+    cachedRectRef.current = null;
     setSelectedSquare(null);
-    setDraggingFrom(null);
+    setDraggingGesture(null);
     setHoverSquare(null);
     setPendingPromotion(null);
   }, [fen, interactive, orientation]);
@@ -152,13 +173,13 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
         const piece = pieceMap.get(from);
         setPendingPromotion({ from, to, color: piece?.color ?? turn });
         setSelectedSquare(null);
-        setDraggingFrom(null);
+        setDraggingGesture(null);
         setHoverSquare(null);
         return true;
       }
 
       setSelectedSquare(null);
-      setDraggingFrom(null);
+      setDraggingGesture(null);
       setHoverSquare(null);
       onMove(from, to);
       return true;
@@ -166,10 +187,9 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
     [canPlayNow, onMove, chess, pieceMap, turn]
   );
 
-  const resolveSquareFromPoint = useCallback(
-    (clientX: number, clientY: number): Square | null => {
-      const rect = gridRef.current?.getBoundingClientRect();
-      if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+  const resolveSquareFromRect = useCallback(
+    (rect: DOMRect, clientX: number, clientY: number): Square | null => {
+      if (rect.width <= 0 || rect.height <= 0) return null;
       const relX = clientX - rect.left;
       const relY = clientY - rect.top;
       if (relX < 0 || relY < 0 || relX >= rect.width || relY >= rect.height) {
@@ -183,27 +203,39 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
   );
 
   // Unified pointer handler eliminates mobile touchstart + synthetic click double-firing
-  // and handles tap-to-move and drag-and-drop identically on Android, iOS, and desktop.
+  // and handles tap-to-move and GPU-accelerated drag-and-drop identically on Android, iOS, and desktop.
   const handleGridPointerDown = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
       if (!canPlayNow || pendingPromotion) return;
       if (event.pointerType === 'mouse' && event.button !== 0) return;
 
-      const sq = resolveSquareFromPoint(event.clientX, event.clientY);
+      const gridEl = gridRef.current;
+      if (!gridEl) return;
+      const rect = gridEl.getBoundingClientRect();
+      cachedRectRef.current = rect;
+
+      const sq = resolveSquareFromRect(rect, event.clientX, event.clientY);
       if (!sq) return;
 
       if (selectedSquare && sq !== selectedSquare && attemptMove(selectedSquare, sq)) {
         gestureRef.current = null;
+        cachedRectRef.current = null;
         return;
       }
 
       if (isOwnMovablePiece(sq)) {
+        const pieceInfo = pieceMap.get(sq);
+        if (!pieceInfo) return;
         const wasAlreadySelected = selectedSquare === sq;
         gestureRef.current = {
           pointerId: event.pointerId,
           from: sq,
+          pieceCode: pieceInfo.code,
           startX: event.clientX,
           startY: event.clientY,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          squareSizePx: rect.width / 8,
           wasAlreadySelected,
           moved: false,
         };
@@ -215,10 +247,19 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
         }
       } else {
         gestureRef.current = null;
+        cachedRectRef.current = null;
         setSelectedSquare(null);
       }
     },
-    [canPlayNow, pendingPromotion, resolveSquareFromPoint, selectedSquare, attemptMove, isOwnMovablePiece]
+    [
+      canPlayNow,
+      pendingPromotion,
+      resolveSquareFromRect,
+      selectedSquare,
+      attemptMove,
+      isOwnMovablePiece,
+      pieceMap,
+    ]
   );
 
   const handleGridPointerMove = useCallback(
@@ -226,17 +267,40 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
       const gesture = gestureRef.current;
       if (!gesture || gesture.pointerId !== event.pointerId) return;
 
+      const gridEl = gridRef.current;
+      const rect = cachedRectRef.current ?? gridEl?.getBoundingClientRect() ?? null;
+      if (!rect) return;
+      cachedRectRef.current = rect;
+
+      gesture.clientX = event.clientX;
+      gesture.clientY = event.clientY;
+      gesture.squareSizePx = rect.width / 8;
+
       if (!gesture.moved) {
         const distance = Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY);
         if (distance < DRAG_THRESHOLD_PX) return;
         gesture.moved = true;
-        setDraggingFrom(gesture.from);
+        setDraggingGesture({
+          from: gesture.from,
+          pieceCode: gesture.pieceCode,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          squareSizePx: gesture.squareSizePx,
+        });
       }
 
-      const over = resolveSquareFromPoint(event.clientX, event.clientY);
+      if (dragOverlayRef.current) {
+        dragOverlayRef.current.style.transform = buildLiveOverlayTransform(
+          event.clientX,
+          event.clientY,
+          gesture.squareSizePx
+        );
+      }
+
+      const over = resolveSquareFromRect(rect, event.clientX, event.clientY);
       setHoverSquare((prev) => (prev === over ? prev : over));
     },
-    [resolveSquareFromPoint]
+    [resolveSquareFromRect]
   );
 
   const handleGridPointerUp = useCallback(
@@ -244,6 +308,9 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
       const gesture = gestureRef.current;
       if (!gesture || gesture.pointerId !== event.pointerId) return;
       gestureRef.current = null;
+
+      const rect = cachedRectRef.current ?? gridRef.current?.getBoundingClientRect() ?? null;
+      cachedRectRef.current = null;
 
       try {
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -253,11 +320,11 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
         // Ignore release errors
       }
 
-      setDraggingFrom(null);
+      setDraggingGesture(null);
       setHoverSquare(null);
 
-      if (gesture.moved) {
-        const target = resolveSquareFromPoint(event.clientX, event.clientY);
+      if (gesture.moved && rect) {
+        const target = resolveSquareFromRect(rect, event.clientX, event.clientY);
         if (target && target !== gesture.from) {
           attemptMove(gesture.from, target);
         }
@@ -268,7 +335,7 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
         setSelectedSquare(null);
       }
     },
-    [resolveSquareFromPoint, attemptMove]
+    [resolveSquareFromRect, attemptMove]
   );
 
   const handleGridPointerCancel = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
@@ -276,7 +343,8 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
     if (gesture && gesture.pointerId === event.pointerId) {
       gestureRef.current = null;
     }
-    setDraggingFrom(null);
+    cachedRectRef.current = null;
+    setDraggingGesture(null);
     setHoverSquare(null);
   }, []);
 
@@ -353,7 +421,7 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
           onPointerMove={handleGridPointerMove}
           onPointerUp={handleGridPointerUp}
           onPointerCancel={handleGridPointerCancel}
-          className="relative grid grid-cols-8 grid-rows-8 aspect-square w-full overflow-hidden rounded-[3px] touch-none"
+          className="relative grid grid-cols-8 grid-rows-8 aspect-square w-full overflow-hidden rounded-[3px] touch-none select-none [-webkit-tap-highlight-color:transparent]"
         >
           {ranks.map((rank, rowIdx) =>
             files.map((file, colIdx) => {
@@ -379,10 +447,11 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
                 <button
                   key={sq}
                   type="button"
+                  data-chess-square="true"
                   aria-label={piece ? `${sq} ${piece.code}` : sq}
                   onKeyDown={(event) => handleSquareKeyDown(event, sq)}
                   className={[
-                    'relative flex items-center justify-center w-full h-full p-0 border-0 focus:outline-none',
+                    'relative flex items-center justify-center w-full h-full p-0 border-0 focus:outline-none touch-none select-none',
                     squareBg,
                     movable || legal ? 'cursor-pointer' : 'cursor-default',
                     isDropHover ? 'ring-3 sm:ring-4 ring-inset ring-white/85 z-10' : '',
@@ -395,17 +464,9 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
                     />
                   )}
 
-                  {piece && (
-                    <span
-                      className={[
-                        'pointer-events-none relative z-10 flex items-center justify-center w-[90%] h-[90%] transition-transform duration-100',
-                        draggingFrom === sq ? 'opacity-50 scale-110' : 'opacity-100',
-                      ].join(' ')}
-                    >
-                      <ChessPieceSvg
-                        piece={piece.code}
-                        className="w-full h-full drop-shadow-[0_2px_2px_rgba(0,0,0,0.3)]"
-                      />
+                  {piece && draggingFrom !== sq && (
+                    <span className="pointer-events-none relative z-10 flex items-center justify-center w-[90%] h-[90%]">
+                      <ChessPieceSvg piece={piece.code} className="w-full h-full" />
                     </span>
                   )}
 
@@ -495,6 +556,28 @@ export const LiveChessBoard: React.FC<LiveChessBoardProps> = ({
         {/* Bottom-right corner spacer */}
         <div aria-hidden="true" />
       </div>
+
+      {draggingGesture &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={dragOverlayRef}
+            aria-hidden="true"
+            className="fixed top-0 left-0 pointer-events-none z-[120] will-change-transform"
+            style={{
+              width: `${Math.max(36, draggingGesture.squareSizePx)}px`,
+              height: `${Math.max(36, draggingGesture.squareSizePx)}px`,
+              transform: buildLiveOverlayTransform(
+                draggingGesture.clientX,
+                draggingGesture.clientY,
+                draggingGesture.squareSizePx
+              ),
+            }}
+          >
+            <ChessPieceSvg piece={draggingGesture.pieceCode} className="w-full h-full" />
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

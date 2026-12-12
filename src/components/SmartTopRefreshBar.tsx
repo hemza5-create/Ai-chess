@@ -1302,7 +1302,7 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
     <>
       <div
         dir={meta.dir}
-        className="rounded-2xl border border-slate-400/35 bg-[#0D1119]/35 backdrop-blur-md shadow-xl px-3 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4"
+        className="rounded-2xl border border-slate-400/35 bg-[#0D1119]/35 backdrop-blur-md shadow-xl px-3 sm:px-4 py-2.5 sm:py-3 refresh-bar-layout"
       >
         {/* Start: Live Cloud & System Readiness */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">

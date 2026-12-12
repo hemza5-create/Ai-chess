@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Chess } from 'chess.js';
 import type { Square } from 'chess.js';
-import { motion, useReducedMotion } from 'motion/react';
+import { motion } from 'motion/react';
 import { Maximize2, Minimize2, ZoomIn, ZoomOut, FlipVertical2 } from 'lucide-react';
 import { ChessPieceSvg, type PieceCode } from './ChessPieces.tsx';
 import { FittedBoardBox } from './FittedBoardBox.tsx';
@@ -162,7 +162,6 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
   const [zoomPercent, setZoomPercent] = useState<number>(100);
   const [persistedFullscreen, setPersistedFullscreen, togglePersistedFullscreen] =
     usePersistedBoardFullscreen(fullscreenPersistKey);
-  const prefersReducedMotion = useReducedMotion();
 
   const winPercentages = useMemo(
     () => resolveBoardWinPercentages(fen, winProbabilityWhite),
@@ -385,17 +384,22 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
     [disabled, onMoveAttempt]
   );
 
-  const { boardGridRef, activeDrag, gridPointerProps, handleKeyboardSquareClick } =
-    useFastBoardPointer({
-      fen,
-      orientation,
-      disabled,
-      selectedSquare,
-      setSelectedSquare,
-      legalTargets,
-      promotionMoves,
-      onCommitMove: commitMove,
-    });
+  const {
+    boardGridRef,
+    dragOverlayRef,
+    activeDrag,
+    gridPointerProps,
+    handleKeyboardSquareClick,
+  } = useFastBoardPointer({
+    fen,
+    orientation,
+    disabled,
+    selectedSquare,
+    setSelectedSquare,
+    legalTargets,
+    promotionMoves,
+    onCommitMove: commitMove,
+  });
 
   const arrowGeom = useMemo(() => {
     const target =
@@ -849,7 +853,7 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
                     {altArrowGeom && (
                       <motion.g
                         key={altArrowGeom.key}
-                        initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.94 }}
+                        initial={{ opacity: 0, scale: 0.94 }}
                         animate={{ opacity: 1, scale: 1 }}
                         transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
                         style={{ transformOrigin: `${altArrowGeom.from.x}% ${altArrowGeom.from.y}%` }}
@@ -877,7 +881,7 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
                     {arrowGeom && (
                       <motion.g
                         key={arrowGeom.key}
-                        initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.94 }}
+                        initial={{ opacity: 0, scale: 0.94 }}
                         animate={{ opacity: 1, scale: 1 }}
                         transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
                         style={{ transformOrigin: `${arrowGeom.from.x}% ${arrowGeom.from.y}%` }}
@@ -947,8 +951,9 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
         {/* Floating dragged piece overlay rendered outside FittedBoardBox CSS transform for exact fixed viewport coordinates */}
         {activeDrag && (
           <div
+            ref={dragOverlayRef}
             aria-hidden="true"
-            className="fixed top-0 left-0 pointer-events-none z-[120]"
+            className="fixed top-0 left-0 pointer-events-none z-[120] will-change-transform"
             style={{
               width: `${Math.max(36, activeDrag.squareSizePx)}px`,
               height: `${Math.max(36, activeDrag.squareSizePx)}px`,
@@ -957,7 +962,7 @@ export const TacticalBoard: React.FC<TacticalBoardProps> = ({
               }px, 0) scale(1.12)`,
             }}
           >
-            <ChessPieceSvg piece={activeDrag.piece} className="w-full h-full drop-shadow-xl" />
+            <ChessPieceSvg piece={activeDrag.piece} className="w-full h-full" />
           </div>
         )}
       </>
