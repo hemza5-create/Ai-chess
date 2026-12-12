@@ -174,10 +174,18 @@ function generateId(prefix: string): string {
 }
 
 function generateRoomCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = new Uint8Array(6);
-  globalThis.crypto?.getRandomValues(bytes);
-  return Array.from(bytes, (b) => chars[b % chars.length]).join('');
+  if (globalThis.crypto?.getRandomValues) {
+    const arr = new Uint32Array(1);
+    // Avoid modulo bias across 1,000,000 values (largest multiple of 1e6 below 2^32 is 4,294,000,000)
+    const limitVal = 4_294_000_000;
+    let value = 0;
+    do {
+      globalThis.crypto.getRandomValues(arr);
+      value = arr[0];
+    } while (value >= limitVal);
+    return String(value % 1_000_000).padStart(6, '0');
+  }
+  return String(Math.floor(Math.random() * 1_000_000)).padStart(6, '0');
 }
 
 let firestoreClockOffsetMs: number | null = null;
@@ -209,11 +217,13 @@ export function extractNormalizedRoomCode(raw: string): string {
     return trimmed;
   }
   try {
-    if (/^https?:\/\//i.test(trimmed) || trimmed.includes('room=')) {
+    if (/^https?:\/\//i.test(trimmed) || trimmed.includes('challenge=') || trimmed.includes('room=')) {
       const parsed = /^https?:\/\//i.test(trimmed)
         ? new URL(trimmed)
         : new URL(`https://local.invalid/?${trimmed.replace(/^[/?]+/, '')}`);
-      const roomParam = parsed.searchParams.get('room')?.trim();
+      const roomParam = (
+        parsed.searchParams.get('challenge') ?? parsed.searchParams.get('room')
+      )?.trim();
       if (roomParam) {
         return roomParam.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8);
       }
@@ -1550,6 +1560,17 @@ export type CloudJoinFailureReason =
 export interface CloudJoinRoomResult {
   matchId: string | null;
   reason?: CloudJoinFailureReason;
+  initialDoc?: FirestoreMatchDoc | null;
+}
+
+export async function fetchLatestCloudMatchDoc(matchId: string): Promise<FirestoreMatchDoc | null> {
+  if (!matchId) return null;
+  try {
+    const snap = await getDocFromServer(doc(getDb(), 'matches', matchId));
+    return snap.exists() ? (snap.data() as FirestoreMatchDoc) : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function claimQueueCandidateAtomically(
@@ -2163,6 +2184,7 @@ async function joinCloudMatchDocument(
   const writeStartedAt = Date.now();
 
   type JoinOutcome = 'joined' | 'already_participant' | CloudJoinFailureReason;
+  let joinedDoc: FirestoreMatchDoc | null = null;
 
   const outcome = await withFirestoreRetry<JoinOutcome>(OperationType.UPDATE, path, async () => {
     const currentDb = getDb();
@@ -2181,6 +2203,7 @@ async function joinCloudMatchDocument(
         return 'not_found';
       }
       if (current.whiteUid === selfUid || current.blackUid === selfUid) {
+        joinedDoc = current;
         return 'already_participant';
       }
       if (current.status !== 'waiting') {
@@ -2203,6 +2226,16 @@ async function joinCloudMatchDocument(
           status: 'playing',
           updatedAt: serverTimestamp(),
         });
+        joinedDoc = {
+          ...current,
+          whiteUid: selfUid,
+          whiteName: myName,
+          whiteCountry: myCountry,
+          whitePlatform: myPlatform,
+          whiteElo: authoritativeElo,
+          status: 'playing',
+          updatedAt: undefined,
+        };
         return 'joined';
       }
       if (current.blackUid === '') {
@@ -2215,6 +2248,16 @@ async function joinCloudMatchDocument(
           status: 'playing',
           updatedAt: serverTimestamp(),
         });
+        joinedDoc = {
+          ...current,
+          blackUid: selfUid,
+          blackName: myName,
+          blackCountry: myCountry,
+          blackPlatform: myPlatform,
+          blackElo: authoritativeElo,
+          status: 'playing',
+          updatedAt: undefined,
+        };
         return 'joined';
       }
       return 'room_full_or_started';
@@ -2232,7 +2275,7 @@ async function joinCloudMatchDocument(
         .catch(() => undefined);
     }
     await deleteDoc(doc(getDb(), 'matchmakingQueue', selfUid)).catch(() => undefined);
-    return { matchId: m.matchId };
+    return { matchId: m.matchId, initialDoc: joinedDoc };
   }
 
   return { matchId: null, reason: outcome };

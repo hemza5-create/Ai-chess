@@ -107,7 +107,7 @@
         },
         "timeControlId": {
           "type": "string",
-          "enum": ["3+2", "5+0", "10+0", "15+10"]
+          "enum": ["1+0", "3+0", "3+2", "5+0", "10+0", "15+10"]
         },
         "targetPlatform": {
           "type": "string",
@@ -180,7 +180,7 @@
         },
         "timeControlId": {
           "type": "string",
-          "enum": ["3+2", "5+0", "10+0", "15+10"]
+          "enum": ["1+0", "3+0", "3+2", "5+0", "10+0", "15+10"]
         },
         "isPrivate": {
           "type": "boolean"

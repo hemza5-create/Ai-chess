@@ -22,7 +22,7 @@ const API_ROUTES_STORAGE_KEY = 'chess_vision_api_routes_v2';
 const MULTI_CLOUD_CONFIG_KEY = 'chess_vision_multi_cloud_v1';
 const CLIENT_FIRST_BOOT_KEY = 'chess_vision_first_boot_v1';
 
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.5.0';
 export const DEFAULT_EXTERNAL_SERVER_ID = 'cvsu-uci-core-v2';
 export const LIVE_PUBLIC_APP_URL = 'https://ai-chess-rust.vercel.app';
 export const LIVE_SHARED_APP_URL =

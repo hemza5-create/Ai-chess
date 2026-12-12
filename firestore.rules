@@ -68,11 +68,12 @@ service cloud.firestore {
     }
 
     function isValidTimeControl(val) {
-      return val is string && val.size() >= 3 && val.size() <= 6 && val in ['3+2', '5+0', '10+0', '15+10'];
+      return val is string && val.size() >= 3 && val.size() <= 6 && val in ['1+0', '3+0', '3+2', '5+0', '10+0', '15+10'];
     }
 
     function initialTimeMsForControl(tc) {
-      return tc == '3+2' ? 180000
+      return tc == '1+0' ? 60000
+        : (tc == '3+0' || tc == '3+2') ? 180000
         : tc == '5+0' ? 300000
         : tc == '10+0' ? 600000
         : 900000;

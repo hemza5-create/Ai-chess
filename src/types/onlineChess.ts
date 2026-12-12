@@ -1,4 +1,4 @@
-export type OnlineTimeControlId = '3+2' | '5+0' | '10+0' | '15+10';
+export type OnlineTimeControlId = '1+0' | '3+0' | '3+2' | '5+0' | '10+0' | '15+10';
 
 export type ClientPlatform = 'web' | 'android';
 export type PlatformFilter = 'all' | ClientPlatform;
@@ -7,10 +7,12 @@ export interface OnlineTimeControl {
   id: OnlineTimeControlId;
   initialMs: number;
   incrementMs: number;
-  category: 'blitz' | 'rapid' | 'classical';
+  category: 'bullet' | 'blitz' | 'rapid' | 'classical';
 }
 
 export const ONLINE_TIME_CONTROLS: Record<OnlineTimeControlId, OnlineTimeControl> = {
+  '1+0': { id: '1+0', initialMs: 1 * 60_000, incrementMs: 0, category: 'bullet' },
+  '3+0': { id: '3+0', initialMs: 3 * 60_000, incrementMs: 0, category: 'blitz' },
   '3+2': { id: '3+2', initialMs: 3 * 60_000, incrementMs: 2_000, category: 'blitz' },
   '5+0': { id: '5+0', initialMs: 5 * 60_000, incrementMs: 0, category: 'blitz' },
   '10+0': { id: '10+0', initialMs: 10 * 60_000, incrementMs: 0, category: 'rapid' },

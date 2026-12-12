@@ -112,7 +112,12 @@ export default function App() {
 
   const initialRoomParam =
     (typeof window !== 'undefined'
-      ? new URLSearchParams(window.location.search).get('room')?.trim().toUpperCase()
+      ? (
+          new URLSearchParams(window.location.search).get('challenge') ??
+          new URLSearchParams(window.location.search).get('room')
+        )
+          ?.trim()
+          .toUpperCase()
       : '') ?? '';
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<
     'analyzer' | 'coach' | 'puzzles' | 'traps' | 'tactics' | 'bestMove' | 'keyVault' | 'online'
