@@ -432,6 +432,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
   const [optimisticMatch, setOptimisticMatch] = useState<FirestoreMatchDoc | null>(null);
   const [cloudStreamSynced, setCloudStreamSynced] = useState<boolean>(true);
   const [cloudFromCache, setCloudFromCache] = useState<boolean>(false);
+  const [cloudRoomClosedOnServer, setCloudRoomClosedOnServer] = useState<boolean>(false);
 
   // Active bot match state
   const [botMatch, setBotMatch] = useState<BotMatchState | null>(null);
@@ -668,6 +669,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
       setOptimisticMatch(null);
       setCloudChatMessages([]);
       setBotChatMessages([]);
+      setCloudRoomClosedOnServer(false);
       timeoutClaimedMatchRef.current = null;
       cloudTurnAnchorRef.current = {
         key: `${matchId}:${initialDoc?.status ?? ''}:${initialDoc?.moveCount ?? 0}`,
@@ -771,8 +773,10 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           const prev = cloudMatchRef.current;
           // Keep the finished summary card visible if room doc was cleaned up after game end
           if (prev && prev.matchId === cloudMatchId && prev.status === 'finished') {
+            setCloudRoomClosedOnServer(true);
             return;
           }
+          setCloudRoomClosedOnServer(true);
           setCloudMatchId(null);
           setCloudMatch(null);
           setOptimisticMatch(null);
@@ -780,6 +784,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
           showToast('تم إغلاق الغرفة.');
           return;
         }
+        setCloudRoomClosedOnServer(false);
 
         const prev = cloudMatchRef.current;
         if (!isCloudMatchSnapshotNewerOrEqual(prev, docData)) {
@@ -1924,6 +1929,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
         setCloudMatchId(null);
         setCloudMatch(null);
         setOptimisticMatch(null);
+        setCloudRoomClosedOnServer(false);
         setBotMatch(null);
         setCloudChatMessages([]);
         setBotChatMessages([]);
@@ -3046,6 +3052,7 @@ export const OnlinePlayPage: React.FC<OnlinePlayPageProps> = ({
                   activeMode === 'bot' ||
                   Boolean(
                     cloudMatchId &&
+                      !cloudRoomClosedOnServer &&
                       currentUid &&
                       effectiveCloudMatch &&
                       (effectiveCloudMatch.whiteUid === currentUid ||

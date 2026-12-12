@@ -724,6 +724,8 @@ export const LiveMatchChatPanel: React.FC<LiveMatchChatPanelProps> = ({
               placeholder={
                 canSend
                   ? 'اكتب رسالة أو اختر إيموجي / قطعة...'
+                  : roomStatus === 'finished'
+                  ? 'أُغلقت الغرفة بعد انتهاء المباراة'
                   : 'انضم للمباراة لتفعيل الدردشة'
               }
               className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl bg-[#161512] border border-white/12 text-xs sm:text-sm text-white placeholder:text-[#7f7c77] focus:outline-none focus:border-[#81b64c] disabled:opacity-50"

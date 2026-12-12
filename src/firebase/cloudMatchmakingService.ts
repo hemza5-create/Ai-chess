@@ -499,9 +499,8 @@ async function getDocsPreferServer<T>(q: Query<T>) {
 }
 
 function resolveAuthoritativeRankElo(data: Record<string, unknown> | undefined | null): number {
-  if (!data) return 1200;
-  const rawElo = Number(data.elo);
-  return Number.isInteger(rawElo) && rawElo >= 400 && rawElo <= 3500 ? rawElo : 1200;
+  if (!data || typeof data.elo !== 'number') return 1200;
+  return Number.isInteger(data.elo) && data.elo >= 400 && data.elo <= 3500 ? data.elo : 1200;
 }
 
 function hasValidRankingSchemaFields(data: Record<string, unknown>, expectedUid: string): boolean {
