@@ -313,8 +313,8 @@
     }
 
     .promo-banner-img {
-      aspect-ratio: 16 / 7;
-      max-height: 300px;
+      aspect-ratio: 16 / 9;
+      max-height: 360px;
     }
   }
 

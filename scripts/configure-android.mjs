@@ -874,7 +874,6 @@ const bundledAistudioDir = path.join(androidMainDir, 'assets', 'public', 'assets
 if (fs.existsSync(bundledAistudioDir)) {
   const keepFiles = new Set([
     '1795736425245_8118926f.jpg',
-    'FB_IMG_1795486450572_eb120a57.jpg',
     'apple-touch-icon_f4ce301f.png',
   ]);
   let pruned = 0;

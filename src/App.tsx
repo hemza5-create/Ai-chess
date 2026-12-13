@@ -511,8 +511,9 @@ export default function App() {
         aria-hidden="true"
       >
         <img
-          src="/assets/aistudio/FB_IMG_1795486450572_eb120a57.jpg"
+          src="/assets/chess_bg_ultrahd.jpg"
           alt=""
+          referrerPolicy="no-referrer"
           className="w-full h-full object-cover object-center opacity-95"
         />
         <div className="absolute inset-0 bg-gradient-to-b from-[#0B0E14]/38 via-[#0B0E14]/22 to-[#0B0E14]/45" />
