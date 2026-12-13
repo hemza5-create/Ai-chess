@@ -37,7 +37,7 @@ import { AuthModal } from './components/AuthModal.tsx';
 import { TwoFactorModal } from './components/TwoFactorModal.tsx';
 import { LanguageSwitcher } from './components/LanguageSwitcher.tsx';
 import { SmartTopRefreshBar } from './components/SmartTopRefreshBar.tsx';
-import { WavingAlgeriaFlagBackdrop } from './components/WavingAlgeriaFlagBackdrop.tsx';
+import { WavingAlgeriaFlagBackdrop } from './components/WavingAlgeriaFlagBackdrop;
 import { LivePlaySection } from './components/LivePlaySection.tsx';
 import { useFirebase } from './firebase/FirebaseContext.tsx';
 import { useLanguage } from './i18n/LanguageContext.tsx';
