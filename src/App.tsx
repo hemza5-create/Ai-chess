@@ -142,6 +142,8 @@ export default function App() {
   const [showTwoFactorModal, setShowTwoFactorModal] = useState<boolean>(false);
   const [vaultAdminToken, setVaultAdminToken] = useState<string>('');
   const isVaultAdminUnlocked = Boolean(vaultAdminToken);
+  const [promoBannerSrc, setPromoBannerSrc] = useState<string>('/assets/chess_legends_banner.jpg');
+  const [promoBannerFailed, setPromoBannerFailed] = useState<boolean>(false);
   const brandTapTimesRef = useRef<number[]>([]);
 
   const handleLockAndHideVault = useCallback(() => {
@@ -514,6 +516,10 @@ export default function App() {
           src="/assets/chess_bg_ultrahd.jpg"
           alt=""
           referrerPolicy="no-referrer"
+          decoding="async"
+          onError={(e) => {
+            e.currentTarget.style.display = 'none';
+          }}
           className="w-full h-full object-cover object-center opacity-95"
         />
         <div className="absolute inset-0 bg-gradient-to-b from-[#0B0E14]/38 via-[#0B0E14]/22 to-[#0B0E14]/45" />
@@ -862,12 +868,59 @@ export default function App() {
         {/* Online Quick Entry Banner */}
         <div className="promo-banner-wrap">
           <div className="relative overflow-hidden rounded-2xl border border-slate-400/35 bg-[#111827]/30 backdrop-blur-sm shadow-2xl group">
-            <img
-              src="/assets/aistudio/1795736425245_8118926f.jpg"
-              alt={t.brandName}
-              onClick={() => setActiveWorkspaceTab('online')}
-              className="promo-banner-img select-none cursor-pointer transition-transform duration-200 transform-gpu group-hover:scale-[1.01]"
-            />
+            {!promoBannerFailed ? (
+              <img
+                src={promoBannerSrc}
+                alt={t.brandName}
+                referrerPolicy="no-referrer"
+                decoding="async"
+                onClick={() => setActiveWorkspaceTab('online')}
+                onError={() => {
+                  if (promoBannerSrc !== '/assets/aistudio/1795736425245_8118926f.jpg') {
+                    setPromoBannerSrc('/assets/aistudio/1795736425245_8118926f.jpg');
+                  } else {
+                    setPromoBannerFailed(true);
+                  }
+                }}
+                className="promo-banner-img select-none cursor-pointer transition-transform duration-200 transform-gpu group-hover:scale-[1.01]"
+              />
+            ) : (
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => setActiveWorkspaceTab('online')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setActiveWorkspaceTab('online');
+                  }
+                }}
+                className="promo-banner-img relative flex flex-col items-center justify-center bg-gradient-to-br from-[#1b1610] via-[#111827] to-[#0b101b] cursor-pointer px-4 pb-14 select-none"
+              >
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 opacity-20"
+                  style={{
+                    backgroundImage:
+                      'radial-gradient(circle at 50% 28%, rgba(245, 158, 11, 0.35), transparent 62%)',
+                  }}
+                />
+                <svg
+                  viewBox="0 0 64 64"
+                  aria-hidden="true"
+                  className="relative w-12 h-12 sm:w-14 sm:h-14 text-amber-400/90 drop-shadow-[0_4px_12px_rgba(0,0,0,0.85)] mb-2"
+                  fill="currentColor"
+                >
+                  <path d="M12 48h40v6H12v-6zm3-4 5-20 12 9 12-9 5 20H15zm17-34a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM14 17a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zm36 0a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7z" />
+                </svg>
+                <span className="relative text-amber-300 font-bold text-base sm:text-xl tracking-wide drop-shadow">
+                  أساطير الشطرنج الخالدة
+                </span>
+                <span className="relative text-slate-300/90 text-xs sm:text-sm mt-0.5">
+                  {t.brandName}
+                </span>
+              </div>
+            )}
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-0 bottom-0 h-20 sm:h-28 bg-gradient-to-t from-slate-950/80 via-slate-950/35 to-transparent"

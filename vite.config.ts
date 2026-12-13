@@ -177,7 +177,13 @@ export default defineConfig(() => {
       },
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['apple-touch-icon.png', 'favicon-32x32.png'],
+        includeAssets: [
+          'apple-touch-icon.png',
+          'favicon-32x32.png',
+          'assets/chess_legends_banner.jpg',
+          'assets/chess_bg_ultrahd.jpg',
+          'assets/algeria_waving_flag.jpg',
+        ],
         manifest: {
           id: '/',
           name: 'رَصْد الشطرنج — Stockfish UCI',
