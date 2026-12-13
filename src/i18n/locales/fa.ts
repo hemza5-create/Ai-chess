@@ -177,10 +177,10 @@ export const FA_TRANSLATIONS: TranslationDictionary = {
   localEngineVerifiedOk: (backend, bestMove, latencyMs) =>
     `تأیید محلی موفق (${backend}) · حرکت آزمون: ${bestMove} (${latencyMs}ms)`,
   localEngineVerifyFailed: (error) => `تأیید محلی ناموفق: ${error}`,
-  externalVisionConnectedBadge: 'API خارجی برای صدای هوش مصنوعی و بازی آنلاین آماده است',
+  externalVisionConnectedBadge: 'API خارجی برای صدای هوش مصنوعی آماده است',
   checkingServer: 'در حال بررسی...',
   checkServer: 'بررسی سرور',
-  checkServerTooltip: 'بررسی اتصال به سرور خارجی برای صدای هوش مصنوعی و بازی آنلاین',
+  checkServerTooltip: 'بررسی اتصال به سرور خارجی برای صدای هوش مصنوعی',
   hideUrl: 'پنهان کردن نشانی',
   externalServerBtn: 'سرور API خارجی',
   serverUrlPlaceholder: 'https://your-server.example.com (اختیاری)',
@@ -189,7 +189,7 @@ export const FA_TRANSLATIONS: TranslationDictionary = {
   saveAndConnect: 'ذخیره و اتصال',
   defaultServerBtn: 'پیش‌فرض',
   serverHelpText:
-    'موتور Stockfish همیشه در مرورگر و اپلیکیشن به صورت محلی با WebAssembly اجرا می‌شود، در حالی که مربی صوتی و بازی آنلاین به سرور بالا متصل می‌شوند.',
+    'موتور Stockfish همیشه در مرورگر و اپلیکیشن به صورت محلی با WebAssembly اجرا می‌شود، در حالی که مربی صوتی به سرور بالا متصل می‌شود.',
   evaluationLabel: 'ارزیابی',
   bestMoveLabel: 'بهترین حرکت',
   applyBestMoveTooltip: 'اعمال این حرکت روی صفحه',

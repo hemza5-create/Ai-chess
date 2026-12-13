@@ -177,10 +177,10 @@ export const ID_TRANSLATIONS: TranslationDictionary = {
   localEngineVerifiedOk: (backend, bestMove, latencyMs) =>
     `Terverifikasi lokal (${backend}) · langkah uji: ${bestMove} (${latencyMs}ms)`,
   localEngineVerifyFailed: (error) => `Verifikasi lokal gagal: ${error}`,
-  externalVisionConnectedBadge: 'API eksternal siap untuk suara AI & permainan daring',
+  externalVisionConnectedBadge: 'API eksternal siap untuk suara AI',
   checkingServer: 'Memeriksa...',
   checkServer: 'Periksa Server',
-  checkServerTooltip: 'Periksa koneksi ke server eksternal untuk suara AI & permainan daring',
+  checkServerTooltip: 'Periksa koneksi ke server eksternal untuk suara AI',
   hideUrl: 'Sembunyikan URL',
   externalServerBtn: 'Server API Eksternal',
   serverUrlPlaceholder: 'https://your-server.example.com (opsional)',
@@ -189,7 +189,7 @@ export const ID_TRANSLATIONS: TranslationDictionary = {
   saveAndConnect: 'Simpan & Hubungkan',
   defaultServerBtn: 'Bawaan',
   serverHelpText:
-    'Stockfish selalu berjalan lokal via WebAssembly di browser maupun aplikasi, sedangkan suara AI opsional dan multipemain terhubung ke server eksternal di atas.',
+    'Stockfish selalu berjalan lokal via WebAssembly di browser maupun aplikasi, sedangkan suara AI opsional terhubung ke server eksternal di atas.',
   evaluationLabel: 'Evaluasi',
   bestMoveLabel: 'Langkah Terbaik',
   applyBestMoveTooltip: 'Terapkan langkah ini di papan',

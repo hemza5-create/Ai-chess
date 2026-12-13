@@ -71,7 +71,7 @@ const AUTH_COPY: Record<
   ar: {
     title: 'الحساب الشخصي والأمان',
     subtitle:
-      'سجّل الدخول بحساب جوجل (Gmail) أو بالبريد الإلكتروني لحماية غرف المباريات المباشرة ومزامنة تصنيفك.',
+      'سجّل الدخول بحساب جوجل (Gmail) أو بالبريد الإلكتروني لحماية حسابك وتفعيل المصادقة الثنائية ومزامنة تقدمك.',
     subtitleMandatory:
       'المصادقة عبر البريد الإلكتروني أو Google مطلوبة للمتابعة إلى التطبيق.',
     tabSignIn: 'تسجيل الدخول',
@@ -117,7 +117,7 @@ const AUTH_COPY: Record<
   en: {
     title: 'Account & Security',
     subtitle:
-      'Sign in with Google (Gmail) or Email to secure live match rooms, enable 2FA, and sync your Elo rating.',
+      'Sign in with Google (Gmail) or Email to secure your account, enable 2FA, and sync your progress.',
     subtitleMandatory: 'Authentication is required to access the application.',
     tabSignIn: 'Sign In',
     tabRegister: 'Create Account',
@@ -205,7 +205,7 @@ const AUTH_COPY: Record<
   ru: {
     title: 'Аккаунт и безопасность',
     subtitle:
-      'Войдите через Google (Gmail) или Email, чтобы защитить комнаты и включить 2FA.',
+      'Войдите через Google (Gmail) или Email, чтобы защитить аккаунт и включить 2FA.',
     subtitleMandatory: 'Для доступа к приложению требуется вход.',
     tabSignIn: 'Войти',
     tabRegister: 'Регистрация',
@@ -247,7 +247,7 @@ const AUTH_COPY: Record<
   },
   zh: {
     title: '账号与安全',
-    subtitle: '使用 Google (Gmail) 或邮箱登录以保护对局房间、启用双因素认证 (2FA) 并同步积分。',
+    subtitle: '使用 Google (Gmail) 或邮箱登录以保护您的账号、启用双因素认证 (2FA) 并同步进度。',
     subtitleMandatory: '需要登录后才能进入应用。',
     tabSignIn: '登录',
     tabRegister: '注册账号',
@@ -288,7 +288,7 @@ const AUTH_COPY: Record<
   },
   pt: {
     title: 'Conta e Segurança',
-    subtitle: 'Entre com Google (Gmail) ou e-mail para proteger salas ao vivo, ativar 2FA e sincronizar seu Elo.',
+    subtitle: 'Entre com Google (Gmail) ou e-mail para proteger sua conta, ativar 2FA e sincronizar seu progresso.',
     subtitleMandatory: 'A autenticação é obrigatória para acessar o aplicativo.',
     tabSignIn: 'Entrar',
     tabRegister: 'Criar Conta',
@@ -328,7 +328,7 @@ const AUTH_COPY: Record<
   },
   hi: {
     title: 'खाता और सुरक्षा',
-    subtitle: 'लाइव मैच सुरक्षित करने, 2FA सक्षम करने और अपनी Elo रेटिंग सिंक करने के लिए Google या ईमेल से साइन इन करें।',
+    subtitle: 'अपने खाते को सुरक्षित करने, 2FA सक्षम करने और अपनी प्रगति सिंक करने के लिए Google या ईमेल से साइन इन करें।',
     subtitleMandatory: 'ऐप का उपयोग करने के लिए साइन इन करना आवश्यक है।',
     tabSignIn: 'साइन इन',
     tabRegister: 'खाता बनाएँ',
@@ -368,7 +368,7 @@ const AUTH_COPY: Record<
   },
   id: {
     title: 'Akun & Keamanan',
-    subtitle: 'Masuk dengan Google (Gmail) atau Email untuk melindungi ruang pertandingan, aktifkan 2FA, dan sinkronkan rating Elo.',
+    subtitle: 'Masuk dengan Google (Gmail) atau Email untuk melindungi akun Anda, aktifkan 2FA, dan sinkronkan progres.',
     subtitleMandatory: 'Autentikasi diperlukan untuk mengakses aplikasi.',
     tabSignIn: 'Masuk',
     tabRegister: 'Buat Akun',
@@ -408,7 +408,7 @@ const AUTH_COPY: Record<
   },
   es: {
     title: 'Cuenta y Seguridad',
-    subtitle: 'Inicia sesión con Google (Gmail) o correo para proteger salas en vivo, activar 2FA y sincronizar tu Elo.',
+    subtitle: 'Inicia sesión con Google (Gmail) o correo para proteger tu cuenta, activar 2FA y sincronizar tu progreso.',
     subtitleMandatory: 'Se requiere autenticación para acceder a la aplicación.',
     tabSignIn: 'Iniciar Sesión',
     tabRegister: 'Crear Cuenta',
@@ -448,7 +448,7 @@ const AUTH_COPY: Record<
   },
   tr: {
     title: 'Hesap ve Güvenlik',
-    subtitle: 'Canlı odaları korumak, 2FA etkinleştirmek ve Elo puanınızı eşitlemek için Google (Gmail) veya E-posta ile giriş yapın.',
+    subtitle: 'Hesabınızı korumak, 2FA etkinleştirmek ve ilerlemenizi eşitlemek için Google (Gmail) veya E-posta ile giriş yapın.',
     subtitleMandatory: 'Uygulamaya erişmek için kimlik doğrulama gereklidir.',
     tabSignIn: 'Giriş Yap',
     tabRegister: 'Hesap Oluştur',
@@ -488,7 +488,7 @@ const AUTH_COPY: Record<
   },
   de: {
     title: 'Konto & Sicherheit',
-    subtitle: 'Mit Google (Gmail) oder E-Mail anmelden, um Live-Räume zu schützen, 2FA zu aktivieren und Elo zu synchronisieren.',
+    subtitle: 'Mit Google (Gmail) oder E-Mail anmelden, um dein Konto zu schützen, 2FA zu aktivieren und deinen Fortschritt zu synchronisieren.',
     subtitleMandatory: 'Für den Zugriff auf die App ist eine Anmeldung erforderlich.',
     tabSignIn: 'Anmelden',
     tabRegister: 'Konto erstellen',
@@ -528,7 +528,7 @@ const AUTH_COPY: Record<
   },
   it: {
     title: 'Account e Sicurezza',
-    subtitle: 'Accedi con Google (Gmail) o Email per proteggere le stanze live, attivare il 2FA e sincronizzare il tuo Elo.',
+    subtitle: 'Accedi con Google (Gmail) o Email per proteggere il tuo account, attivare il 2FA e sincronizzare i progressi.',
     subtitleMandatory: 'L’autenticazione è obbligatoria per accedere all’app.',
     tabSignIn: 'Accedi',
     tabRegister: 'Crea Account',
@@ -568,7 +568,7 @@ const AUTH_COPY: Record<
   },
   fa: {
     title: 'حساب کاربری و امنیت',
-    subtitle: 'برای محافظت از اتاق‌های زنده، فعال‌سازی 2FA و همگام‌سازی ریتینگ Elo با گوگل (Gmail) یا ایمیل وارد شوید.',
+    subtitle: 'برای محافظت از حساب کاربری، فعال‌سازی 2FA و همگام‌سازی پیشرفت خود با گوگل (Gmail) یا ایمیل وارد شوید.',
     subtitleMandatory: 'برای دسترسی به برنامه، احراز هویت الزامی است.',
     tabSignIn: 'ورود',
     tabRegister: 'ایجاد حساب',

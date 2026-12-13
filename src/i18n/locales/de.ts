@@ -178,10 +178,10 @@ export const DE_TRANSLATIONS: TranslationDictionary = {
   localEngineVerifiedOk: (backend, bestMove, latencyMs) =>
     `Lokal bestätigt (${backend}) · Testzug: ${bestMove} (${latencyMs}ms)`,
   localEngineVerifyFailed: (error) => `Lokale Prüfung fehlgeschlagen: ${error}`,
-  externalVisionConnectedBadge: 'Externe API bereit für KI-Stimme & Online-Spiel',
+  externalVisionConnectedBadge: 'Externe API bereit für KI-Stimme',
   checkingServer: 'Prüfe...',
   checkServer: 'Server Prüfen',
-  checkServerTooltip: 'Verbindung zum externen Server für KI-Stimme & Online-Spiel prüfen',
+  checkServerTooltip: 'Verbindung zum externen Server für KI-Stimme prüfen',
   hideUrl: 'URL Ausblenden',
   externalServerBtn: 'Externer API-Server',
   serverUrlPlaceholder: 'https://dein-server.beispiel.de (optional)',
@@ -190,7 +190,7 @@ export const DE_TRANSLATIONS: TranslationDictionary = {
   saveAndConnect: 'Speichern & Verbinden',
   defaultServerBtn: 'Standard',
   serverHelpText:
-    'Stockfish läuft in Browser und App stets lokal per WebAssembly; optionale KI-Sprachkommentare und Online-Partien nutzen den obigen Server.',
+    'Stockfish läuft in Browser und App stets lokal per WebAssembly; optionale KI-Sprachkommentare nutzen den obigen Server.',
   evaluationLabel: 'Bewertung',
   bestMoveLabel: 'Bester Zug',
   applyBestMoveTooltip: 'Diesen Zug auf dem Brett ausführen',

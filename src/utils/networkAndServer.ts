@@ -14,7 +14,8 @@ import {
   verifyEd25519TokenClientSide,
   type SessionHandshakeAlgorithm,
 } from '../security/antiReverseGuard.ts';
-import type { ClientPlatform } from '../types/onlineChess.ts';
+
+export type ClientPlatform = 'web' | 'android';
 
 const EXTERNAL_SERVER_STORAGE_KEY = 'chess_vision_external_server_url';
 const EXTERNAL_SERVER_ID_STORAGE_KEY = 'chess_vision_external_server_id';
@@ -184,32 +185,6 @@ export function buildApiUrl(apiPath: string, externalServerUrl?: string): string
   return normalizedPath;
 }
 
-export function buildWebSocketUrl(wsPath: string, externalServerUrl?: string): string | null {
-  const normalizedPath = wsPath.startsWith('/') ? wsPath : `/${wsPath}`;
-  const resolvedBase = normalizeServerBaseUrl(externalServerUrl ?? getStoredExternalServerUrl());
-
-  if (resolvedBase && !isFirebaseProjectUrl(resolvedBase)) {
-    try {
-      const parsed = new URL(resolvedBase);
-      const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${wsProto}//${parsed.host}${normalizedPath}`;
-    } catch {
-      return null;
-    }
-  }
-
-  if (isCapacitorNativeRuntime()) {
-    return null;
-  }
-
-  if (typeof window !== 'undefined' && window.location?.host) {
-    const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${wsProto}//${window.location.host}${normalizedPath}`;
-  }
-
-  return null;
-}
-
 export function normalizeServerId(rawId: string): string {
   const cleaned = rawId.trim().replace(/[^a-zA-Z0-9._-]/g, '');
   return cleaned.slice(0, 64);
@@ -270,13 +245,9 @@ const FIXED_CLIENT_API_ROUTES = {
   vaultRotate: '/api/v2/vault/rotate',
   vaultPolicy: '/api/v2/vault/policy',
   vaultOAuthSigningAudit: '/api/v2/vault/oauth-signing-audit',
-  onlineBootstrap: '/api/v2/online/bootstrap',
-  onlineProfile: '/api/v2/online/profile',
-  onlineLeave: '/api/v2/online/leave',
   cloudNodes: '/api/v2/cloud/nodes',
   humanAuthConfig: '/api/v2/auth/human-config',
   humanAuthVerify: '/api/v2/auth/verify-human',
-  chessValidateMove: '/api/v2/chess/validate-move',
   systemSmartAudit: '/api/v2/system/smart-audit',
 } as const;
 
@@ -706,91 +677,6 @@ export async function prewarmAuthorizedBackendSession(
     authorized: Boolean(headers.Authorization),
     serverReachable,
   };
-}
-
-const cachedRelayTokens = new Map<string, { token: string; expiresAtMs: number }>();
-
-export function invalidateScopedRelayToken(
-  scope: 'online:ws' | 'engine:verified',
-  externalServerUrl?: string,
-  externalServerId?: string
-): void {
-  const serverBase = normalizeServerBaseUrl(externalServerUrl ?? getStoredExternalServerUrl());
-  const serverId =
-    normalizeServerId(externalServerId ?? getStoredExternalServerId()) ||
-    DEFAULT_EXTERNAL_SERVER_ID;
-  cachedRelayTokens.delete(`${scope}|${serverBase}|${serverId}`);
-}
-
-export async function issueScopedRelayToken(
-  scope: 'online:ws' | 'engine:verified',
-  externalServerUrl?: string,
-  externalServerId?: string,
-  forceRefresh = false
-): Promise<string | null> {
-  const serverBase = normalizeServerBaseUrl(externalServerUrl ?? getStoredExternalServerUrl());
-  const serverId =
-    normalizeServerId(externalServerId ?? getStoredExternalServerId()) ||
-    DEFAULT_EXTERNAL_SERVER_ID;
-  const issueUrl = buildApiUrl(getConfiguredApiRoutes().vaultIssueToken, serverBase);
-  if (!issueUrl) return null;
-
-  const cacheKey = `${scope}|${serverBase}|${serverId}`;
-  if (!forceRefresh) {
-    const cached = cachedRelayTokens.get(cacheKey);
-    if (cached && cached.expiresAtMs - Date.now() > 30_000) {
-      return cached.token;
-    }
-  } else {
-    cachedRelayTokens.delete(cacheKey);
-  }
-
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const challenge = await createAttestedChallenge(getEstimatedServerTimestampMs());
-      const res = await fetchWithTimeout(
-        issueUrl,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-ChessVision-Server-Id': serverId,
-          },
-          body: JSON.stringify({
-            subject: `ws:${scope}:${serverId}`,
-            scope,
-            ttlSeconds: 300,
-            nonce: challenge.nonce,
-            timestamp: challenge.timestamp,
-            clientPublicJwk: challenge.clientPublicJwk,
-            clientProofB64Url: challenge.clientProofB64Url,
-          }),
-        },
-        6500
-      );
-      updateServerClockOffsetFromResponse(res);
-      const parsed = await safeParseJsonBody<{ token?: string }>(res);
-      if (parsed.ok && parsed.data?.token) {
-        cachedRelayTokens.set(cacheKey, {
-          token: parsed.data.token,
-          expiresAtMs: Date.now() + 270_000,
-        });
-        return parsed.data.token;
-      }
-      if ((res.status === 400 || res.status === 429 || res.status >= 500) && attempt < 2) {
-        await delayMs(250);
-        continue;
-      }
-      return null;
-    } catch {
-      if (attempt < 2) {
-        await delayMs(250);
-        continue;
-      }
-      return null;
-    }
-  }
-  return null;
 }
 
 export interface SafeJsonResult<T> {

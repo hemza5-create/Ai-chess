@@ -177,10 +177,10 @@ export const TR_TRANSLATIONS: TranslationDictionary = {
   localEngineVerifiedOk: (backend, bestMove, latencyMs) =>
     `Yerel doğrulandı (${backend}) · test hamlesi: ${bestMove} (${latencyMs}ms)`,
   localEngineVerifyFailed: (error) => `Yerel doğrulama başarısız: ${error}`,
-  externalVisionConnectedBadge: 'YZ ses ve çevrimiçi oyun için harici API hazır',
+  externalVisionConnectedBadge: 'YZ ses için harici API hazır',
   checkingServer: 'Denetleniyor...',
   checkServer: 'Sunucuyu Denetle',
-  checkServerTooltip: 'YZ ses ve çevrimiçi oyun için harici sunucu bağlantısını kontrol et',
+  checkServerTooltip: 'YZ ses için harici sunucu bağlantısını kontrol et',
   hideUrl: 'URL Gizle',
   externalServerBtn: 'Harici API Sunucusu',
   serverUrlPlaceholder: 'https://your-server.example.com (isteğe bağlı)',
@@ -189,7 +189,7 @@ export const TR_TRANSLATIONS: TranslationDictionary = {
   saveAndConnect: 'Kaydet ve Bağlan',
   defaultServerBtn: 'Varsayılan',
   serverHelpText:
-    'Stockfish hem tarayıcıda hem uygulamada her zaman WebAssembly ile yerel çalışır; isteğe bağlı YZ sesli anlatım ve çok oyunculu mod yukarıdaki sunucuya bağlanır.',
+    'Stockfish hem tarayıcıda hem uygulamada her zaman WebAssembly ile yerel çalışır; isteğe bağlı YZ sesli anlatım yukarıdaki sunucuya bağlanır.',
   evaluationLabel: 'Değerlendirme',
   bestMoveLabel: 'En İyi Hamle',
   applyBestMoveTooltip: 'Bu hamleyi tahtaya uygula',

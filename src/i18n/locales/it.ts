@@ -178,10 +178,10 @@ export const IT_TRANSLATIONS: TranslationDictionary = {
   localEngineVerifiedOk: (backend, bestMove, latencyMs) =>
     `Locale verificato (${backend}) · mossa test: ${bestMove} (${latencyMs}ms)`,
   localEngineVerifyFailed: (error) => `Verifica locale fallita: ${error}`,
-  externalVisionConnectedBadge: 'API esterna pronta per voce IA e gioco online',
+  externalVisionConnectedBadge: 'API esterna pronta per voce IA',
   checkingServer: 'Controllo...',
   checkServer: 'Testa Server',
-  checkServerTooltip: 'Verifica la connessione al server esterno per voce IA e gioco online',
+  checkServerTooltip: 'Verifica la connessione al server esterno per voce IA',
   hideUrl: 'Nascondi URL',
   externalServerBtn: 'Server API Esterno',
   serverUrlPlaceholder: 'https://tuo-server.esempio.it (opzionale)',
@@ -190,7 +190,7 @@ export const IT_TRANSLATIONS: TranslationDictionary = {
   saveAndConnect: 'Salva e Connetti',
   defaultServerBtn: 'Predefinito',
   serverHelpText:
-    'Stockfish gira sempre localmente via WebAssembly in browser e app, mentre commento vocale e multiplayer usano il server sopra.',
+    'Stockfish gira sempre localmente via WebAssembly in browser e app, mentre il commento vocale IA usa il server sopra.',
   evaluationLabel: 'Valutazione',
   bestMoveLabel: 'Miglior Mossa',
   applyBestMoveTooltip: 'Applica questa mossa sulla scacchiera',

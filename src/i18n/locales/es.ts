@@ -178,10 +178,10 @@ export const ES_TRANSLATIONS: TranslationDictionary = {
   localEngineVerifiedOk: (backend, bestMove, latencyMs) =>
     `Local verificado (${backend}) · jugada de prueba: ${bestMove} (${latencyMs}ms)`,
   localEngineVerifyFailed: (error) => `Falló la verificación local: ${error}`,
-  externalVisionConnectedBadge: 'API externa lista para voz con IA y juego online',
+  externalVisionConnectedBadge: 'API externa lista para voz con IA',
   checkingServer: 'Comprobando...',
   checkServer: 'Probar Servidor',
-  checkServerTooltip: 'Comprobar conexión con el servidor externo para voz IA y juego online',
+  checkServerTooltip: 'Comprobar conexión con el servidor externo para voz con IA',
   hideUrl: 'Ocultar URL',
   externalServerBtn: 'Servidor API Externo',
   serverUrlPlaceholder: 'https://tu-servidor.ejemplo.com (opcional)',
@@ -190,7 +190,7 @@ export const ES_TRANSLATIONS: TranslationDictionary = {
   saveAndConnect: 'Guardar y Conectar',
   defaultServerBtn: 'Por Defecto',
   serverHelpText:
-    'Stockfish siempre se ejecuta localmente con WebAssembly en navegador y app, mientras los comentarios por voz y partidas online usan el servidor superior.',
+    'Stockfish siempre se ejecuta localmente con WebAssembly en navegador y app, mientras los comentarios por voz con IA usan el servidor superior.',
   evaluationLabel: 'Evaluación',
   bestMoveLabel: 'Mejor Jugada',
   applyBestMoveTooltip: 'Aplicar esta jugada en el tablero',

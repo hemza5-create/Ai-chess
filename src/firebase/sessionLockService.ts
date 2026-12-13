@@ -96,10 +96,6 @@ export function rotateClientTabSessionId(): string {
   return created;
 }
 
-export function getGuestPlayerId(): string {
-  return `guest_${getClientTabSessionId()}`;
-}
-
 function toTimestampMs(val: unknown): number {
   if (!val) return 0;
   if (typeof val === 'number' && Number.isFinite(val)) return val;
@@ -307,31 +303,6 @@ export function startBrowserTabOwnership(
     }
     releaseBrowserTabLock(uid);
   };
-}
-
-// ---------------------------------------------------------------------------
-// Pre-SignOut Cleanup Hook Registry (cancels waiting rooms / forfeits cleanly
-// before releasing session lock and signing out of Firebase Auth)
-// ---------------------------------------------------------------------------
-type PreSignOutHook = (uid: string) => Promise<void> | void;
-const preSignOutHooks = new Set<PreSignOutHook>();
-
-export function registerPreSignOutCleanup(hook: PreSignOutHook): () => void {
-  preSignOutHooks.add(hook);
-  return () => {
-    preSignOutHooks.delete(hook);
-  };
-}
-
-export async function runPreSignOutCleanups(uid: string): Promise<void> {
-  if (!uid || preSignOutHooks.size === 0) return;
-  for (const hook of Array.from(preSignOutHooks)) {
-    try {
-      await hook(uid);
-    } catch {
-      // Best-effort cleanup before sign-out
-    }
-  }
 }
 
 // ---------------------------------------------------------------------------

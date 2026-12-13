@@ -175,10 +175,10 @@ export const HI_TRANSLATIONS: TranslationDictionary = {
   localEngineVerifiedOk: (backend, bestMove, latencyMs) =>
     `स्थानीय सत्यापित (${backend}) · परीक्षण चाल: ${bestMove} (${latencyMs}ms)`,
   localEngineVerifyFailed: (error) => `स्थानीय सत्यापन विफल: ${error}`,
-  externalVisionConnectedBadge: 'AI वॉइस और ऑनलाइन खेल के लिए बाहरी API तैयार है',
+  externalVisionConnectedBadge: 'AI वॉइस के लिए बाहरी API तैयार है',
   checkingServer: 'जांच हो रही है...',
   checkServer: 'सर्वर जांचें',
-  checkServerTooltip: 'AI वॉइस और ऑनलाइन खेल के लिए बाहरी सर्वर कनेक्शन जांचें',
+  checkServerTooltip: 'AI वॉइस के लिए बाहरी सर्वर कनेक्शन जांचें',
   hideUrl: 'URL छिपाएं',
   externalServerBtn: 'बाहरी API सर्वर',
   serverUrlPlaceholder: 'https://your-server.example.com (वैकल्पिक)',
@@ -187,7 +187,7 @@ export const HI_TRANSLATIONS: TranslationDictionary = {
   saveAndConnect: 'सहेजें और कनेक्ट करें',
   defaultServerBtn: 'डिफ़ॉल्ट',
   serverHelpText:
-    'ब्राउज़र और ऐप दोनों में Stockfish हमेशा WebAssembly के माध्यम से स्थानीय चलता है, जबकि वैकल्पिक AI वॉइस और मल्टीप्लेयर ऊपर दिए गए बाहरी सर्वर से जुड़ते हैं।',
+    'ब्राउज़र और ऐप दोनों में Stockfish हमेशा WebAssembly के माध्यम से स्थानीय चलता है, जबकि वैकल्पिक AI वॉइस ऊपर दिए गए बाहरी सर्वर से जुड़ता है।',
   evaluationLabel: 'मूल्यांकन',
   bestMoveLabel: 'सर्वश्रेष्ठ चाल',
   applyBestMoveTooltip: 'यह चाल बिसात पर लागू करें',

@@ -32,14 +32,13 @@ import { ChessTrapsTab } from './components/ChessTrapsTab.tsx';
 import { BestMoveTrainerTab } from './components/BestMoveTrainerTab.tsx';
 import { TacticsTab } from './components/TacticsTab.tsx';
 import { SecurityKeyVaultTab } from './components/SecurityKeyVaultTab.tsx';
-import { OnlinePlayPage, type OnlineWorkspaceTabTarget } from './components/OnlinePlayPage.tsx';
 import { DeveloperPortalModal } from './components/DeveloperPortalModal.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { TwoFactorModal } from './components/TwoFactorModal.tsx';
 import { LanguageSwitcher } from './components/LanguageSwitcher.tsx';
 import { SmartTopRefreshBar } from './components/SmartTopRefreshBar.tsx';
-import { getExclusiveLiveRoomId } from './firebase/firebaseApp.ts';
 import { WavingAlgeriaFlagBackdrop } from './components/WavingAlgeriaFlagBackdrop.tsx';
+import { LivePlaySection } from './components/LivePlaySection.tsx';
 import { useFirebase } from './firebase/FirebaseContext.tsx';
 import { useLanguage } from './i18n/LanguageContext.tsx';
 import { playMoveTapSound, unlockAudioContext } from './utils/soundEffects.ts';
@@ -79,36 +78,15 @@ export default function App() {
     clearAuthError,
   } = useFirebase();
 
-  const initialRoomParam =
-    (typeof window !== 'undefined'
-      ? (
-          new URLSearchParams(window.location.search).get('challenge') ??
-          new URLSearchParams(window.location.search).get('room')
-        )
-          ?.trim()
-          .toUpperCase()
-      : '') ?? '';
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<
-    'analyzer' | 'coach' | 'puzzles' | 'traps' | 'tactics' | 'bestMove' | 'keyVault' | 'online'
-  >(/^[A-Z0-9]{4,8}$/.test(initialRoomParam) ? 'online' : 'analyzer');
-  const [isLiveMatchLocked, setIsLiveMatchLocked] = useState<boolean>(false);
-  const [blockedOnlineNavRequest, setBlockedOnlineNavRequest] = useState<{
-    nonce: number;
-    targetTab: OnlineWorkspaceTabTarget;
-  } | null>(null);
+    'online' | 'analyzer' | 'coach' | 'puzzles' | 'traps' | 'tactics' | 'bestMove' | 'keyVault'
+  >('analyzer');
 
   const requestWorkspaceTab = useCallback(
-    (targetTab: 'analyzer' | 'coach' | 'puzzles' | 'traps' | 'tactics' | 'bestMove' | 'keyVault' | 'online') => {
-      if (activeWorkspaceTab === 'online' && isLiveMatchLocked && targetTab !== 'online') {
-        setBlockedOnlineNavRequest({
-          nonce: Date.now(),
-          targetTab,
-        });
-        return;
-      }
+    (targetTab: 'online' | 'analyzer' | 'coach' | 'puzzles' | 'traps' | 'tactics' | 'bestMove' | 'keyVault') => {
       setActiveWorkspaceTab(targetTab);
     },
-    [activeWorkspaceTab, isLiveMatchLocked]
+    []
   );
 
   // Digital Chessboard State
@@ -194,12 +172,8 @@ export default function App() {
         setShowDeveloperPortal(true);
         return;
       }
-      if (activeWorkspaceTab === 'online' && isLiveMatchLocked) {
-        e.preventDefault();
-        requestWorkspaceTab('analyzer');
-      }
     },
-    [activeWorkspaceTab, isLiveMatchLocked, requestWorkspaceTab]
+    []
   );
 
   // Run Stockfish 19 UCI analysis strictly locally via WebAssembly (or JS fallback)
@@ -274,12 +248,9 @@ export default function App() {
     void handleVerifyLocalEngine();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Probe external server for AI Voice Coach & Online Multiplayer availability (Stockfish stays local)
+  // Probe external server for AI Voice Coach availability (Stockfish stays local)
   const probeAndAutoConnectServer = useCallback(
     async (urlOverride?: string, serverIdOverride?: string) => {
-      if (!urlOverride && !serverIdOverride && getExclusiveLiveRoomId()) {
-        return;
-      }
       const targetUrl = urlOverride ?? externalServerUrl;
       const targetServerId = serverIdOverride ?? externalServerId;
       if (!isOnline) {
@@ -307,7 +278,6 @@ export default function App() {
   useEffect(() => {
     if (!isOnline || remoteServerStatus !== 'unreachable') return;
     const intervalId = globalThis.setInterval(() => {
-      if (getExclusiveLiveRoomId()) return;
       void probeAndAutoConnectServer();
     }, 25000);
     return () => globalThis.clearInterval(intervalId);
@@ -617,7 +587,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleClearAppCache()}
-                disabled={isClearingCache || (activeWorkspaceTab === 'online' && isLiveMatchLocked)}
+                disabled={isClearingCache}
                 title={t.clearCacheTooltip}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-sm font-bold text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 disabled:opacity-50 disabled:pointer-events-none rounded-lg ui-smooth whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -669,7 +639,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    disabled={authBusy || (activeWorkspaceTab === 'online' && isLiveMatchLocked)}
+                    disabled={authBusy}
                     onClick={() => void signOutUser()}
                     title={firebaseUser.email || firebaseUser.displayName || 'Firebase Auth'}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-200 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:pointer-events-none rounded-lg ui-smooth whitespace-nowrap shrink-0 cursor-pointer"
@@ -714,39 +684,23 @@ export default function App() {
               <nav className="hidden md:flex items-center gap-5 font-medium">
                 <a
                   href="#board-stage"
-                  onClick={(e) => {
-                    if (activeWorkspaceTab === 'online' && isLiveMatchLocked) {
-                      e.preventDefault();
-                    }
-                    requestWorkspaceTab('analyzer');
-                  }}
+                  onClick={() => requestWorkspaceTab('analyzer')}
                   className="hover:text-white hover:underline underline-offset-4 transition-colors duration-150 whitespace-nowrap shrink-0 inline-flex items-center gap-1"
                 >
-                  {activeWorkspaceTab === 'online' && isLiveMatchLocked && (
-                    <Lock className="w-3 h-3 text-amber-300 shrink-0" />
-                  )}
                   <span>{t.navBoard}</span>
                 </a>
                 <a
                   href="#profiler-stage"
-                  onClick={(e) => {
-                    if (activeWorkspaceTab === 'online' && isLiveMatchLocked) {
-                      e.preventDefault();
-                    }
-                    requestWorkspaceTab('analyzer');
-                  }}
+                  onClick={() => requestWorkspaceTab('analyzer')}
                   className="hover:text-white hover:underline underline-offset-4 transition-colors duration-150 whitespace-nowrap shrink-0 inline-flex items-center gap-1"
                 >
-                  {activeWorkspaceTab === 'online' && isLiveMatchLocked && (
-                    <Lock className="w-3 h-3 text-amber-300 shrink-0" />
-                  )}
                   <span>{t.navProfiler}</span>
                 </a>
               </nav>
             </div>
           </div>
 
-          {/* Row 3: Workspace Mode Tabs */}
+          {/* Row 3: Workspace Mode Tabs (2 rows x 3 columns) */}
           <nav
             aria-label={t.tabAnalyzer}
             className="app-workspace-tabs"
@@ -754,114 +708,78 @@ export default function App() {
             <button
               type="button"
               onClick={() => requestWorkspaceTab('analyzer')}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1 sm:gap-2 px-2 sm:px-3.5 py-2 text-[11px] sm:text-sm font-bold leading-tight text-center rounded-xl ui-smooth cursor-pointer ${
                 activeWorkspaceTab === 'analyzer'
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
-                  : activeWorkspaceTab === 'online' && isLiveMatchLocked
-                  ? 'text-slate-300 bg-slate-900/60 border border-amber-400/35'
                   : 'text-slate-200 hover:bg-slate-800/80'
               }`}
             >
-              {activeWorkspaceTab === 'online' && isLiveMatchLocked ? (
-                <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              ) : (
-                <LayoutGrid className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              )}
+              <LayoutGrid className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               <span>{t.tabAnalyzer}</span>
             </button>
 
             <button
               type="button"
               onClick={() => requestWorkspaceTab('coach')}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1 sm:gap-2 px-2 sm:px-3.5 py-2 text-[11px] sm:text-sm font-bold leading-tight text-center rounded-xl ui-smooth cursor-pointer ${
                 activeWorkspaceTab === 'coach'
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
-                  : activeWorkspaceTab === 'online' && isLiveMatchLocked
-                  ? 'text-slate-300 bg-slate-900/60 border border-amber-400/35'
                   : 'text-slate-200 hover:bg-slate-800/80'
               }`}
             >
-              {activeWorkspaceTab === 'online' && isLiveMatchLocked ? (
-                <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              ) : (
-                <GraduationCap className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              )}
+              <GraduationCap className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               <span>{t.tabCoach}</span>
             </button>
 
             <button
               type="button"
               onClick={() => requestWorkspaceTab('puzzles')}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1 sm:gap-2 px-2 sm:px-3.5 py-2 text-[11px] sm:text-sm font-bold leading-tight text-center rounded-xl ui-smooth cursor-pointer ${
                 activeWorkspaceTab === 'puzzles'
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
-                  : activeWorkspaceTab === 'online' && isLiveMatchLocked
-                  ? 'text-slate-300 bg-slate-900/60 border border-amber-400/35'
                   : 'text-slate-200 hover:bg-slate-800/80'
               }`}
             >
-              {activeWorkspaceTab === 'online' && isLiveMatchLocked ? (
-                <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              ) : (
-                <Puzzle className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              )}
+              <Puzzle className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               <span>{t.tabPuzzles}</span>
             </button>
 
             <button
               type="button"
               onClick={() => requestWorkspaceTab('traps')}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1 sm:gap-2 px-2 sm:px-3.5 py-2 text-[11px] sm:text-sm font-bold leading-tight text-center rounded-xl ui-smooth cursor-pointer ${
                 activeWorkspaceTab === 'traps'
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
-                  : activeWorkspaceTab === 'online' && isLiveMatchLocked
-                  ? 'text-slate-300 bg-slate-900/60 border border-amber-400/35'
                   : 'text-slate-200 hover:bg-slate-800/80'
               }`}
             >
-              {activeWorkspaceTab === 'online' && isLiveMatchLocked ? (
-                <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              ) : (
-                <Target className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              )}
+              <Target className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               <span>{t.tabTraps}</span>
             </button>
 
             <button
               type="button"
               onClick={() => requestWorkspaceTab('tactics')}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1 sm:gap-2 px-2 sm:px-3.5 py-2 text-[11px] sm:text-sm font-bold leading-tight text-center rounded-xl ui-smooth cursor-pointer ${
                 activeWorkspaceTab === 'tactics'
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
-                  : activeWorkspaceTab === 'online' && isLiveMatchLocked
-                  ? 'text-slate-300 bg-slate-900/60 border border-amber-400/35'
                   : 'text-slate-200 hover:bg-slate-800/80'
               }`}
             >
-              {activeWorkspaceTab === 'online' && isLiveMatchLocked ? (
-                <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              ) : (
-                <Swords className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              )}
+              <Swords className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               <span>{t.tabTactics}</span>
             </button>
 
             <button
               type="button"
               onClick={() => requestWorkspaceTab('bestMove')}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1 sm:gap-2 px-2 sm:px-3.5 py-2 text-[11px] sm:text-sm font-bold leading-tight text-center rounded-xl ui-smooth cursor-pointer ${
                 activeWorkspaceTab === 'bestMove'
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
-                  : activeWorkspaceTab === 'online' && isLiveMatchLocked
-                  ? 'text-slate-300 bg-slate-900/60 border border-amber-400/35'
                   : 'text-slate-200 hover:bg-slate-800/80'
               }`}
             >
-              {activeWorkspaceTab === 'online' && isLiveMatchLocked ? (
-                <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              ) : (
-                <Navigation className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              )}
+              <Navigation className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               <span>{t.tabBestMove}</span>
             </button>
 
@@ -869,19 +787,13 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => requestWorkspaceTab('keyVault')}
-                className={`inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`col-span-3 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl ui-smooth cursor-pointer ${
                   activeWorkspaceTab === 'keyVault'
                     ? 'bg-cyan-400 text-slate-950 shadow-sm'
-                    : activeWorkspaceTab === 'online' && isLiveMatchLocked
-                    ? 'text-slate-300 bg-slate-900/60 border border-amber-400/35'
                     : 'text-slate-200 hover:bg-slate-800/80'
                 }`}
               >
-                {activeWorkspaceTab === 'online' && isLiveMatchLocked ? (
-                  <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                ) : (
-                  <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                )}
+                <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>{t.tabKeyVault}</span>
               </button>
             )}
@@ -891,7 +803,6 @@ export default function App() {
         {/* Cloud Connection & Smart Refresh Bar (directly below account/control card) */}
         <SmartTopRefreshBar
           isOnline={isOnline}
-          isLiveMatchLocked={activeWorkspaceTab === 'online' && isLiveMatchLocked}
           externalServerUrl={externalServerUrl}
           externalServerId={externalServerId}
           remoteServerStatus={remoteServerStatus}
@@ -909,7 +820,7 @@ export default function App() {
           onOpenDeveloperPortal={() => setShowDeveloperPortal(true)}
         />
 
-        {authError && !showHeaderAuthModal && activeWorkspaceTab !== 'online' && (
+        {authError && !showHeaderAuthModal && (
           <div
             role="alert"
             className="flex items-start justify-between gap-3 p-3 rounded-xl border border-rose-400/55 bg-rose-950/75 text-rose-100 text-xs sm:text-sm shadow-lg"
@@ -947,7 +858,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Online Multiplayer Quick Entry Banner */}
+        {/* Online Quick Entry Banner */}
         <div className="promo-banner-wrap">
           <div className="relative overflow-hidden rounded-2xl border border-slate-400/35 bg-[#111827]/30 backdrop-blur-sm shadow-2xl group">
             <img
@@ -977,6 +888,10 @@ export default function App() {
           </div>
         </div>
 
+        {activeWorkspaceTab === 'online' && (
+          <LivePlaySection onOpenAuthModal={() => setShowHeaderAuthModal(true)} />
+        )}
+
         {activeWorkspaceTab === 'coach' && <InteractiveCoachTab />}
 
         {activeWorkspaceTab === 'puzzles' && <PuzzlesTab />}
@@ -986,25 +901,6 @@ export default function App() {
         {activeWorkspaceTab === 'tactics' && <TacticsTab />}
 
         {activeWorkspaceTab === 'bestMove' && <BestMoveTrainerTab />}
-
-        {activeWorkspaceTab === 'online' && (
-          <OnlinePlayPage
-            externalServerUrl={externalServerUrl}
-            externalServerId={externalServerId}
-            onUpdateExternalServerUrl={(nextUrl) => {
-              const saved = saveExternalServerUrl(nextUrl);
-              setExternalServerUrl(saved);
-              return saved;
-            }}
-            onBackToMain={() => requestWorkspaceTab('analyzer')}
-            onLiveMatchLockChange={setIsLiveMatchLocked}
-            blockedNavigationRequest={blockedOnlineNavRequest}
-            onConfirmLeaveToTab={(targetTab) => {
-              setIsLiveMatchLocked(false);
-              setActiveWorkspaceTab(targetTab);
-            }}
-          />
-        )}
 
         {activeWorkspaceTab === 'keyVault' && isVaultAdminUnlocked && (
           <SecurityKeyVaultTab

@@ -90,7 +90,6 @@ export default defineConfig(() => {
               cleanPath === '/firebase-blueprint.json' ||
               cleanPath.startsWith('/.stockfish-runtime') ||
               cleanPath.startsWith('/.runtime-data') ||
-              cleanPath.startsWith('/.online-chess-rankings') ||
               cleanPath.endsWith('.map') ||
               cleanPath.endsWith('.pem') ||
               cleanPath.endsWith('.key') ||
@@ -184,7 +183,7 @@ export default defineConfig(() => {
           name: 'رَصْد الشطرنج — Stockfish UCI',
           short_name: 'رصد الشطرنج',
           description:
-            'منصة تحليل شطرنج متكاملة مع محرك Stockfish 19 عبر UCI ونسب الفوز المئوية والتدريب التفاعلي واللعب المباشر المحمي بالجلسة الواحدة مع دردشة حية وشرح صوتي.',
+            'منصة تحليل شطرنج متكاملة مع محرك Stockfish 19 عبر UCI ونسب الفوز المئوية والتدريب التفاعلي على الافتتاحيات والألغاز والتكتيكات وشرح صوتي ذكي.',
           theme_color: '#0B0E14',
           background_color: '#0B0E14',
           display: 'standalone',

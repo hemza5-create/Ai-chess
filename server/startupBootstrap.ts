@@ -135,21 +135,6 @@ export function ensureStartupFilesystem(
   }
 
   let runtimeFilesReady = 0;
-  if (
-    ensureInitialJsonFile(
-      resolvedRoot,
-      '.online-chess-rankings.json',
-      {
-        version: 1,
-        totalCompletedGames: 0,
-        profiles: {},
-      },
-      createdItems,
-      verifiedItems
-    )
-  ) {
-    runtimeFilesReady += 1;
-  }
 
   const stateFilePath = '.runtime-data/bootstrap-state.json';
   const bootstrapExistedBefore = Boolean(
@@ -206,7 +191,7 @@ export function ensureStartupFilesystem(
     missingCriticalAssets.push('dist/stockfish');
   }
 
-  const totalRequiredFiles = 2 + CRITICAL_PROJECT_FILES.length;
+  const totalRequiredFiles = 1 + CRITICAL_PROJECT_FILES.length;
   const requiredFilesReady = runtimeFilesReady + projectFilesReady;
   const firstRun = !bootstrapExistedBefore || createdItems.length > 0;
 

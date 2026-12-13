@@ -22,7 +22,6 @@ import { useLanguage } from '../i18n/LanguageContext.tsx';
 import type { SupportedLanguage } from '../i18n/translations.ts';
 import { useFirebase } from '../firebase/FirebaseContext.tsx';
 import { auth, getFirebaseIdToken } from '../firebase/firebaseApp.ts';
-import { fetchCloudMatchSnapshot } from '../firebase/cloudMatchmakingService.ts';
 import {
   localStockfishEngine,
   type LocalEngineVerificationResult,
@@ -46,7 +45,6 @@ import {
 
 interface SmartTopRefreshBarProps {
   isOnline: boolean;
-  isLiveMatchLocked: boolean;
   externalServerUrl: string;
   externalServerId: string;
   remoteServerStatus: RemoteServerStatus;
@@ -79,7 +77,6 @@ interface SmartRefreshReport {
     ed25519Issued: boolean;
     handshakeMethod: SessionHandshakeMethod;
     handshakeReason: string;
-    staleMatchKeysCleaned: number;
     adminUnlocked: boolean;
   };
   conflicts: {
@@ -137,7 +134,6 @@ interface CopyPack {
   issuedNobleEd25519: string;
   issuedEcdsaFallback: string;
   unverifiedLabel: string;
-  cleanedMatchesLabel: (n: number) => string;
   repairedCountLabel: (n: number) => string;
   noConflictsLabel: string;
   stockfishCoreLabel: string;
@@ -193,7 +189,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: 'مصدّق محلياً (Ed25519 WebView)',
     issuedEcdsaFallback: 'مصدّق محلياً (ECDSA P-256)',
     unverifiedLabel: 'تعذر الإصدار',
-    cleanedMatchesLabel: (n) => `روابط غرف قديمة منظّفة: ${n}`,
     repairedCountLabel: (n) => `تعارضات/ملفات مؤقتة مُعالجة: ${n}`,
     noConflictsLabel: 'لا توجد تعارضات مسارات أو ذاكرة مؤقتة (ملفات Stockfish محمية).',
     stockfishCoreLabel: 'نواة Stockfish WASM',
@@ -250,7 +245,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: 'Verified Locally (Ed25519 WebView)',
     issuedEcdsaFallback: 'Verified Locally (ECDSA P-256)',
     unverifiedLabel: 'Unavailable',
-    cleanedMatchesLabel: (n) => `Stale room pointers cleaned: ${n}`,
     repairedCountLabel: (n) => `Conflicts / temp entries resolved: ${n}`,
     noConflictsLabel: 'Zero route or storage conflicts (Stockfish core files preserved).',
     stockfishCoreLabel: 'Stockfish WASM Core',
@@ -307,7 +301,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: 'Vérifié localement (Ed25519 WebView)',
     issuedEcdsaFallback: 'Vérifié localement (ECDSA P-256)',
     unverifiedLabel: 'Indisponible',
-    cleanedMatchesLabel: (n) => `Anciens liens de salle nettoyés : ${n}`,
     repairedCountLabel: (n) => `Conflits / caches temporaires résolus : ${n}`,
     noConflictsLabel: 'Aucun conflit de route (fichiers Stockfish préservés).',
     stockfishCoreLabel: 'Noyau Stockfish WASM',
@@ -364,7 +357,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: 'Локально (Ed25519 WebView)',
     issuedEcdsaFallback: 'Локально (ECDSA P-256)',
     unverifiedLabel: 'Недоступен',
-    cleanedMatchesLabel: (n) => `Очищено старых комнат: ${n}`,
     repairedCountLabel: (n) => `Устранено конфликтов/кэша: ${n}`,
     noConflictsLabel: 'Конфликтов маршрутов нет (файлы Stockfish сохранены).',
     stockfishCoreLabel: 'Ядро Stockfish WASM',
@@ -421,7 +413,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: '本地已验证 (Ed25519 WebView)',
     issuedEcdsaFallback: '本地已验证 (ECDSA P-256)',
     unverifiedLabel: '未连接',
-    cleanedMatchesLabel: (n) => `已清理过期房间指针: ${n}`,
     repairedCountLabel: (n) => `已修复冲突/临时项: ${n}`,
     noConflictsLabel: '无路由或存储冲突（Stockfish 核心文件完整保留）。',
     stockfishCoreLabel: 'Stockfish WASM 核心',
@@ -478,7 +469,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: 'Verificado Localmente (Ed25519 WebView)',
     issuedEcdsaFallback: 'Verificado Localmente (ECDSA P-256)',
     unverifiedLabel: 'Indisponível',
-    cleanedMatchesLabel: (n) => `Ponteiros de salas antigas limpos: ${n}`,
     repairedCountLabel: (n) => `Conflitos / entradas temporárias resolvidos: ${n}`,
     noConflictsLabel: 'Zero conflitos de rota ou armazenamento (arquivos Stockfish preservados).',
     stockfishCoreLabel: 'Núcleo Stockfish WASM',
@@ -535,7 +525,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: 'स्थानीय रूप से सत्यापित (Ed25519 WebView)',
     issuedEcdsaFallback: 'स्थानीय रूप से सत्यापित (ECDSA P-256)',
     unverifiedLabel: 'अनुपलब्ध',
-    cleanedMatchesLabel: (n) => `पुराने रूम लिंक साफ़ किए गए: ${n}`,
     repairedCountLabel: (n) => `टकराव / अस्थायी प्रविष्टियाँ हल हुईं: ${n}`,
     noConflictsLabel: 'कोई रूट या स्टोरेज टकराव नहीं (Stockfish फ़ाइलें सुरक्षित)।',
     stockfishCoreLabel: 'Stockfish WASM कोर',
@@ -592,7 +581,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: 'Terverifikasi Lokal (Ed25519 WebView)',
     issuedEcdsaFallback: 'Terverifikasi Lokal (ECDSA P-256)',
     unverifiedLabel: 'Tidak tersedia',
-    cleanedMatchesLabel: (n) => `Penunjuk ruang lama dibersihkan: ${n}`,
     repairedCountLabel: (n) => `Konflik / entri sementara diselesaikan: ${n}`,
     noConflictsLabel: 'Nol konflik rute atau penyimpanan (file inti Stockfish aman).',
     stockfishCoreLabel: 'Inti Stockfish WASM',
@@ -649,7 +637,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: 'Verificado Localmente (Ed25519 WebView)',
     issuedEcdsaFallback: 'Verificado Localmente (ECDSA P-256)',
     unverifiedLabel: 'No disponible',
-    cleanedMatchesLabel: (n) => `Punteros de salas antiguas limpiados: ${n}`,
     repairedCountLabel: (n) => `Conflictos / entradas temporales resueltas: ${n}`,
     noConflictsLabel: 'Cero conflictos de ruta o almacenamiento (archivos Stockfish preservados).',
     stockfishCoreLabel: 'Núcleo Stockfish WASM',
@@ -706,7 +693,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: 'Yerel Doğrulandı (Ed25519 WebView)',
     issuedEcdsaFallback: 'Yerel Doğrulandı (ECDSA P-256)',
     unverifiedLabel: 'Kullanılamıyor',
-    cleanedMatchesLabel: (n) => `Eski oda işaretçileri temizlendi: ${n}`,
     repairedCountLabel: (n) => `Çözülen çakışma / geçici kayıt: ${n}`,
     noConflictsLabel: 'Rota veya depolama çakışması yok (Stockfish dosyaları korundu).',
     stockfishCoreLabel: 'Stockfish WASM Çekirdeği',
@@ -763,7 +749,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: 'Lokal verifiziert (Ed25519 WebView)',
     issuedEcdsaFallback: 'Lokal verifiziert (ECDSA P-256)',
     unverifiedLabel: 'Nicht verfügbar',
-    cleanedMatchesLabel: (n) => `Veraltete Raumzeiger bereinigt: ${n}`,
     repairedCountLabel: (n) => `Konflikte / temporäre Einträge behoben: ${n}`,
     noConflictsLabel: 'Keine Routen- oder Speicherkonflikte (Stockfish-Dateien geschützt).',
     stockfishCoreLabel: 'Stockfish WASM-Kern',
@@ -820,7 +805,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: 'Verificato Localmente (Ed25519 WebView)',
     issuedEcdsaFallback: 'Verificato Localmente (ECDSA P-256)',
     unverifiedLabel: 'Non disponibile',
-    cleanedMatchesLabel: (n) => `Puntatori di stanze obsoleti puliti: ${n}`,
     repairedCountLabel: (n) => `Conflitti / voci temporanee risolte: ${n}`,
     noConflictsLabel: 'Nessun conflitto di rotta o archivio (file Stockfish preservati).',
     stockfishCoreLabel: 'Nucleo Stockfish WASM',
@@ -877,7 +861,6 @@ const COPY: Record<SupportedLanguage, CopyPack> = {
     issuedNobleEd25519: 'تأیید محلی (Ed25519 WebView)',
     issuedEcdsaFallback: 'تأیید محلی (ECDSA P-256)',
     unverifiedLabel: 'ناموجود',
-    cleanedMatchesLabel: (n) => `اشاره‌گرهای اتاق قدیمی پاک‌سازی شد: ${n}`,
     repairedCountLabel: (n) => `تداخل‌ها / داده‌های موقت برطرف‌شده: ${n}`,
     noConflictsLabel: 'هیچ تداخلی وجود ندارد (فایل‌های Stockfish محافظت شده‌اند).',
     stockfishCoreLabel: 'هسته Stockfish WASM',
@@ -929,7 +912,6 @@ function renderStatusBadge(state: StageState, copy: CopyPack) {
 
 export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
   isOnline,
-  isLiveMatchLocked,
   externalServerUrl,
   externalServerId,
   remoteServerStatus,
@@ -983,7 +965,7 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
           : null;
         onServerHealthSynced?.();
 
-        // Stage 2: Session Integrity Verification (Firebase Auth + Ed25519 PoP + stale room pointers)
+        // Stage 2: Session Integrity Verification (Firebase Auth + Ed25519 PoP)
         let firebaseIdToken: string | null = null;
         const firebaseSignedIn = Boolean(auth.currentUser);
         if (firebaseSignedIn) {
@@ -999,42 +981,10 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
         });
         const ed25519Issued = handshake.issued && handshake.verified;
 
-        let staleMatchKeysCleaned = 0;
-        if (!isLiveMatchLocked) {
-          try {
-            const keysToInspect: string[] = [];
-            for (let i = 0; i < (globalThis.sessionStorage?.length ?? 0); i++) {
-              const k = globalThis.sessionStorage.key(i);
-              if (k && k.startsWith('cvsu_active_match_v1_')) {
-                keysToInspect.push(k);
-              }
-            }
-            for (const key of keysToInspect) {
-              const matchId = globalThis.sessionStorage.getItem(key)?.trim() ?? '';
-              if (!matchId) {
-                globalThis.sessionStorage.removeItem(key);
-                staleMatchKeysCleaned += 1;
-                continue;
-              }
-              try {
-                const snap = await fetchCloudMatchSnapshot(matchId);
-                if (!snap || snap.status === 'finished') {
-                  globalThis.sessionStorage.removeItem(key);
-                  staleMatchKeysCleaned += 1;
-                }
-              } catch {
-                // Keep pointer if network probe failed transiently
-              }
-            }
-          } catch {
-            // ignore restricted storage contexts
-          }
-        }
-
         // Stage 3: Client Conflict Resolution, Non-Core Cache Cleanup & Service Worker Check
         const storageRepair = repairClientStorageConflicts();
         const conflictDetails = [...storageRepair.repairedItems];
-        let localCleanCount = storageRepair.repairedCount + staleMatchKeysCleaned;
+        let localCleanCount = storageRepair.repairedCount;
 
         // Clear temp localStorage entries only (keep auth, profile, language, puzzle stats, Stockfish)
         try {
@@ -1126,7 +1076,7 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
             const reg = await navigator.serviceWorker.getRegistration();
             if (reg) {
               await reg.update();
-              if (reg.waiting && !isLiveMatchLocked) {
+              if (reg.waiting) {
                 reg.waiting.postMessage({ type: 'SKIP_WAITING' });
                 swUpdated = true;
                 swStatus = 'updated';
@@ -1192,9 +1142,7 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
 
         const sessionState: StageState =
           (!firebaseSignedIn || Boolean(firebaseIdToken)) && ed25519Issued
-            ? staleMatchKeysCleaned > 0
-              ? 'repaired'
-              : 'pass'
+            ? 'pass'
             : 'warn';
 
         const conflictState: StageState =
@@ -1252,7 +1200,6 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
             ed25519Issued,
             handshakeMethod: handshake.method,
             handshakeReason: handshake.reason,
-            staleMatchKeysCleaned,
             adminUnlocked: Boolean(auditData?.session.adminAuthorized),
           },
           conflicts: {
@@ -1284,7 +1231,6 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
       copy.serverUnavailableHint,
       externalServerId,
       externalServerUrl,
-      isLiveMatchLocked,
       isRunning,
       meta.locale,
       onEngineUpdated,
@@ -1503,11 +1449,6 @@ export const SmartTopRefreshBar: React.FC<SmartTopRefreshBarProps> = ({
                         : copy.unverifiedLabel}
                     </span>
                   </div>
-                  {report.session.staleMatchKeysCleaned > 0 && (
-                    <div className="text-[11px] text-cyan-200">
-                      {copy.cleanedMatchesLabel(report.session.staleMatchKeysCleaned)}
-                    </div>
-                  )}
                 </div>
               </div>
 

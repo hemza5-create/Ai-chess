@@ -31,7 +31,6 @@ import {
   type TotpSecret,
   type User,
 } from 'firebase/auth';
-import { getDatabase, type Database } from 'firebase/database';
 import {
   doc,
   enableNetwork,
@@ -231,82 +230,6 @@ export function getFirestoreCacheMode(): FirestoreCacheMode {
 export let db: Firestore = createResilientFirestore();
 export function getDb(): Firestore {
   return db;
-}
-
-let cachedRealtimeDb: Database | null | undefined;
-
-export function getConfiguredRealtimeDatabaseUrl(): string {
-  const envUrl =
-    typeof import.meta !== 'undefined'
-      ? ((import.meta.env?.VITE_FIREBASE_DATABASE_URL as string | undefined) || '').trim()
-      : '';
-  const configUrl =
-    typeof (firebaseConfig as { databaseURL?: unknown }).databaseURL === 'string'
-      ? ((firebaseConfig as { databaseURL?: string }).databaseURL || '').trim()
-      : '';
-  const candidate = envUrl || configUrl;
-  if (!candidate) return '';
-  try {
-    const parsed = new URL(candidate);
-    const isHttps = parsed.protocol === 'https:';
-    const isLocalEmulator =
-      parsed.protocol === 'http:' &&
-      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
-    if (!isHttps && !isLocalEmulator) {
-      return '';
-    }
-    return parsed.origin;
-  } catch {
-    return '';
-  }
-}
-
-export function getRealtimeDatabase(): Database | null {
-  if (cachedRealtimeDb !== undefined) {
-    return cachedRealtimeDb;
-  }
-  const databaseUrl = getConfiguredRealtimeDatabaseUrl();
-  if (!databaseUrl) {
-    cachedRealtimeDb = null;
-    return null;
-  }
-  try {
-    cachedRealtimeDb = getDatabase(app, databaseUrl);
-    return cachedRealtimeDb;
-  } catch (err) {
-    console.warn('[FirebaseRTDB] Disabled due to initialization error:', err);
-    cachedRealtimeDb = null;
-    return null;
-  }
-}
-
-// Tracks the active live match room ID so non-room background sync channels pause during gameplay
-type ExclusiveLiveRoomListener = (roomId: string | null) => void;
-let currentExclusiveLiveRoomId: string | null = null;
-const exclusiveLiveRoomListeners = new Set<ExclusiveLiveRoomListener>();
-
-export function getExclusiveLiveRoomId(): string | null {
-  return currentExclusiveLiveRoomId;
-}
-
-export function setExclusiveLiveRoomId(roomId: string | null): void {
-  const normalized = roomId ? roomId.trim() || null : null;
-  if (currentExclusiveLiveRoomId === normalized) return;
-  currentExclusiveLiveRoomId = normalized;
-  for (const listener of exclusiveLiveRoomListeners) {
-    try {
-      listener(normalized);
-    } catch {
-      // ignore subscriber callback error
-    }
-  }
-}
-
-export function subscribeExclusiveLiveRoom(listener: ExclusiveLiveRoomListener): () => void {
-  exclusiveLiveRoomListeners.add(listener);
-  return () => {
-    exclusiveLiveRoomListeners.delete(listener);
-  };
 }
 
 export { app as firebaseApp, auth };

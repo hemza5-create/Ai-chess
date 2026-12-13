@@ -28,7 +28,6 @@ if (fs.existsSync(localDotEnvPath)) {
   }
 }
 import { cryptoKeyVault } from './server/cryptoKeyVault.ts';
-import { OnlineChessHub } from './server/onlineChessHub.ts';
 import { sanitizeErrorForLog } from './server/secretRedactor.ts';
 import {
   ensureStartupFilesystem,
@@ -79,16 +78,12 @@ const RESERVED_FIXED_SERVER_ROUTES = {
   vaultRotate: '/api/v2/vault/rotate',
   vaultPolicy: '/api/v2/vault/policy',
   vaultOAuthSigningAudit: '/api/v2/vault/oauth-signing-audit',
-  onlineBootstrap: '/api/v2/online/bootstrap',
-  onlineProfile: '/api/v2/online/profile',
-  onlineLeave: '/api/v2/online/leave',
   cloudNodes: '/api/v2/cloud/nodes',
   humanAuthConfig: '/api/v2/auth/human-config',
   humanAuthVerify: '/api/v2/auth/verify-human',
   mobileAuthSessionCreate: '/api/v2/auth/mobile-session',
   mobileAuthSessionComplete: '/api/v2/auth/mobile-session/complete',
   mobileAuthSessionPoll: '/api/v2/auth/mobile-session/poll',
-  chessValidateMove: '/api/v2/chess/validate-move',
   systemSmartAudit: '/api/v2/system/smart-audit',
 } as const;
 
@@ -362,7 +357,6 @@ async function startServer() {
     return res.ok ? { uid: res.uid } : null;
   };
 
-  const onlineChessHub = new OnlineChessHub(getExpectedServerId, verifyFirebaseIdToken);
   const DEFAULT_LIVE_DEV_URL =
     'https://ais-dev-kc4z25pjvgfsss4qum5b5x-699178223939.europe-west2.run.app';
   const DEFAULT_LIVE_SHARED_URL =
@@ -544,14 +538,6 @@ async function startServer() {
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     message: { error: 'تم تجاوز حد محاولات المصادقة المؤقت. انتظر قليلاً.' },
-  });
-
-  const moveValidationLimiter = rateLimit({
-    windowMs: 60_000,
-    limit: 90,
-    standardHeaders: 'draft-7',
-    legacyHeaders: false,
-    message: { error: 'تم تجاوز حد التحقق من النقلات. تمهل قليلاً.' },
   });
 
   app.use((req: Request, res: Response, next: express.NextFunction) => {
@@ -871,7 +857,6 @@ async function startServer() {
     const scope = verified.payload.scope;
     const isAllowedScope =
       scope === 'engine:verified' ||
-      scope === 'online:ws' ||
       cryptoKeyVault.verifyAdminSession(bearer);
     if (!isAllowedScope) {
       res.status(403).json({ error: 'صلاحيات الرمز غير كافية للوصول إلى هذا المسار.' });
@@ -1442,7 +1427,6 @@ async function startServer() {
         typeof body.scope === 'string' && body.scope.trim() ? body.scope.trim() : 'engine:verified';
       const allowedClientScopes = new Set([
         'engine:verified',
-        'online:ws',
       ]);
       if (!allowedClientScopes.has(rawScope)) {
         res.status(403).json({
@@ -2006,121 +1990,6 @@ async function startServer() {
     }
   );
 
-  app.get(SERVER_ROUTES.onlineBootstrap, requireVerifiedCaller, (_req: Request, res: Response) => {
-    res.json({
-      rooms: onlineChessHub.getPublicLobbyRooms(),
-      leaderboard: onlineChessHub.getLeaderboardSnapshot(),
-      matchmaking: onlineChessHub.getMatchmakingStatusForPlayer(''),
-      wsPath: '/ws/online-chess',
-    });
-  });
-
-  app.post(
-    SERVER_ROUTES.onlineProfile,
-    requireVerifiedCaller,
-    async (req: Request, res: Response) => {
-      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
-        playerId?: unknown;
-        sessionId?: unknown;
-        name?: unknown;
-        country?: unknown;
-        platform?: unknown;
-      };
-      const fbIdToken = extractHeaderValue(req, 'x-firebase-id-token');
-      const rawPlayerId = typeof body.playerId === 'string' ? body.playerId.trim() : '';
-      const rawSessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
-      let authenticatedUid = '';
-
-      if (hasValidServerApiKey(req) && !fbIdToken) {
-        authenticatedUid = rawPlayerId;
-      } else if (fbIdToken) {
-        const verified = await verifyFirebaseIdTokenDetailed(fbIdToken);
-        if (!verified.ok) {
-          res.status(verified.retryable ? 503 : 401).json({
-            error: verified.message,
-            code: verified.errorCode,
-            retryable: verified.retryable,
-          });
-          return;
-        }
-        authenticatedUid = verified.uid;
-        if (rawPlayerId && rawPlayerId !== authenticatedUid) {
-          res.status(403).json({ error: 'غير مصرح بتحديث ملف لاعب آخر.' });
-          return;
-        }
-      } else if (
-        /^[a-zA-Z0-9_-]{8,128}$/.test(rawSessionId) &&
-        rawPlayerId === `guest_${rawSessionId}`
-      ) {
-        authenticatedUid = rawPlayerId;
-      } else {
-        res.status(401).json({ error: 'هوية الجلسة أو تسجيل الدخول عبر Firebase مطلوب.' });
-        return;
-      }
-
-      if (!authenticatedUid) {
-        res.status(400).json({ error: 'معرّف اللاعب الموثق مطلوب.' });
-        return;
-      }
-      const profile = onlineChessHub.registerProfileHttp(
-        authenticatedUid,
-        typeof body.name === 'string' ? body.name : 'لاعب شطرنج',
-        typeof body.country === 'string' ? body.country : 'INTL',
-        typeof body.platform === 'string' ? body.platform : undefined
-      );
-      res.json({
-        ok: true,
-        profile,
-        leaderboard: onlineChessHub.getLeaderboardSnapshot(),
-      });
-    }
-  );
-
-  app.post(
-    SERVER_ROUTES.onlineLeave,
-    requireVerifiedCaller,
-    async (req: Request, res: Response) => {
-      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
-        playerId?: unknown;
-        sessionId?: unknown;
-      };
-      const fbIdToken = extractHeaderValue(req, 'x-firebase-id-token');
-      const rawPlayerId = typeof body.playerId === 'string' ? body.playerId.trim() : '';
-      const rawSessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
-
-      let targetPlayerId = '';
-      if (fbIdToken) {
-        const verified = await verifyFirebaseIdTokenDetailed(fbIdToken);
-        if (!verified.ok) {
-          res.status(verified.retryable ? 503 : 401).json({
-            error: verified.message,
-            code: verified.errorCode,
-          });
-          return;
-        }
-        if (rawPlayerId && rawPlayerId !== verified.uid) {
-          res.status(403).json({ error: 'غير مصرح بمغادرة غرفة لاعب آخر.' });
-          return;
-        }
-        targetPlayerId = verified.uid;
-      } else if (
-        /^[a-zA-Z0-9_-]{8,128}$/.test(rawSessionId) &&
-        rawPlayerId === `guest_${rawSessionId}`
-      ) {
-        targetPlayerId = rawPlayerId;
-      } else {
-        res.status(401).json({ error: 'بيانات الجلسة غير صالحة للمغادرة.' });
-        return;
-      }
-
-      const left = onlineChessHub.forceLeavePlayerSession(
-        targetPlayerId,
-        rawSessionId || undefined
-      );
-      res.json({ ok: true, left });
-    }
-  );
-
   app.get(SERVER_ROUTES.cloudNodes, requireTrustedServerChannel, (_req: Request, res: Response) => {
     const runtime = detectServerCloudRuntime();
     const customGcpUrl = sanitizePublicCloudUrl(process.env.GCP_CLOUD_ENDPOINT_URL);
@@ -2152,218 +2021,6 @@ async function startServer() {
       ],
     });
   });
-
-  // Server-Side Authoritative Chess Move & Clock Validation
-  app.post(
-    SERVER_ROUTES.chessValidateMove,
-    moveValidationLimiter,
-    requireVerifiedCaller,
-    async (req: Request, res: Response) => {
-      try {
-        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
-          fen?: unknown;
-          from?: unknown;
-          to?: unknown;
-          promotion?: unknown;
-          timeControlId?: unknown;
-          elapsedMs?: unknown;
-          whiteTimeMs?: unknown;
-          blackTimeMs?: unknown;
-          whiteUid?: unknown;
-          blackUid?: unknown;
-        };
-
-        const rawFen = typeof body.fen === 'string' ? body.fen.trim() : '';
-        const from = typeof body.from === 'string' ? body.from.trim().toLowerCase() : '';
-        const to = typeof body.to === 'string' ? body.to.trim().toLowerCase() : '';
-        const promotionRaw =
-          typeof body.promotion === 'string' ? body.promotion.trim().toLowerCase() : 'q';
-        const promotion =
-          promotionRaw === 'q' || promotionRaw === 'r' || promotionRaw === 'b' || promotionRaw === 'n'
-            ? promotionRaw
-            : 'q';
-
-        if (!rawFen || !/^[a-h][1-8]$/.test(from) || !/^[a-h][1-8]$/.test(to)) {
-          res.status(400).json({
-            error: 'إحداثيات النقلة أو وضعية الرقعة غير صالحة.',
-            code: 'INVALID_COORDINATES',
-          });
-          return;
-        }
-
-        let chess: Chess;
-        try {
-          chess = new Chess(rawFen);
-        } catch {
-          res.status(400).json({
-            error: 'وضعية FEN غير صالحة.',
-            code: 'INVALID_FEN',
-          });
-          return;
-        }
-
-        const currentTurn = chess.turn();
-        const whiteUid = typeof body.whiteUid === 'string' ? body.whiteUid.trim() : '';
-        const blackUid = typeof body.blackUid === 'string' ? body.blackUid.trim() : '';
-        const isValidParticipantUid = (uid: string) => /^[a-zA-Z0-9_-]{2,128}$/.test(uid);
-        if (
-          !isValidParticipantUid(whiteUid) ||
-          !isValidParticipantUid(blackUid) ||
-          whiteUid === blackUid
-        ) {
-          res.status(400).json({
-            error: 'بيانات لاعبي الغرفة (whiteUid/blackUid) مطلوبة وغير صالحة.',
-            code: 'INVALID_PARTICIPANTS',
-          });
-          return;
-        }
-
-        const fbIdToken = extractHeaderValue(req, 'x-firebase-id-token');
-        if (!hasValidServerApiKey(req)) {
-          if (!fbIdToken) {
-            res.status(401).json({
-              error: 'تسجيل الدخول عبر Firebase مطلوب للتحقق من النقلة.',
-              code: 'FIREBASE_TOKEN_MISSING',
-            });
-            return;
-          }
-          const decoded = await verifyFirebaseIdTokenDetailed(fbIdToken);
-          if (!decoded.ok) {
-            res.status(decoded.retryable ? 503 : 401).json({
-              error: decoded.message,
-              code: decoded.errorCode,
-              retryable: decoded.retryable,
-            });
-            return;
-          }
-          if (currentTurn === 'w' && decoded.uid !== whiteUid) {
-            res.status(403).json({
-              error: 'غير مصرح بتحريك قطع الأبيض في هذا الدور.',
-              code: 'NOT_YOUR_TURN',
-            });
-            return;
-          }
-          if (currentTurn === 'b' && decoded.uid !== blackUid) {
-            res.status(403).json({
-              error: 'غير مصرح بتحريك قطع الأسود في هذا الدور.',
-              code: 'NOT_YOUR_TURN',
-            });
-            return;
-          }
-        } else if (fbIdToken) {
-          const decoded = await verifyFirebaseIdTokenDetailed(fbIdToken);
-          if (!decoded.ok) {
-            res.status(decoded.retryable ? 503 : 401).json({
-              error: decoded.message,
-              code: decoded.errorCode,
-              retryable: decoded.retryable,
-            });
-            return;
-          }
-          if (currentTurn === 'w' && decoded.uid !== whiteUid) {
-            res.status(403).json({
-              error: 'غير مصرح بتحريك قطع الأبيض في هذا الدور.',
-              code: 'NOT_YOUR_TURN',
-            });
-            return;
-          }
-          if (currentTurn === 'b' && decoded.uid !== blackUid) {
-            res.status(403).json({
-              error: 'غير مصرح بتحريك قطع الأسود في هذا الدور.',
-              code: 'NOT_YOUR_TURN',
-            });
-            return;
-          }
-        }
-
-        let moveResult;
-        try {
-          moveResult = chess.move({ from, to, promotion });
-        } catch {
-          moveResult = null;
-        }
-
-        if (!moveResult) {
-          res.status(422).json({
-            error: 'نقلة شطرنج غير قانونية — تم رفضها من الخادم.',
-            code: 'ILLEGAL_MOVE',
-          });
-          return;
-        }
-
-        const tcIncrementMap: Record<string, number> = {
-          '3+2': 2000,
-          '5+0': 0,
-          '10+0': 0,
-          '15+10': 10000,
-        };
-        const incrementMs =
-          typeof body.timeControlId === 'string' && body.timeControlId in tcIncrementMap
-            ? tcIncrementMap[body.timeControlId]
-            : 0;
-
-        const clampClock = (val: unknown, fallback: number): number =>
-          typeof val === 'number' && Number.isFinite(val)
-            ? Math.max(0, Math.min(7_200_000, Math.round(val)))
-            : fallback;
-
-        const prevWhiteMs = clampClock(body.whiteTimeMs, 300_000);
-        const prevBlackMs = clampClock(body.blackTimeMs, 300_000);
-        const safeElapsed =
-          typeof body.elapsedMs === 'number' && Number.isFinite(body.elapsedMs)
-            ? Math.max(0, Math.min(7_200_000, Math.round(body.elapsedMs)))
-            : 0;
-
-        const nextWhiteTimeMs =
-          currentTurn === 'w' ? Math.max(0, prevWhiteMs - safeElapsed) + incrementMs : prevWhiteMs;
-        const nextBlackTimeMs =
-          currentTurn === 'b' ? Math.max(0, prevBlackMs - safeElapsed) + incrementMs : prevBlackMs;
-
-        let nextStatus: 'playing' | 'finished' = 'playing';
-        let nextWinner: '' | 'w' | 'b' | 'draw' = '';
-        let nextReason = '';
-
-        if (chess.isCheckmate()) {
-          nextStatus = 'finished';
-          nextWinner = currentTurn;
-          nextReason = 'checkmate';
-        } else if (chess.isStalemate()) {
-          nextStatus = 'finished';
-          nextWinner = 'draw';
-          nextReason = 'stalemate';
-        } else if (chess.isThreefoldRepetition()) {
-          nextStatus = 'finished';
-          nextWinner = 'draw';
-          nextReason = 'threefold';
-        } else if (chess.isInsufficientMaterial()) {
-          nextStatus = 'finished';
-          nextWinner = 'draw';
-          nextReason = 'insufficient';
-        } else if (chess.isDraw()) {
-          nextStatus = 'finished';
-          nextWinner = 'draw';
-          nextReason = 'fivefold_or_fifty';
-        }
-
-        res.json({
-          valid: true,
-          fen: chess.fen(),
-          turn: chess.turn(),
-          from: moveResult.from,
-          to: moveResult.to,
-          san: moveResult.san,
-          whiteTimeMs: nextWhiteTimeMs,
-          blackTimeMs: nextBlackTimeMs,
-          status: nextStatus,
-          winner: nextWinner,
-          endReason: nextReason,
-        });
-      } catch (err) {
-        console.error(`[${SERVER_ROUTES.chessValidateMove}]`, sanitizeErrorForLog(err));
-        res.status(500).json({ error: 'تعذر التحقق من قانونية النقلة على الخادم.' });
-      }
-    }
-  );
 
   // Human Verification / Anti-Bot Protection (Cloudflare Turnstile / Google reCAPTCHA + PoP Fallback)
   app.get(SERVER_ROUTES.humanAuthConfig, requireTrustedServerChannel, (_req: Request, res: Response) => {
@@ -2551,51 +2208,11 @@ async function startServer() {
 
   const httpServer = http.createServer(app);
 
-  const verifyWebSocketUpgradeAuth = (
-    req: http.IncomingMessage,
-    parsedUrl: URL,
-    requiredScopes: string[]
-  ): boolean => {
-    const providedServerId =
-      parsedUrl.searchParams.get('serverId')?.trim() ||
-      (typeof req.headers['x-chessvision-server-id'] === 'string'
-        ? req.headers['x-chessvision-server-id'].trim()
-        : '');
-    if (!providedServerId || !timingSafeEqualString(providedServerId, getExpectedServerId())) {
-      return false;
-    }
-
-    const configuredApiKey = (process.env.SERVER_API_KEY ?? '').trim();
-    const headerApiKey =
-      typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'].trim() : '';
-    if (configuredApiKey && headerApiKey && timingSafeEqualString(headerApiKey, configuredApiKey)) {
-      return true;
-    }
-
-    const authHeader =
-      typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
-    const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
-    const token = parsedUrl.searchParams.get('token')?.trim() || (bearerMatch ? bearerMatch[1].trim() : '');
-    if (!token) {
-      return false;
-    }
-    const verified = cryptoKeyVault.verifySignedToken(token);
-    if (!verified.valid || !verified.payload) {
-      return false;
-    }
-    if (requiredScopes.includes(verified.payload.scope)) {
-      return true;
-    }
-    return cryptoKeyVault.verifyAdminSession(token);
-  };
-
-  onlineChessHub.attachToServer(httpServer, isTrustedRequestOrigin, verifyWebSocketUpgradeAuth);
-
   // Reject retired or unknown /ws/* WebSocket upgrade paths cleanly without hanging
   httpServer.on('upgrade', (req, socket) => {
     try {
       const parsed = new URL(req.url ?? '/', 'http://localhost');
-      if (parsed.pathname.startsWith('/ws/') && parsed.pathname !== '/ws/online-chess') {
+      if (parsed.pathname.startsWith('/ws/')) {
         socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
         socket.destroy();
       }
@@ -2679,7 +2296,6 @@ export class ErrorOverlay {}
         lowerPath.startsWith('/.git') ||
         lowerPath.startsWith('/.stockfish-runtime') ||
         lowerPath.startsWith('/.runtime-data') ||
-        lowerPath.startsWith('/.online-chess-rankings') ||
         lowerPath === '/firestore.rules' ||
         lowerPath === '/firestore.rules.test.ts' ||
         lowerPath === '/security_spec.md' ||
