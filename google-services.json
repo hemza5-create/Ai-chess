@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "172113226320",
+    "project_id": "chess-ai-bc489",
+    "storage_bucket": "chess-ai-bc489.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:172113226320:android:20514438bdbe6d436dbf55",
+        "android_client_info": {
+          "package_name": "com.aistudio.ruqaachess.k7m4xp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBf84uxYyhmO1piS9eQuvl6vOtWnj9Nsi8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
